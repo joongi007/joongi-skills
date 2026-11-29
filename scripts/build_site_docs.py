@@ -232,7 +232,22 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
             for tag, label, identifier in page["headings"]
             if tag in {"h2", "h3"}
         )
-        body = parser.renderer.render(page["tokens"], parser.options, {"current": current})
+        # Keep the title and introduction ahead of reader controls, without
+        # parsing generated HTML or giving raw Markdown another trust path.
+        split = next(
+            (
+                index
+                for index, token in enumerate(page["tokens"])
+                if token.type == "heading_open" and token.tag == "h2" and token.level == 0
+            ),
+            len(page["tokens"]),
+        )
+        intro = parser.renderer.render(page["tokens"][:split], parser.options, {"current": current})
+        body = parser.renderer.render(page["tokens"][split:], parser.options, {"current": current})
+        intro = intro.replace(
+            "<table>",
+            '<div class="table-scroll" role="region" aria-label="문서 표" tabindex="0"><table>',
+        ).replace("</table>", "</table></div>")
         body = body.replace(
             "<table>",
             '<div class="table-scroll" role="region" aria-label="문서 표" tabindex="0"><table>',
@@ -256,6 +271,7 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
             navigation="".join(navigation),
             source=html.escape(source.as_posix()),
             toc=toc,
+            intro=intro,
             body=body,
         )
         target = output / current

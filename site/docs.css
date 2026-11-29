@@ -5,3 +5,32 @@
 
 .mermaid-diagram{margin:24px 0}.mermaid-diagram img{display:block;max-width:100%;height:auto;margin:16px auto}.mermaid-diagram details{font-size:14px;color:var(--quiet)}
 .menu-title{font-weight:650;color:var(--ink);margin:8px 0}.docs-sidebar .reader-links{padding:0 0 16px;border-bottom:1px solid var(--line)}
+
+/* Project-specific measure, checked with Korean and mixed-script text. */
+:root{--reader-measure:48rem}
+body{font-size:17px;line-height:1.85}
+.docs-layout{max-width:1280px;grid-template-columns:220px minmax(0,1fr);gap:56px;padding:40px 32px}
+.docs-layout main{width:100%;max-width:var(--reader-measure)}
+.document-body h1{margin:0 0 1rem;letter-spacing:-.02em}
+.document-intro>p{margin:.8em 0}
+.document-body p,.document-body li,.document-body h1,.document-body h2,.document-body h3{word-break:keep-all;overflow-wrap:anywhere}
+.document-body h2{font-size:1.4rem;margin:2.25em 0 .8em}
+.document-body h3{font-size:1.125rem;letter-spacing:-.01em}
+.document-body li+li{margin-top:.6em}
+.document-body blockquote{color:var(--ink);background:var(--wash)}
+.document-body pre{word-break:normal;overflow-wrap:normal;white-space:pre}
+.document-body table{font-size:.9375rem}
+.document-body th,.document-body td{border-width:0 0 1px;padding:14px}
+.document-intro p a,.document-sections p a,.document-sections li a{text-decoration:underline;text-underline-offset:3px}
+.page-toc{margin:24px 0 28px;padding:4px 0;font-size:.875rem}
+.page-toc summary{color:var(--quiet);font-weight:500}
+.page-toc li+li{margin-top:8px}
+.document-path{flex-basis:100%;font-size:12px}
+@media(max-width:900px){
+  body{font-size:16px}
+  .docs-layout{grid-template-columns:minmax(0,1fr);padding:24px 20px;gap:24px}
+  .docs-layout main{max-width:100%}
+  .document-body h1{font-size:1.75rem}
+  .document-body h2{font-size:1.3rem}
+  .docs-header{padding:18px 20px}
+}

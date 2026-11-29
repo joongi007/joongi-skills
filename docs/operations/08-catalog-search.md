@@ -11,7 +11,7 @@
 
 ## 1. 이름과 한 줄 설명으로 찾기
 
-에이전트의 `hub_search` 기본값은 **`limit: 5`, `detail: "summary"`, `kind: "all"`**입니다.
+에이전트의 `hub_search` 기본값은 `limit: 5`, `detail: "summary"`, `kind: "all"`입니다.
 stdio·HTTP MCP·관리 화면 검색은 같은 기본 계약을 사용합니다. 결과의 이름·종류·출처와
 한 줄 설명을 보고 후보를 고릅니다. 검색 응답의 설명은 공백을 정리한 160자까지 제공하며 더 길면
 `description_truncated: true`를 붙입니다. 요약에는 입력 schema나 스킬 파일 목록을 넣지 않습니다.
