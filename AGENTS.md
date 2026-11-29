@@ -18,13 +18,14 @@ matching work without waiting to be asked for it by name.
 
 `skills/applying-design-systems/SKILL.md`
 
-디자인 시스템의 토큰과 공통 제품 UX 원칙을 선택·적용한다. UI 제작·개선, 색상·글꼴·레이아웃·컨트롤·정보 밀도를 다룰 때 사용한다. 기존 프로젝트의 토큰을 우선하고, 없으면 open-design·DESIGN.md 등의 후보를 비교해 하나를 선택한다. 단계적 정보 공개와 GTMUX에서 추출한 공통 UX 원칙을 포함한다.
+디자인 시스템의 토큰과 공통 제품 UX 원칙을 선택·적용한다. UI 제작·개선, 색상·글꼴·한국어 조판·레이아웃·컨트롤·정보 밀도를 다룰 때 사용한다. 기존 프로젝트의 토큰을 우선하고, 없으면 open-design·DESIGN.md 등의 후보를 비교해 하나를 선택한다. 단계적 정보 공개와 GTMUX에서 추출한 공통 UX 원칙을 포함한다.
 
 Bundled files:
 
 - `skills/applying-design-systems/references/catalog.md`
 - `skills/applying-design-systems/references/design-policies.md`
 - `skills/applying-design-systems/references/integration.md`
+- `skills/applying-design-systems/references/korean-typesetting.md`
 - `skills/applying-design-systems/references/product-ux.md`
 - `skills/applying-design-systems/references/token-contract.md`
 

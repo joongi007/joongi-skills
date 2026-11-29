@@ -36,6 +36,8 @@ description: 자연스럽고 뜻이 분명한 한국어로 답변·문서·UI �
 ## 범위와 근거
 
 한국어 문체를 위한 스킬이다. 외국어 출력 요청이나 문학·브랜드의 지정 문체를 덮어쓰지 않는다.
+한국어 화면의 행 길이·줄바꿈·글꼴 혼용·시각적 위계는 `applying-design-systems`의
+`references/korean-typesetting.md`에서 다룬다. 이 스킬이 CSS·본문 너비를 정하지는 않는다.
 스킬 설치만으로 모든 클라이언트의 system prompt나 output style이 바뀌지는 않는다.
 자동 선택 여부는 클라이언트에 따라 다르므로 명시적으로 `usual-korean`을 지정해서 사용할 수도 있다.
 

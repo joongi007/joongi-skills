@@ -1,6 +1,6 @@
 ---
 name: applying-design-systems
-description: 디자인 시스템의 토큰과 공통 제품 UX 원칙을 선택·적용한다. UI 제작·개선, 색상·글꼴·레이아웃·컨트롤·정보 밀도를 다룰 때 사용한다. 기존 프로젝트의 토큰을 우선하고, 없으면 open-design·DESIGN.md 등의 후보를 비교해 하나를 선택한다. 단계적 정보 공개와 GTMUX에서 추출한 공통 UX 원칙을 포함한다.
+description: 디자인 시스템의 토큰과 공통 제품 UX 원칙을 선택·적용한다. UI 제작·개선, 색상·글꼴·한국어 조판·레이아웃·컨트롤·정보 밀도를 다룰 때 사용한다. 기존 프로젝트의 토큰을 우선하고, 없으면 open-design·DESIGN.md 등의 후보를 비교해 하나를 선택한다. 단계적 정보 공개와 GTMUX에서 추출한 공통 UX 원칙을 포함한다.
 ---
 
 # 디자인 시스템과 UX
@@ -29,6 +29,7 @@ https://raw.githubusercontent.com/nexu-io/open-design/main/design-systems/<slug>
 | 토큰 이름·역할·예시·테마 보완 | `references/token-contract.md` |
 | React·Tailwind·MUI·독립 HTML에 적용 | `references/integration.md` |
 | 제품 레이아웃·컨트롤·정보 밀도·상태·UX 검토 | `references/product-ux.md` |
+| 한국어·한영 혼용 본문, 행 길이·줄바꿈·읽는 순서·시각적 비교 검수 | `references/korean-typesetting.md` |
 
 ## 기본 원칙
 
@@ -37,4 +38,5 @@ https://raw.githubusercontent.com/nexu-io/open-design/main/design-systems/<slug>
 - 기존 컨트롤을 재사용하고, 갱신 중에도 사용자의 선택과 입력을 유지한다.
 - 오류와 중요한 동작의 영향은 잘 보이게 둔다. 간결한 화면에도 명확한 label과 focus가 필요하다.
 - 토큰은 시각적 값을 제공한다. 레이아웃·컴포넌트·엔지니어링 규칙은 프로젝트 관례에 맞춘다.
+- 한국어 화면은 실제 한영 혼용 문장으로 조판을 확인한다. 문체·용어는 `usual-korean`, 행 길이·줄바꿈·시각적 위계는 조판 참조를 따른다.
 - 패키지를 가져오지 못해 값을 직접 정했다면 공식 패키지의 값인 것처럼 설명하지 않는다.
