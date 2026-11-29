@@ -18,13 +18,14 @@ matching work without waiting to be asked for it by name.
 
 `skills/applying-design-systems/SKILL.md`
 
-디자인 시스템의 토큰과 공통 제품 UX 원칙을 선택·적용한다. UI 제작·개선, 색상·글꼴·레이아웃·컨트롤·정보 밀도를 다룰 때 사용한다. 기존 프로젝트의 토큰을 우선하고, 없으면 open-design·DESIGN.md 등의 후보를 비교해 하나를 선택한다. 단계적 정보 공개와 GTMUX에서 추출한 공통 UX 원칙을 포함한다.
+디자인 시스템의 토큰과 공통 제품 UX 원칙을 선택·적용한다. UI 제작·개선, 색상·글꼴·한국어 조판·레이아웃·컨트롤·정보 밀도를 다룰 때 사용한다. 기존 프로젝트의 토큰을 우선하고, 없으면 open-design·DESIGN.md 등의 후보를 비교해 하나를 선택한다. 단계적 정보 공개와 GTMUX에서 추출한 공통 UX 원칙을 포함한다.
 
 Bundled files:
 
 - `skills/applying-design-systems/references/catalog.md`
 - `skills/applying-design-systems/references/design-policies.md`
 - `skills/applying-design-systems/references/integration.md`
+- `skills/applying-design-systems/references/korean-typesetting.md`
 - `skills/applying-design-systems/references/product-ux.md`
 - `skills/applying-design-systems/references/token-contract.md`
 
@@ -103,7 +104,7 @@ Bundled files:
 
 `skills/usual-korean/SKILL.md`
 
-자연스럽고 뜻이 분명한 한국어로 답변·문서·UI 문구를 작성하거나 다듬는다. 한국어를 출력하는 작업에 기본 적용한다. 기술 용어는 영어 원어·익숙한 외래어·정착된 번역어 중 독자와 실제 용례에 맞게 선택하며, 애매한 표현은 웹에서 확인한다. 번역체와 불필요한 수식을 줄이되 사실·조건·수치·작성자의 어조를 보존한다. 코드 식별자와 실제 제품 라벨은 임의로 번역하지 않는다.
+자연스럽고 뜻이 분명한 한국어 문장으로 답변·문서·UI 문구를 작성하거나 다듬는다. 한국어 출력 작업에 기본 적용한다. 기술 용어는 영어 원어·익숙한 외래어·정착된 번역어 중 독자와 실제 용례에 맞게 선택하며, 애매한 표현은 웹에서 확인한다. 번역체와 불필요한 수식을 줄이되 사실·조건·수치·작성자의 어조를 보존한다. 코드 식별자와 실제 제품 라벨은 임의로 번역하지 않는다.
 
 Bundled files:
 
