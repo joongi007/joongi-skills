@@ -31,6 +31,31 @@ class Links(HTMLParser):
 
 
 class SiteDocsTests(unittest.TestCase):
+    def test_reader_leads_with_intro_and_preserves_nested_content_safely(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "source"
+            root.mkdir()
+            (root / "README.md").write_text(
+                "# 읽기 시작\n\n첫 설명입니다.\n\n> ## 인용 안의 제목\n> 인용 본문\n\n"
+                "```html\n<script>example</script>\n```\n\n## 다음 단계\n\n다음 설명입니다.\n",
+                encoding="utf-8",
+            )
+            output = Path(directory) / "pages"
+            build_docs(root, output, public_file)
+            page = (output / "read/README.html").read_text(encoding="utf-8")
+            intro = page.index('class="document-intro"')
+            toc = page.index('class="page-toc"')
+            sections = page.index('class="document-sections"')
+            self.assertLess(intro, page.index("첫 설명입니다."))
+            self.assertLess(page.index("인용 본문"), toc)
+            self.assertLess(toc, sections)
+            self.assertLess(sections, page.index("다음 설명입니다."))
+            self.assertLess(page.index("<footer>"), page.index('class="document-path"'))
+            self.assertEqual(page.count("첫 설명입니다."), 1)
+            self.assertEqual(page.count("다음 설명입니다."), 1)
+            self.assertIn("&lt;script&gt;example&lt;/script&gt;", page)
+            self.assertNotIn("script", Links(page).tags)
+
     def test_guide_catalog_covers_packaged_skills_and_links_to_real_detail_pages(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)

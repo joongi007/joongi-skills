@@ -66,14 +66,10 @@ Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설
 스킬은 제작·검토 지침입니다. Excalidraw·snapdom·img2threejs 같은 외부 엔진 전체를 설치하는 것은 아닙니다.
 자동 선택과 같은 이름의 스킬 우선순위는 에이전트마다 다릅니다. [시각 자료 제작 예시](docs/operations/13-visual-workflows.md).
 
-Codex Security는 별도 스캔 MCP가 아니라 `engineering-playbook`의 검수 가이드로 제공합니다.
-`codex`·`security`로 스킬을 검색해 읽은 뒤 에이전트의 shell 도구로 공식 CLI를 실행합니다.
-CLI 설치·로그인·서비스 접근 권한은 별도이며 Hub 설치만으로 자동 검수되지는 않습니다.
-[검수 가이드와 실행 조건](docs/operations/15-codex-security.md).
+더 필요한 작업은 해당 안내에서 선택하세요.
 
-브라우저가 필요하면 선택형 [격리 Playwright MCP](docs/operations/16-browser-automation.md)를 준비할 수 있습니다.
-Linux/WSL·Docker에서 전용 브라우저로 화면 확인·클릭·입력을 처리하며, 개인 Chrome 프로필은 공유하지 않습니다.
-허용 HTTPS 사이트와 호출 승인을 사용합니다. 기본 설치에는 이미지 다운로드나 서버 등록을 포함하지 않습니다.
+- [보안 검수](docs/operations/15-codex-security.md): 플레이북으로 Codex Security의 사용 절차를 안내합니다. 공식 CLI·로그인·서비스 권한은 별도입니다.
+- [브라우저 조작](docs/operations/16-browser-automation.md): 격리 Playwright를 선택 설치합니다. 기본 설치에는 브라우저 이미지나 MCP 등록을 포함하지 않습니다.
 
 ## 관리·업데이트·제거
 

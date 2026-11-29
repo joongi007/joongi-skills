@@ -47,10 +47,27 @@ async function main() {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto('https://pages.example/joongi-skills/read/docs/00-index.html');
     assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Document overflow at ' + width);
+    const title = await page.locator('main h1').boundingBox();
+    const toc = await page.locator('.page-toc').boundingBox();
+    assert(title.y < toc.y, 'Reader must show the title before the table of contents');
+    assert(title.y < 300, 'Reader controls must not push the title below the first screen');
     if (width <= 900) {
       await page.locator('.document-menu > summary').click();
       await menu.getByRole('link', { name: '문서 안내', exact: true }).waitFor();
     }
+  }
+  await page.goto('https://pages.example/joongi-skills/read/docs/getting-started/00-index.html');
+  await page.evaluate(() => {
+    const paragraph = document.createElement('p');
+    paragraph.textContent = 'Kubernetes를 사용하는 API 서버의 request_timeout_ms와 2026년 11월 30일 설정을 확인합니다. ' + 'LongUnbrokenIdentifier'.repeat(20);
+    const code = document.createElement('pre');
+    code.textContent = 'example ' + 'x'.repeat(300);
+    document.querySelector('.document-sections').append(paragraph, code);
+  });
+  for (const width of [320, 390, 768, 1440]) {
+    await page.setViewportSize({ width, height: 1000 });
+    assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Mixed text/code must not overflow the page at ' + width);
+    assert(await page.locator('pre').last().evaluate(el => el.scrollWidth > el.clientWidth), 'Long code must retain its own horizontal scroll');
   }
   await page.goto('https://pages.example/joongi-skills/');
   await page.getByRole('heading', { name: /요청에서 결과까지/ }).waitFor();
