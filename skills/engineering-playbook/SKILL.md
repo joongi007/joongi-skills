@@ -20,7 +20,7 @@ description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이�
 | 작업 | 읽을 자료 |
 |---|---|
 | async·스레드·프로세스, I/O·CPU 작업, 큐·수평 확장 | `references/concurrency.md` |
-| Hexagonal·Clean Architecture·Modular Monolith 조합, Java/FastAPI/Express 경계·DB 소유권 | `references/architecture.md` |
+| 중복 구현·코어 확장 지점, Hexagonal·Clean Architecture·Modular Monolith, DB 소유권·성능 비교 | `references/architecture.md` |
 | TASK ID 비동기 처리, API·worker·scheduler 분리, 멱등성·재시도·복구 | `references/background-jobs.md` |
 | 외부 통신 adapter, 캐시 계층·cache-aside·refresh·bypass·정합성 | `references/external-cache.md` |
 | Keycloak·OpenFGA 선택, OIDC·BFF·SSO, 자원 권한·tenant·원장·반영·복구 | `references/identity-authorization.md` |
@@ -54,7 +54,7 @@ description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이�
 | DB 설계·RLS·멀티테넌시 격리, PK·인덱스·EXPLAIN·읽기/쓰기 측정, 정규화·FK·ON DELETE | `references/database-design.md` |
 | PostgreSQL advisory lock, 멀티프로세스·scheduler 조정, session/transaction·연결 풀·leader 상실 | `references/database-coordination.md` |
 | 로컬 Compose·k3s 선택, 프로젝트 격리·자원·중지, etcd·probe·PDB·Helm | `references/kubernetes-helm.md` |
-| 문서 번호·ADR·정합성, 테스트 품질·뮤테이션 테스트·병렬 작업 단위 | `references/documentation-testing.md` |
+| 문서 정합성, 실패·복구 테스트, 뮤테이션·DB 검증 주기, 로컬·CI 검사와 캐시, 병렬 작업 | `references/documentation-testing.md` |
 | 프로젝트 규모, 설계 패턴·adapter·circuit breaker·outbox·코드 그래프 | `references/patterns-scale.md` |
 | WSL·Windows 설치 경계, 캐시·VHDX 용량 진단, 필요 시 compact 절차 | `references/wsl-development.md` |
 | PR·커밋 전 최종 점검 | `references/checklist.md` |

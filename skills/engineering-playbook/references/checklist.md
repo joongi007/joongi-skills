@@ -9,6 +9,7 @@
 - [ ] [적용 계약](application-contract.md)에 따라 공통 원칙·표준·프로젝트 결정·예시를 구분하고 충돌·가정·미검증을 기록했는가.
 - [ ] 기존 코드·문서·계약을 확인했고 무관한 기술 교체나 동작 변경을 추가하지 않았는가.
 - [ ] 관련 정상·실패·경계 검사를 수행하고 결과·한계를 기록했는가.
+- [ ] 코드 변경에 해당하는 로컬 타입 검사·린트·포맷을 실행했는가.
 - [ ] 변경 위험·사용자 요청·저장소 계약에 맞는 검수 범위를 선택했는가. 선택형 외부 도구를 필수 gate로 확대하지 않고 실제 수행 결과를 정확히 기록했는가.
 - [ ] 설정·예제·지원 범위·운영 문서가 실제 동작과 일치하는가.
 
@@ -61,7 +62,8 @@
 - Python/FastAPI/SQLAlchemy: `python-api.md`의 트랜잭션·Repository 예시를 기존 계약에 맞춰 확인한다.
 - DB를 공유하는 API·worker: `architecture.md`의 소유권·배포·마이그레이션 호환성을 기록한다.
 - 로그·설정·도구: `logging.md`, `config-secrets.md`, `lint-naming.md`의 해당 언어 예시만 적용한다.
-- 핵심 로직: `documentation-testing.md`를 따라 불변식·mutation 누락을 확인한다. 수치만 목표로 삼지 않는다.
+- 공통 코어 변경: `architecture.md` §4에 따라 중복 규칙과 영향받는 호출자의 기본·확장 동작을 확인한다.
+- 무거운 검증: `documentation-testing.md` §26.5에 따라 전체 뮤테이션·대규모 DB 검증의 실행 시점과 미실행 범위를 기록한다.
 - 병렬 작업: 계약·소유 파일·독립 검증·통합 결과를 확인한다. 단일 작업에는 불필요한 분할을 강제하지 않는다.
 
 보안 전용 검수: `agent-security-review.md`. 도입·월별 재점검: `vulnerability-management.md`, nginx: `nginx-security.md`.
