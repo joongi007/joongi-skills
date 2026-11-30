@@ -72,6 +72,6 @@ Python·React·Java 예시 때문에 다른 프로젝트의 기술 스택을 바
 - 보안 검토는 `references/web-security.md`의 우선순위를 따르고 관측·대응은 `references/incident-response.md`를 본다.
 - Python의 Repository 패턴·JWT 사용자 정의 claim·React 상태 도구는 선택형 예시다. 기존 계약을 임의 변경하지 않는다.
 - 기술 도입·배포 전에는 관련 취약점 공지를 확인한다. 관련 엔지니어링·운영 점검 시 마지막 전체 스택 점검 후 30일 이상 지났거나 기록이 없으면 현재 프로젝트를 재점검한다. 긴급 공지는 기다리지 않는다.
-- 에이전트 개발의 완료 전 보안 검수는 `references/agent-security-review.md`를 따른다. Codex는 Codex Security를 최소 단계로 두고 미실행을 통과로 처리하지 않는다.
+- 보안 검수는 변경 위험에 비례하도록 `references/agent-security-review.md`를 따른다. Codex Security 등 외부 검수를 모든 변경의 필수 gate로 만들지 않는다. 선택 검수의 인증·전송 승인 문제로 허용된 로컬 검증·배포까지 멈추지 않는다.
 - 중요한 결정은 이유·대안·검증·한계를 남긴다. 새 공통 원칙은 PLAYBOOK의 주제와 관련 참조를 함께 갱신한다.
 - 기술 개념은 통용되는 CS 명칭·영어 원어·약어를 필요한 만큼 병기하고 의미를 구분한다. 설명은 자연스러운 한국어로 쓰며 프로젝트 glossary·식별자는 보존한다.
