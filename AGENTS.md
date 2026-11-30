@@ -72,6 +72,7 @@ Bundled files:
 - `skills/engineering-playbook/references/checklist.md`
 - `skills/engineering-playbook/references/concurrency.md`
 - `skills/engineering-playbook/references/config-secrets.md`
+- `skills/engineering-playbook/references/database-coordination.md`
 - `skills/engineering-playbook/references/database-design.md`
 - `skills/engineering-playbook/references/database-recovery.md`
 - `skills/engineering-playbook/references/docker.md`

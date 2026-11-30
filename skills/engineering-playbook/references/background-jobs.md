@@ -18,6 +18,8 @@
 여러 scheduler가 필요하면 리더 선출·lease 또는 공유 저장소의 원자적 등록을 사용하고,
 `작업 종류 + 대상 + 예정 시각` 등으로 중복 키를 정한다. lease 만료·리더 교체 시 중복도 처리한다.
 Kubernetes CronJob도 정확히 한 번 실행을 보장하지 않으며 `concurrencyPolicy`는 그 CronJob의 Job에만 적용된다.
+PostgreSQL을 공유하는 프로세스의 대표 선출·논리 잠금은 [advisory lock 선택·수명](database-coordination.md)을 본다.
+잠금만으로 작업 등록·부작용의 중복 처리가 끝나지는 않는다.
 
 ## 최소 HTTP 계약 예시
 

@@ -69,6 +69,8 @@ DB를 공유하면 트랜잭션·권한·배포·마이그레이션 호환성을
 [DB 소유권 판단](references/architecture.md).
 테넌트 격리·RLS와 PK·인덱스·정규화·삭제 정책은 [DB 설계와 쿼리 성능](references/database-design.md)을 따른다.
 읽기/쓰기 비율·저장량·실측 지연과 실행 계획으로 선택을 검증한다. FK와 정규화는 구분한다.
+PostgreSQL의 scheduler·멀티프로세스 조정에는 [advisory lock](references/database-coordination.md)을 검토한다.
+session/transaction 수명·pool 연결·leader 상실과 업무 중복 방지를 함께 설계한다.
 
 ## 8. 신규 프로젝트 스캐폴딩 (호스트에 Python/Node 안 깔 때)
 
