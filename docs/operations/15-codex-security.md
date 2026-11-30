@@ -70,7 +70,7 @@ Daybreak의 고급 접근 권한을 사용한다면 승인된 내부 사용자/�
 공개 소스만 분리한 사본과 원본의 Git tree hash가 같음을 확인했다.
 실제 Hub 상태·OAuth 정보·외부 MCP에는 접근하지 않았고, 기존 허브에 scanner 실행 도구를 추가하지도 않았다.
 
-실행 절차와 필수 검수 미충족 시 기록은
+위험별 검수 선택·외부 전송 승인·실행 결과 기록은
 [에이전트 보안 검수 가이드](../../skills/engineering-playbook/references/agent-security-review.md)를 따른다.
 
 ## 공식 근거
