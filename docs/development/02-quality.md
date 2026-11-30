@@ -21,14 +21,20 @@ python3 -m pip install --require-hashes --only-binary=:all: -r requirements-docs
 ./build.sh --check
 python3 scripts/check_docs.py
 python3 scripts/check_contracts.py
+python3 -m joongi_hub --help
+```
+
+코드를 바꿨다면 프로젝트에 설정된 타입 검사와 린트·포맷을 로컬에서 실행하고 관련 테스트부터 돌린다.
+런타임 전반을 바꿨거나 변경을 통합 검증할 때 전체 테스트를 실행한다.
+
+```bash
 python3 -m joongi_hub sandbox --prepare
 python3 -m unittest discover -s tests -v
-python3 -m joongi_hub --help
-python3 scripts/mutation_check.py
 ```
 
 lint·문서 검사·mutation 결과는 [검증 기록](03-verification.md)에 실제 명령과 함께 적는다.
 실행하지 않은 검사는 통과했다고 쓰지 않는다.
+로컬과 CI의 실행 범위, 느린 검사와 캐시의 판단 기준은 [플레이북 §26](../../skills/engineering-playbook/references/documentation-testing.md)을 따른다.
 
 ## 테스트 설계
 
@@ -57,7 +63,9 @@ baseline 통과를 먼저 확인하고 killed·survived·timeout·invalid를 별
 코드의 mutation coverage로 부르지 않는다. 재현 결과와 동등 변이 판단은
 [mutation 보고서](mutation-report.json)를 본다.
 
-CI는 `--fail-on-survivor`로 미탐·invalid·timeout·baseline 실패를 차단한다. 예외 허용 목록은 없다.
+이 저장소의 기존 CI는 Linux·Python 3.14 한 조합에서 storage 캠페인을 `--fail-on-survivor`로
+실행해 미탐·invalid·timeout·baseline 실패를 차단한다. 예외 허용 목록은 없다.
+새 대상이나 전체 캠페인은 로컬의 별도 검증 시간에 실행하고, CI에 추가할 때는 소요 시간과 적용 범위를 검토한다.
 JSON 표현만 바꾸는 변이도 Registry의 4 MiB 제한과 결합하면 재조회 실패를 일으킬 수 있다.
 ASCII·한국어 대용량 레코드의 실제 저장·재조회를 포함해 검사한다.
 현재 storage 캠페인은 70개 변이를 모두 탐지했고 미탐·invalid·timeout은 0개다.
