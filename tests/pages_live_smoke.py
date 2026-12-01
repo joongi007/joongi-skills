@@ -50,11 +50,11 @@ def main():
         or parsed.fragment
     ):
         parser.error("Use a trusted HTTPS deployment URL without credentials or query strings")
-    with urllib.request.urlopen(BASE + "/read/docs/00-index.html", timeout=30) as response:
+    with urllib.request.urlopen(BASE + "/docs/start.html", timeout=30) as response:
         document = response.read().decode("utf-8")
-    assert '<article class="document-body">' in document and "문서 안내" in document
-    assert "installation/00-index.html" in document
-    architecture_url = BASE + "/read/docs/architecture/01-components.html"
+    assert '<article class="document-body">' in document and "Joongi Hub 시작하기" in document
+    assert "install.html" in document
+    architecture_url = BASE + "/docs/reference.html"
     with urllib.request.urlopen(architecture_url, timeout=30) as response:
         architecture = response.read().decode("utf-8")
     image = re.search(r'<img src="([^"]+diagrams/[a-f0-9]{64}\.svg)"', architecture)

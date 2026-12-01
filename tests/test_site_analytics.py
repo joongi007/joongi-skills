@@ -52,13 +52,13 @@ class SiteAnalytics(unittest.TestCase):
     def test_public_document_allows_only_hashed_initialization_and_google_script(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "source"
-            root.mkdir()
-            (root / "README.md").write_text(
+            (root / "site/docs").mkdir(parents=True)
+            (root / "site/docs/start.md").write_text(
                 "# Safe\n<script>window.injected=1</script>\n", encoding="utf-8"
             )
             output = Path(directory) / "out"
             build_docs(root, output, public_file, analytics=True)
-            page = Tags((output / "read/README.html").read_text(encoding="utf-8"))
+            page = Tags((output / "docs/start.html").read_text(encoding="utf-8"))
             self.assertEqual(len(page.scripts), 2)
             self.assertEqual(
                 page.scripts[0]["attributes"]["src"],
@@ -87,13 +87,13 @@ class SiteAnalytics(unittest.TestCase):
             self.assertEqual(len(guide.scripts), 2)
             self.assertIn("script-src-attr 'none'", guide.csp)
             self.assertNotIn("unsafe-inline", guide.csp)
-            documents = list((output / "read").rglob("*.html"))
-            self.assertGreater(len(documents), 40)
+            root = Path(__file__).resolve().parents[1]
+            documents = list((output / "docs").glob("*.html"))
+            self.assertEqual(len(documents), len(list((root / "site/docs").glob("*.md"))))
             for document in documents:
                 self.assertEqual(
                     len(Tags(document.read_text(encoding="utf-8")).scripts), 2, str(document)
                 )
-            root = Path(__file__).resolve().parents[1]
             for file in (root / "joongi_hub/static").rglob("*"):
                 if file.is_file():
                     self.assertNotIn(b"GTM-MCHLMHRF", file.read_bytes(), str(file))

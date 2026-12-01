@@ -16,18 +16,17 @@ else:
     from site_analytics import TAG, document_csp
 
 SOURCE_URL = "https://github.com/joongi007/joongi-skills/blob/main/"
-GROUPS = {
-    "getting-started": "첫 사용",
-    "installation": "설치와 업데이트",
-    "operations": "사용과 문제 해결",
-    "architecture": "구조와 지원 범위",
-    "development": "개발과 검증",
-    "adr": "설계 결정",
+DOC_ORDER = ("start", "install", "mcp", "skills", "browser", "reference")
+LEGACY_DOCS = {
+    "read/docs/00-index.html": "docs/start.html",
+    "read/docs/getting-started/00-index.html": "docs/start.html",
+    "read/docs/installation/00-index.html": "docs/install.html",
+    "read/docs/architecture/02-compatibility.html": "docs/reference.html",
 }
 
 
 def destination(source: Path) -> str:
-    return "read/" + source.with_suffix(".html").as_posix()
+    return source.relative_to("site").with_suffix(".html").as_posix()
 
 
 def relative(target: str, current: str) -> str:
@@ -62,11 +61,12 @@ def content(source: str) -> str:
 
 
 def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int:
-    sources = [root / "README.md"]
-    sources += [p for folder in ("docs", "skills", "refs") for p in (root / folder).rglob("*.md")]
+    directory = root / "site" / "docs"
+    if directory.is_symlink() or directory.parent.is_symlink():
+        return 0
     sources = sorted(
         p.relative_to(root)
-        for p in sources
+        for p in directory.glob("*.md")
         if p.is_file()
         and not p.is_symlink()
         and p.resolve().is_relative_to(root.resolve())
@@ -156,17 +156,15 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
             else source.as_posix()
         )
         path = Path(normalized)
-        if path not in pages:
-            for name in ("00-index.md", "README.md", "INDEX.md"):
-                candidate = path / name
-                if candidate in pages:
-                    path = candidate
-                    break
         if path in pages:
             fragment = "section-" + unquote(url.fragment) if url.fragment else ""
             return urlunsplit(
                 ("", "", relative(destination(path), destination(source)), url.query, fragment)
             )
+        if path == Path("site/index.html"):
+            return target
+        if path.is_relative_to("site/docs"):
+            raise ValueError(f"Unknown web document: {source}: {target}")
         # Keep source-only files (JSON, examples, licenses) reachable without copying them.
         if normalized.startswith("../") or normalized == "..":
             raise ValueError(f"Documentation link escapes source: {source}: {target}")
@@ -176,8 +174,13 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
             + ("#" + url.fragment if url.fragment else "")
         )
 
-    nav_sources = [s for s in sources if s.parts[0] == "docs"]
-    nav_sources = ([Path("README.md")] if Path("README.md") in pages else []) + nav_sources
+    nav_sources = sorted(
+        sources,
+        key=lambda path: (
+            DOC_ORDER.index(path.stem) if path.stem in DOC_ORDER else len(DOC_ORDER),
+            path.name,
+        ),
+    )
     for source, page in pages.items():
         current = destination(source)
         for token in page["tokens"]:
@@ -197,35 +200,16 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
                             )
                             + quote(normalized, safe="/.-_"),
                         )
-        navigation = []
-        if has_guide:
-            guide_url = html.escape(relative("guide.html", current), quote=True)
-            navigation.append(
-                '<p class="menu-title">소개와 제공 기능</p><ul class="reader-links">'
-                f'<li><a href="{guide_url}">Hub 소개</a></li>'
-                f'<li><a href="{guide_url}#skills">기본 스킬</a></li>'
-                f'<li><a href="{guide_url}#mcp">MCP 연결 선택지</a></li>'
-                f'<li><a href="{guide_url}#prompts">Prompts 지원</a></li></ul>'
-            )
-        for key, label in [("overview", "시작하기"), *GROUPS.items(), ("skills", "공용 스킬")]:
-            candidates = [
-                s for s in nav_sources if (s.parts[1] if len(s.parts) > 2 else "overview") == key
-            ]
-            if key == "skills":
-                candidates = [s for s in sources if s.parts[0] == "skills" and s.name == "SKILL.md"]
-            if not candidates:
-                continue
-            active = source in candidates
-            items = "".join(
+        navigation = (
+            "<ul>"
+            + "".join(
                 f'<li><a href="{html.escape(relative(destination(s), current), quote=True)}"'
                 + (' aria-current="page"' if s == source else "")
                 + f">{html.escape(pages[s]['title'])}</a></li>"
-                for s in candidates
+                for s in nav_sources
             )
-            navigation.append(
-                f"<details{' open' if active else ''}><summary>{label}</summary>"
-                f"<ul>{items}</ul></details>"
-            )
+            + "</ul>"
+        )
         toc = "".join(
             f'<li class="toc-{tag}"><a href="#{html.escape(identifier)}">'
             f"{html.escape(label)}</a></li>"
@@ -255,9 +239,6 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
         title = html.escape(page["title"])
         home = relative("index.html", current)
         doc_home = relative("guide.html", current) if has_guide else home
-        if not has_guide and Path("docs/00-index.md") in pages:
-            doc_home = relative(destination(Path("docs/00-index.md")), current)
-        source_url = SOURCE_URL + quote(source.as_posix(), safe="/.-_")
         template = Path(__file__).with_name("templates") / "document.html"
         rendered = template.read_text(encoding="utf-8").format(
             analytics=TAG if analytics else "",
@@ -267,9 +248,7 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
             stylesheet=relative("docs.css", current),
             home=home,
             doc_home=doc_home,
-            source_url=source_url,
-            navigation="".join(navigation),
-            source=html.escape(source.as_posix()),
+            navigation=navigation,
             toc=toc,
             intro=intro,
             body=body,
@@ -277,6 +256,20 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
         target = output / current
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(rendered, encoding="utf-8")
+    destinations = {destination(source) for source in sources}
+    for previous, current in LEGACY_DOCS.items():
+        if current not in destinations:
+            continue
+        target = output / previous
+        target.parent.mkdir(parents=True, exist_ok=True)
+        href = html.escape(relative(current, previous), quote=True)
+        target.write_text(
+            '<!doctype html><html lang="ko"><head><meta charset="utf-8">'
+            '<meta name="robots" content="noindex"><title>문서 이동 · Joongi Hub</title>'
+            f'<meta http-equiv="refresh" content="0;url={href}"></head>'
+            f'<body><a href="{href}">새 문서 열기</a></body></html>',
+            encoding="utf-8",
+        )
     if diagrams:
         (output / "mermaid-diagrams.json").write_text(
             json.dumps(diagrams, ensure_ascii=False), encoding="utf-8"
