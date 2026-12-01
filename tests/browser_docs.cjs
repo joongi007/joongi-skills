@@ -27,25 +27,24 @@ async function main() {
   });
   const page = await context.newPage();
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto('https://pages.example/joongi-skills/read/docs/00-index.html');
-  await page.getByRole('heading', { name: '문서 안내', exact: true }).waitFor();
-  await page.goto('https://pages.example/joongi-skills/read/docs/architecture/01-components.html');
+  await page.goto('https://pages.example/joongi-skills/docs/start.html');
+  await page.getByRole('heading', { name: 'Joongi Hub 시작하기', exact: true }).waitFor();
+  await page.goto('https://pages.example/joongi-skills/docs/reference.html');
   const image = page.locator('.mermaid-diagram img');
   await image.waitFor();
   assert(await image.evaluate(node => node.complete && node.naturalWidth > 0));
   assert.equal(await page.locator('script').count(), 0, 'Document reader must not execute Mermaid');
-  await page.goto('https://pages.example/joongi-skills/read/docs/00-index.html');
+  await page.goto('https://pages.example/joongi-skills/docs/start.html');
   const menu = page.getByRole('navigation', { name: '문서 탐색', exact: true });
-  await menu.getByText('설치와 업데이트', { exact: true }).click();
   await menu.getByRole('link', { name: '설치·업데이트·제거', exact: true }).click();
-  assert(page.url().endsWith('/read/docs/installation/00-index.html'));
+  assert(page.url().endsWith('/docs/install.html'));
   await page.locator('.page-toc > summary').click();
   await page.getByRole('navigation', { name: '본문 목차' }).getByRole('link', { name: 'Windows', exact: true }).click();
   assert(page.url().endsWith('#section-windows'));
   await page.locator('#section-windows').waitFor();
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
-    await page.goto('https://pages.example/joongi-skills/read/docs/00-index.html');
+    await page.goto('https://pages.example/joongi-skills/docs/start.html');
     assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Document overflow at ' + width);
     const title = await page.locator('main h1').boundingBox();
     const toc = await page.locator('.page-toc').boundingBox();
@@ -53,10 +52,10 @@ async function main() {
     assert(title.y < 300, 'Reader controls must not push the title below the first screen');
     if (width <= 900) {
       await page.locator('.document-menu > summary').click();
-      await menu.getByRole('link', { name: '문서 안내', exact: true }).waitFor();
+      await menu.getByRole('link', { name: 'Joongi Hub 시작하기', exact: true }).waitFor();
     }
   }
-  await page.goto('https://pages.example/joongi-skills/read/docs/getting-started/00-index.html');
+  await page.goto('https://pages.example/joongi-skills/docs/start.html');
   await page.evaluate(() => {
     const paragraph = document.createElement('p');
     paragraph.textContent = 'Kubernetes를 사용하는 API 서버의 request_timeout_ms와 2026년 11월 30일 설정을 확인합니다. ' + 'LongUnbrokenIdentifier'.repeat(20);
@@ -80,14 +79,14 @@ async function main() {
   }
   assert((await examples.textContent()).includes('실행하거나 개인 데이터에 접근하지 않습니다'));
   await examples.getByRole('link', { name: '작업 절차와 검사 범위 보기 →' }).click();
-  await page.getByRole('heading', { name: '3D 작업과 GUI 호스트 승인 사용 예시', exact: true }).waitFor();
+  await page.getByRole('heading', { name: '스킬 사용하기', exact: true }).waitFor();
   await page.goto('https://pages.example/joongi-skills/');
   await page.getByRole('navigation', { name: '주 메뉴' }).getByRole('link', { name: '문서', exact: true }).click();
   await page.getByRole('heading', { name: /에이전트가 바뀌어도/ }).waitFor();
   const guide = page.locator('#guide-content');
   await page.getByRole('navigation', { name: '제공 기능 탐색' }).getByRole('link', { name: 'MCP', exact: true }).click();
   await guide.getByRole('link', { name: 'Code Review Graph', exact: true }).click();
-  await page.getByRole('heading', { name: 'Code Review Graph 선택 연결', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'MCP 연결과 승인', exact: true }).waitFor();
   await page.getByRole('navigation', { name: '사이트 메뉴' }).getByRole('link', { name: '문서 안내', exact: true }).click();
   await page.getByRole('navigation', { name: '제공 기능 탐색' }).getByRole('link', { name: 'Prompts', exact: true }).click();
   await page.locator('#prompts summary').click();
@@ -99,7 +98,7 @@ async function main() {
   await page.getByRole('navigation', { name: '제공 기능 탐색' }).getByRole('link', { name: '스킬', exact: true }).click();
   assert.equal(await page.locator('#skills dt a').count(), 5);
   await page.locator('#skills').getByRole('link', { name: '엔지니어링 플레이북', exact: true }).click();
-  await page.getByRole('heading', { name: '엔지니어링 가이드', exact: true }).waitFor();
+  await page.getByRole('heading', { name: '스킬 사용하기', exact: true }).waitFor();
   await page.goto('https://pages.example/joongi-skills/');
   const security = page.locator('#security-example');
   await security.getByRole('heading', { name: '“이 보안 문제를 Codex Security로 확인해줘.”', exact: true }).waitFor();
@@ -109,15 +108,16 @@ async function main() {
     assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Security example overflow at ' + width);
   }
   await security.getByRole('link', { name: '보안 검수 가이드와 실행 조건 →', exact: true }).click();
-  await page.getByRole('heading', { name: 'Hub에서 검수 가이드 찾기', exact: true }).waitFor();
-  assert((await page.locator('main').innerText()).includes('MCP 서버가 아니다'));
-  await page.goto('https://pages.example/joongi-skills/read/skills/engineering-playbook/references/wsl-development.html');
-  await page.getByRole('heading', { name: 'WSL 개발 환경과 저장 공간', exact: true }).waitFor();
-  assert((await page.locator('main').innerText()).includes('compact를 실행하라는 규칙은 아니다'));
+  await page.getByRole('heading', { name: 'Codex Security를 사용할 때', exact: true }).waitFor();
+  assert((await page.locator('main').innerText()).includes('CLI 설치와 서비스 접근 권한이 별도로 필요합니다'));
+  const oldSkill = await page.goto('https://pages.example/joongi-skills/read/skills/engineering-playbook/references/wsl-development.html');
+  assert.equal(oldSkill.status(), 404, 'Agent-only Markdown must not be published as a web page');
+  await page.goto('https://pages.example/joongi-skills/read/docs/00-index.html');
+  await page.waitForURL('**/docs/start.html');
   await page.goto('https://pages.example/joongi-skills/');
   await page.locator('#browser-example').getByRole('link', { name: '브라우저 준비와 보안 경계 →', exact: true }).click();
-  await page.getByRole('heading', { name: 'Playwright로 브라우저 확인·조작하기', exact: true }).waitFor();
-  assert((await page.locator('main').innerText()).includes('기본 Hub 설치는 브라우저 이미지나 MCP를 설치·등록하지 않는다'));
+  await page.getByRole('heading', { name: '브라우저 연결', exact: true }).waitFor();
+  assert((await page.locator('main').innerText()).includes('브라우저 준비와 등록은 사용할 때 따로 진행합니다'));
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
     assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Browser guide overflow at ' + width);
@@ -148,7 +148,7 @@ async function main() {
   const taggedPage = await tagged.newPage();
   const scriptErrors = [];
   taggedPage.on('pageerror', e => scriptErrors.push(e.message));
-  for (const path of ['', 'read/docs/00-index.html', 'guide.html']) {
+  for (const path of ['', 'docs/start.html', 'guide.html']) {
     await taggedPage.goto('https://joongi007.github.io/joongi-skills/' + path);
     await taggedPage.waitForFunction(() => window.googleTagFixture === true && window.gaFixtureSent === true);
     assert(await taggedPage.evaluate(() => window.dataLayer.some(item => item[0] === 'js')));

@@ -84,10 +84,10 @@ bootstrap과 설치 런타임이 검토한 소스와 일치해야 통과한다.
 
 출처: [GitHub Pages custom workflows](https://docs.github.com/en/pages/getting-started-with-github-pages/using-custom-workflows-with-github-pages), 조회 2026-11-05.
 
-## Markdown 문서를 사이트에서 읽기
+## 웹 전용 문서
 
-설치 페이지의 **문서** 메뉴는 같은 사이트의 `read/docs/00-index.html`로 이동한다.
-README와 `docs/`, `skills/`, `refs/`의 공개 Markdown을 빌드 시 HTML로 변환한다.
+설치 페이지의 **문서** 메뉴는 `guide.html`을 연다. 사용자 안내는 `site/docs/`의 원고만 읽어 `docs/*.html`로 발행한다.
+에이전트 지침과 저장소 문서는 설치 번들과 GitHub에서 기존 경로로 읽는다. 예전 시작·설치·호환성 주소는 새 안내로 이동한다.
 문서 목록·접을 수 있는 본문 목차·제목 앵커·표·코드를 제공하며 JavaScript 없이 읽고 이동할 수 있다.
 문서 사이의 상대 링크와 앵커는 HTML 경로로 바꾸고, 원문·JSON·라이선스 등은 GitHub 링크로 유지한다.
 
@@ -95,7 +95,7 @@ README와 `docs/`, `skills/`, `refs/`의 공개 Markdown을 빌드 시 HTML로 �
 `requirements-docs.txt`의 Markdown 변환 패키지는 빌드·개발 검사 전용이며 버전과 wheel 해시를 고정한다.
 Hub 실행과 사용자 설치에는 추가 Python 패키지가 필요하지 않다. 생성 HTML은 Git에 커밋하지 않는다.
 
-HTML 태그 실행은 끄고, 계약 검사 주석과 스킬의 frontmatter는 읽기 화면에서 생략한다.
+HTML 태그 실행은 끄고 주석과 frontmatter는 읽기 화면에서 생략한다.
 일반 코드 블록은 원문을 표시한다. `mermaid` 코드 블록은 빌드 시 SVG로 변환해 이미지로 보여주고,
 접힌 **도표 원문**도 제공한다. 읽는 브라우저에는 Mermaid JavaScript를 배포하지 않는다.
 Node 22·Playwright Chromium·Mermaid·DOMPurify는 빌드·검사 전용이며 Hub 실행에는 필요하지 않다.
