@@ -105,10 +105,11 @@ Bundled files:
 
 `skills/usual-korean/SKILL.md`
 
-자연스럽고 뜻이 분명한 한국어 문장으로 답변·문서·UI 문구를 작성하거나 다듬는다. 한국어 출력 작업에 기본 적용한다. 기술 용어는 영어 원어·익숙한 외래어·정착된 번역어 중 독자와 실제 용례에 맞게 선택하며, 애매한 표현은 웹에서 확인한다. 번역체와 불필요한 수식을 줄이되 사실·조건·수치·작성자의 어조를 보존한다. 코드 식별자와 실제 제품 라벨은 임의로 번역하지 않는다.
+자연스럽고 뜻이 분명한 한국어 문장으로 답변·문서·UI 문구를 작성하거나 다듬는다. 한국어 출력 작업에 기본 적용한다. 전문 용어는 분야·독자·실제 용례에 맞춰 원어·음역·번역어 중에서 선택한다. 긴 글과 여러 문서는 문단의 흐름과 공통 용어·사실·설정을 확인하며, 원문을 함께 읽기 어려울 때 맥락을 요약한다. 사실·조건·수치·작성자의 어조와 실제 제품 라벨을 보존한다.
 
 Bundled files:
 
+- `skills/usual-korean/references/long-form-context.md`
 - `skills/usual-korean/references/terminology.md`
 - `skills/usual-korean/references/writing-review.md`
 

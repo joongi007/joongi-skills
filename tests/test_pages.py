@@ -19,6 +19,8 @@ class PagesTests(unittest.TestCase):
             output = root / "pages"
             build(output, "https://example.invalid/project")
             self.assertTrue((output / "index.html").is_file())
+            self.assertTrue((output / "docs/start.html").is_file())
+            self.assertFalse(any(output.rglob("*.md")))
             self.assertNotIn("@DOWNLOAD_BASE@", (output / "install.sh").read_text())
             self.assertIn("https://example.invalid/project", (output / "install.sh").read_text())
             manifest = (output / "bundle-manifest.json").read_bytes()

@@ -32,6 +32,8 @@ def build(output: Path, base_url: str) -> None:
     if site.is_dir():
         for file in sorted(site.rglob("*")):
             relative = file.relative_to(site)
+            if relative.parts[0] == "docs":
+                continue
             if file.is_file() and not file.is_symlink() and public_file(relative):
                 target = output / relative
                 target.parent.mkdir(parents=True, exist_ok=True)

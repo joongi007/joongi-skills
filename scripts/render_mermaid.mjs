@@ -40,7 +40,7 @@ export async function renderSite(directory) {
   const images = await renderSources(diagrams);
   mkdirSync(join(directory, 'diagrams'), { recursive: true });
   for (const [identity, svg] of Object.entries(images)) writeFileSync(join(directory, 'diagrams', identity + '.svg'), svg);
-  for (const page of pages(join(directory, 'read'))) {
+  for (const page of pages(join(directory, 'docs'))) {
     const html = readFileSync(page, 'utf8').replace(/<p data-mermaid-slot="([a-f0-9]{64})" data-mermaid-src="([^"]+)">[^<]*<\/p>/g, (_, identity, src) => {
       if (!Object.hasOwn(images, identity)) throw Error('Unrendered diagram');
       return `<img src="${src}" alt="Mermaid 도표" loading="lazy">`;
