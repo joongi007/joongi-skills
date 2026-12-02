@@ -1,6 +1,6 @@
 # MCP 연결과 승인
 
-새로 설치하면 에이전트에 `joongi-hub`가 연결됩니다. 외부 MCP는 관리 화면에서 사용할 것만 등록합니다. 같은 Hub 프로필을 사용하는 에이전트는 등록 목록을 함께 쓸 수 있습니다.
+외부 MCP를 연결하려면 로컬 관리 화면에서 서버를 등록하고 로그인합니다. 설치 직후 쓸 수 있는 도구와 연결할 서비스는 [MCP 목록](tools.md)에서 먼저 확인할 수 있습니다. 같은 Hub 프로필을 사용하는 에이전트는 등록 목록을 함께 씁니다.
 
 ## 외부 MCP 등록하기
 
@@ -20,14 +20,6 @@
 | 인증 | OAuth |
 
 연결되면 “Notion에서 회의록 페이지를 찾아줘”처럼 요청할 수 있습니다. Notion 계정 권한과 워크스페이스 정책에 따라 접근 범위가 달라집니다. [Notion 공식 연결 문서](https://developers.notion.com/guides/mcp/build-mcp-client)
-
-## 다른 서비스와 코드 도구
-
-GitHub, Jira·Confluence 등은 제공자의 MCP 주소와 인증 조건을 확인해 등록합니다. 앱 등록이나 조직 승인이 필요한 서비스는 그 절차를 먼저 완료합니다.
-
-- **Python 코드 그래프**는 Hub에 동봉됩니다. 분석할 저장소를 지정해 등록하면 Python 심볼과 호출 관계를 읽을 수 있습니다. 실행 모듈은 `joongi_hub.code_graph`입니다.
-- **Code Review Graph**는 별도로 설치합니다. 분석할 저장소와 인덱스를 프로젝트마다 나눠 사용합니다. [Code Review Graph 프로젝트](https://github.com/tirth8205/code-review-graph)
-- 화면을 읽고 클릭·입력하려면 [브라우저 연결](browser.md)에서 방식과 준비 사항을 확인하세요.
 
 ## 에이전트에서 도구 찾기
 

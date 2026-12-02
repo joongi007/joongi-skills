@@ -1,0 +1,75 @@
+# MCP 목록
+
+**Joongi Hub를 설치하면 `joongi-hub` MCP와 기본 도구 23개를 쓸 수 있습니다.** 코드 그래프와 브라우저는 필요할 때 준비하고, Notion 같은 외부 서비스는 직접 등록합니다.
+
+## 설치하면 바로 쓰는 Hub 도구
+
+에이전트에게 “Hub에서 한국어 스킬을 찾아 읽어줘”나 “등록한 MCP 확인해줘”처럼 요청할 수 있습니다.
+
+- **검색과 호출**\
+  스킬·서버·도구를 찾고, 상세 설명과 입력을 확인한 뒤 호출합니다.\
+  `hub_search`, `hub_get_item`, `hub_call`
+- **스킬과 리소스 읽기**\
+  선택한 스킬과 참조 파일, 검색으로 찾은 리소스를 읽습니다.\
+  `hub_read_skill`, `hub_read_resource`
+- **연결 확인**\
+  현재 프로필과 등록 서버를 확인하고, 연결한 서버의 도구를 가져옵니다.\
+  `hub_status`, `hub_list_servers`, `hub_connect`
+- **로그인**\
+  등록한 서비스의 로그인 상태를 확인하거나 로그인 링크를 요청합니다. 사용자가 서비스에서 권한을 승인합니다.\
+  `hub_auth_status`, `hub_auth_start`, `hub_auth_poll`
+- **호출 승인과 설정 화면**\
+  승인 화면을 열고 결과를 확인하거나 Hub 설정을 엽니다. 브라우저에서 승인·설정 화면을 여는 도구는 로컬 stdio에서 실행합니다.\
+  `hub_approval_request`, `hub_approval_status`, `hub_open_settings`
+- **스킬 관리**\
+  설치 상태를 확인하고 설치·업데이트 등의 변경 계획을 적용합니다.\
+  `hub_skills_status`, `hub_skills_plan`, `hub_skills_apply`
+- **검색 설정과 사용 통계**\
+  카테고리·출처 선택과 선택형 사용 통계를 관리합니다. 설정 변경과 초기화는 로컬 stdio 소유자 권한이 필요합니다.\
+  `hub_catalog_status`, `hub_catalog_configure`, `hub_catalog_reset`, `hub_catalog_usage`, `hub_catalog_usage_reset`
+- **3D 작업 기록**\
+  3D 제작의 단계별 검토 기록에서 빠진 항목을 확인합니다.\
+  `hub_3d_review`
+
+[에이전트에서 검색하고 호출하는 순서](mcp.md#에이전트에서-도구-찾기) · [Apps·Tasks·Prompts 지원 범위](reference.md#appstasksprompts)
+
+## 준비해서 쓰는 코드·브라우저 도구
+
+| 이름 | 준비 사항과 용도 |
+|---|---|
+| [Python 코드 그래프](#python-코드-그래프-등록) | Hub에 동봉됩니다. 프로젝트를 등록해 Python 심볼, 호출 관계, 변경 영향 범위를 읽습니다. |
+| [Code Review Graph](#code-review-graph) | 외부 패키지를 설치하고 프로젝트를 등록해 여러 언어의 코드 관계를 조회합니다. |
+| [격리 Playwright](browser.md#격리-playwright) | Linux 또는 WSL에서 Docker와 허용 사이트를 설정합니다. 개인 프로필과 분리된 Chromium에서 웹을 조작합니다. |
+| [개인 Windows Edge](browser.md#개인-windows-edge) | Windows Python과 Playwright 확장을 준비합니다. 기존 Edge 프로필의 로그인 권한으로 승인한 탭에서 작업합니다. |
+
+### Python 코드 그래프 등록
+
+클론한 Joongi Skills 저장소에서 아래 명령을 실행하면 관리 화면에 입력할 설정이 나옵니다. `/path/to/project`에는 분석할 Python 프로젝트의 경로를 넣습니다.
+
+```bash
+python3 scripts/check_code_graph.py --target /path/to/project --print-config
+```
+
+등록하고 연결하면 `graph_status`, `graph_index`, `graph_symbols`, `graph_context`, `graph_callers`, `graph_callees`, `graph_impact`를 검색할 수 있습니다.
+
+### Code Review Graph
+
+[Code Review Graph](https://github.com/tirth8205/code-review-graph)의 설치 안내를 따르고, 분석할 저장소마다 시작 경로와 인덱스를 정해 Hub에 등록합니다.
+
+## 직접 등록하는 외부 서비스
+
+외부 서비스는 각 제공자의 주소와 로그인 조건을 확인한 뒤 등록합니다. 사용 가능한 도구는 서비스 정책, 클라이언트 승인, 계정 권한에 따라 달라집니다.
+
+| 서비스 | 준비 사항과 연결 안내 |
+|---|---|
+| Notion | 공식 주소를 등록하고 OAuth로 로그인합니다. [Hub 연결 방법](mcp.md#notion-mcp) |
+| GitHub | 원격 또는 로컬 MCP를 선택하고 필요한 도구와 권한을 설정합니다. [GitHub MCP](https://github.com/github/github-mcp-server) |
+| Atlassian | Jira·Confluence 계정과 조직에서 허용한 접근 범위를 확인합니다. [Atlassian MCP](https://www.atlassian.com/platform/mcp) |
+| Google Workspace | Gmail·Drive·Docs·Sheets·Calendar마다 서버 주소가 다릅니다. Google Cloud 프로젝트와 OAuth 설정을 서비스별로 확인합니다. [Google Workspace MCP](https://developers.google.com/workspace/guides/configure-mcp-servers) |
+| Microsoft 365 | Work IQ의 조직 계정·권한 설정을 확인합니다. [Work IQ MCP](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview) |
+| Canva | Canva 개발자 포털에서 앱을 등록하고 Canva MCP와 OAuth를 설정합니다. [Canva MCP](https://www.canva.dev/docs/apps/mcp/access/) |
+| Figma | 원격 서버에 접속할 수 있는 클라이언트인지 먼저 확인합니다. [Figma MCP](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/) |
+
+실제로 등록한 서버와 연결 상태는 에이전트에게 “등록한 MCP와 연결 상태를 보여줘”라고 요청하거나 로컬 관리 화면에서 확인할 수 있습니다.
+
+[외부 MCP 등록과 승인 방법](mcp.md)

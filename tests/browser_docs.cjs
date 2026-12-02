@@ -82,22 +82,28 @@ async function main() {
   await page.getByRole('heading', { name: '스킬 사용하기', exact: true }).waitFor();
   await page.goto('https://pages.example/joongi-skills/');
   await page.getByRole('navigation', { name: '주 메뉴' }).getByRole('link', { name: '문서', exact: true }).click();
-  await page.getByRole('heading', { name: /에이전트가 바뀌어도/ }).waitFor();
+  await page.getByRole('heading', { name: 'Joongi Hub 문서', exact: true }).waitFor();
   const guide = page.locator('#guide-content');
-  await page.getByRole('navigation', { name: '제공 기능 탐색' }).getByRole('link', { name: 'MCP', exact: true }).click();
-  await guide.getByRole('link', { name: 'Code Review Graph', exact: true }).click();
+  await guide.getByRole('link', { name: '처음 사용하기', exact: true }).click();
+  await page.getByRole('heading', { name: 'Joongi Hub 시작하기', exact: true }).waitFor();
+  await page.getByRole('navigation', { name: '사이트 메뉴' }).getByRole('link', { name: 'MCP 목록', exact: true }).click();
+  await page.getByRole('heading', { name: 'MCP 목록', exact: true }).waitFor();
+  assert.equal(await page.locator('.document-sections code').filter({ hasText: /^hub_/ }).count(), 23);
+  await page.getByRole('link', { name: 'Code Review Graph', exact: true }).first().click();
+  assert(page.url().endsWith('#section-code-review-graph'));
+  await page.getByRole('link', { name: 'Hub 연결 방법', exact: true }).click();
   await page.getByRole('heading', { name: 'MCP 연결과 승인', exact: true }).waitFor();
+  assert(page.url().endsWith('#section-notion-mcp'));
   await page.getByRole('navigation', { name: '사이트 메뉴' }).getByRole('link', { name: '문서 안내', exact: true }).click();
-  await page.getByRole('navigation', { name: '제공 기능 탐색' }).getByRole('link', { name: 'Prompts', exact: true }).click();
-  await page.locator('#prompts summary').click();
-  assert((await page.locator('#prompts').innerText()).includes('prompts/get'));
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
     assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Guide overflow at ' + width);
   }
-  await page.getByRole('navigation', { name: '제공 기능 탐색' }).getByRole('link', { name: '스킬', exact: true }).click();
-  assert.equal(await page.locator('#skills dt a').count(), 5);
-  await page.locator('#skills').getByRole('link', { name: '엔지니어링 플레이북', exact: true }).click();
+  await guide.getByRole('link', { name: '기능별 지원 범위 확인', exact: true }).click();
+  await page.getByRole('heading', { name: 'Apps·Tasks·Prompts', exact: true }).waitFor();
+  await page.goto('https://pages.example/joongi-skills/guide.html');
+  assert.equal(await page.locator('#skills dt').count(), 5);
+  await guide.getByRole('link', { name: '스킬별 용도와 요청 예시', exact: true }).click();
   await page.getByRole('heading', { name: '스킬 사용하기', exact: true }).waitFor();
   await page.goto('https://pages.example/joongi-skills/');
   const security = page.locator('#security-example');
