@@ -16,7 +16,7 @@ else:
     from site_analytics import TAG, document_csp
 
 SOURCE_URL = "https://github.com/joongi007/joongi-skills/blob/main/"
-DOC_ORDER = ("start", "install", "mcp", "skills", "browser", "reference")
+DOC_ORDER = ("start", "install", "tools", "mcp", "skills", "browser", "reference")
 LEGACY_DOCS = {
     "read/docs/00-index.html": "docs/start.html",
     "read/docs/getting-started/00-index.html": "docs/start.html",

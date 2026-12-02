@@ -1,5 +1,6 @@
 """Static documentation must remain navigable and inert without JavaScript."""
 
+import re
 import tempfile
 import unittest
 from html import unescape
@@ -7,6 +8,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from joongi_hub.code_graph import tool_definitions
+from joongi_hub.service import Hub
 from scripts.build_pages import ROOT, build, public_file
 from scripts.build_site_docs import build_docs
 
@@ -87,6 +90,22 @@ class SiteDocsTests(unittest.TestCase):
             self.assertFalse((output / "read/skills").exists())
             self.assertFalse((output / "read/refs").exists())
             self.assertFalse((output / "read/README.html").exists())
+
+    def test_mcp_catalog_lists_the_tools_offered_by_a_fresh_hub(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            hub = Hub(ROOT / "skills", root / "state")
+            output = root / "pages"
+            build_docs(ROOT, output, public_file)
+            page = (output / "docs/tools.html").read_text(encoding="utf-8")
+            documented = re.findall(r"<code>(hub_\w+)</code>", page)
+            self.assertCountEqual(documented, [tool["name"] for tool in hub.tools()])
+            self.assertIn(f"기본 도구 {len(documented)}개", page)
+            self.assertCountEqual(
+                re.findall(r"<code>(graph_\w+)</code>", page),
+                [tool["name"] for tool in tool_definitions()],
+            )
+            self.assertEqual(hub.registry.list(), [])
 
     def test_symlink_guide_cannot_replace_reader_entry(self):
         with tempfile.TemporaryDirectory() as directory:
