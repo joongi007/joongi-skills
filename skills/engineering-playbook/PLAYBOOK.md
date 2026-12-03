@@ -46,7 +46,7 @@ I/O 대기·CPU 작업·순서 보장·처리량·지연 목표를 구분한다.
 패턴 선택에 앞서 같은 업무 규칙의 구현이 흩어져 있는지 확인한다. 공통 불변식을 한 곳에 두고
 호출자마다 달라지는 동작은 설정이나 명시적인 확장 지점으로 받는다.
 [아키텍처](references/architecture.md), [패턴과 규모](references/patterns-scale.md).
-Java 등에서 계층형·헥사고날·모듈형 구조를 변화와 테스트 경계에 맞춰 선택한다.
+계층형·헥사고날·모듈형 구조는 사용하는 언어의 기능과 변화·테스트 경계에 맞춰 선택한다.
 Hexagonal·Clean Architecture·Modular Monolith는 서로 다른 경계를 다루며 Spring·FastAPI·Express에서 조합할 수 있다.
 TASK ID 처리와 API·worker·scheduler 분리는 [백그라운드 작업](references/background-jobs.md),
 외부 통신 경계와 캐시 읽기 우회·갱신은 [외부 통신과 캐시](references/external-cache.md)를 본다.
@@ -199,8 +199,12 @@ structlog 예시는 Python을 사용할 때만 적용한다.
 ## 27. 규모와 디자인 패턴
 
 문제 → 선택 이유 → 최소 구현 → 비용·실패 → 검증 순서로 판단한다.
-패턴 이름이나 예제 수를 채우려고 계층·큐·분산 시스템을 늘리지 않는다.
-[규모·패턴](references/patterns-scale.md).
+같은 업무 규칙을 여러 진입점에서 쓰면 공통 코어에 둔다. 값·알고리즘·외부 연결·상태 중 무엇이 달라지는지 확인하고
+언어의 함수·타입·모듈에 맞는 패턴을 선택한다. 분산 패턴은 데이터 전달·부분 실패·복구 요구를 확인한 뒤 도입한다.
+[코드 수준 디자인 패턴](references/design-patterns.md) · [규모와 운영 패턴](references/patterns-scale.md).
+
+재시작·연결 단절·외부 변경 이후에도 설정이나 자원 상태를 계속 유지해야 하면 Reconciliation loop를 검토한다.
+기기 상태 보고, 개별 작업 완료, 단계적 배포에는 각각의 성공 기준을 둔다. [선언형 상태 관리와 IoT](references/declarative-state.md).
 
 ## 28. Actuator·메모리 비밀과 컨텍스트 수명
 

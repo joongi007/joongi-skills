@@ -1,6 +1,6 @@
 ---
 name: engineering-playbook
-description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. Python/FastAPI/SQLAlchemy, React/TypeScript/JWT, Java/Actuator, Valkey/Sentinel/PostgreSQL/Kubernetes 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
+description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. Python/FastAPI/SQLAlchemy, React/TypeScript/JWT, Java/Actuator, Valkey/Sentinel/PostgreSQL/Kubernetes 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
 ---
 
 # 엔지니어링 가이드
@@ -21,6 +21,8 @@ description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이�
 |---|---|
 | async·스레드·프로세스, I/O·CPU 작업, 큐·수평 확장 | `references/concurrency.md` |
 | 중복 구현·코어 확장 지점, Hexagonal·Clean Architecture·Modular Monolith, DB 소유권·성능 비교 | `references/architecture.md` |
+| 반복 분기·중복 구현에 맞는 Strategy·Adapter·Pipeline·상태 기계, 언어 기능과 현대적인 적용 | `references/design-patterns.md` |
+| 선언형 상태 관리, Reconciliation loop·controller·GitOps, IoT Device Twin·대규모 기기 롤아웃·오프라인 복구 | `references/declarative-state.md` |
 | TASK ID 비동기 처리, API·worker·scheduler 분리, 멱등성·재시도·복구 | `references/background-jobs.md` |
 | 외부 통신 adapter, 캐시 계층·cache-aside·refresh·bypass·정합성 | `references/external-cache.md` |
 | Keycloak·OpenFGA 선택, OIDC·BFF·SSO, 자원 권한·tenant·원장·반영·복구 | `references/identity-authorization.md` |
@@ -67,6 +69,7 @@ Python·React·Java 예시 때문에 다른 프로젝트의 기술 스택을 바
 ## 공통 기준
 
 - 입력·출력·권한·자원 상한을 명시하고 실패를 조용히 성공으로 처리하지 않는다.
+- 언어에 관계없이 같은 업무 규칙이 여러 진입점에 반복되면 공통 코어에서 관리한다. 구체적으로 달라지는 지점이 생겼을 때 설정·함수·인터페이스 중 알맞은 구현으로 확장한다.
 - DB 작업은 테넌트/권한 경계·무결성·쿼리 계획·읽기/쓰기·용량·삭제/복구 비용을 검토한다. RLS·키·인덱스·정규화·CASCADE는 엔진과 워크로드에 맞춰 선택하고 증거를 남긴다.
 - 데이터와 코드를 섞지 않는다. 안전한 parser·파라미터 바인딩·경로 및 소유권 검사를 사용한다.
 - 예방과 함께 탐지·차단·복구를 설계한다. 알림에는 담당자와 다음 행동이 있어야 한다.
