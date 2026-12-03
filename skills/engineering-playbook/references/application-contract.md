@@ -50,6 +50,7 @@
 |---|---|
 | 용어·동일 단어의 의미 구분 | [용어](terminology.md) |
 | 모듈·서비스·DB 소유권 | [아키텍처](architecture.md) |
+| 분기·코어 확장 / 규모·운영 패턴 | [디자인 패턴](design-patterns.md) / [규모와 운영 패턴](patterns-scale.md) |
 | 실행 모델 / 내구성 있는 비동기 작업 | [동시성](concurrency.md) / [작업 계약](background-jobs.md) |
 | 캐시 모드·정합성 | [외부 통신과 캐시](external-cache.md) |
 | 인증·인가 / 브라우저 토큰 위치 | [인증 책임](identity-authorization.md) / [BFF·TMB](browser-backends.md) |
