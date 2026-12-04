@@ -54,12 +54,13 @@ async function main() {
   await toolsDisclosure.locator('summary').press('Enter');
   const toolSearch = page.getByRole('searchbox', { name: '브라우저 검증 서버 도구 검색' });
   await toolSearch.fill('echo');
-  if (await page.locator('.tool-row').count() !== 1) throw new Error('Tool filter did not narrow the list');
+  if (await toolsDisclosure.locator('.tool-row').count() !== 1) throw new Error('Tool filter did not narrow the list');
   await toolSearch.fill('');
-  await page.locator('.connection-settings').first().locator(':scope > summary').click();
-  await page.locator('.connection-settings').first().getByText('mcp_server.py', { exact: false }).waitFor();
-  await page.locator('.connection-settings').first().locator(':scope > summary').click();
-  await page.locator('.tool-row').filter({ hasText: 'Echo a message' }).getByRole('button', { name: '실행', exact: true }).click();
+  const serverSettings = page.locator('[data-disclosure="settings:browser-check"]');
+  await serverSettings.locator(':scope > summary').click();
+  await serverSettings.getByText('mcp_server.py', { exact: false }).waitFor();
+  await serverSettings.locator(':scope > summary').click();
+  await toolsDisclosure.locator('.tool-row').filter({ hasText: 'Echo a message' }).getByRole('button', { name: '실행', exact: true }).click();
   await page.getByRole('textbox', { name: '도구 입력 JSON', exact: true }).fill('{"message":"browser-e2e"}');
   await page.getByRole('button', { name: '도구 실행', exact: true }).click();
   await page.locator('#tool-result').getByText('browser-e2e', { exact: false }).waitFor();
@@ -69,7 +70,7 @@ async function main() {
   await page.getByRole('button', { name: '실행 작업', exact: true }).click();
   await page.getByText('완료', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'MCP 연결', exact: true }).click();
-  await page.locator('.tool-row').filter({ hasText: 'Interactive task' }).getByRole('button', { name: '실행', exact: true }).click();
+  await toolsDisclosure.locator('.tool-row').filter({ hasText: 'Interactive task' }).getByRole('button', { name: '실행', exact: true }).click();
   await page.getByLabel('백그라운드 작업으로 실행', { exact: true }).check();
   await page.getByRole('button', { name: '도구 실행', exact: true }).click();
   await page.locator('#tool-result').getByText('taskId', { exact: false }).waitFor();
@@ -79,7 +80,7 @@ async function main() {
   await page.getByRole('button', { name: '입력 보내기', exact: true }).click();
   await page.locator('tr').filter({ hasText: 'browser-check__ask' }).getByText('완료', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'MCP 연결', exact: true }).click();
-  await page.locator('.tool-row').filter({ hasText: 'An interactive app' }).getByRole('button', { name: '실행', exact: true }).click();
+  await toolsDisclosure.locator('.tool-row').filter({ hasText: 'An interactive app' }).getByRole('button', { name: '실행', exact: true }).click();
   await page.getByRole('button', { name: 'App 열기', exact: true }).click();
   const appFrame = page.frameLocator('.app-frame').frameLocator('#mcp-origin-view');
   await appFrame.getByText('App 연결됨', { exact: true }).waitFor();

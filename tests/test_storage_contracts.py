@@ -111,6 +111,58 @@ class StorageContracts(unittest.TestCase):
         self.assertEqual(error.exception.code, -32602)
         self.assertEqual(registry.list(), [{"id": "two", "value": 2}])
 
+    def test_registry_adds_only_new_ids_and_keeps_a_matching_backup(self):
+        registry = Registry(self.root)
+        existing = {"id": "existing", "name": "Original"}
+        registered = {"id": "new", "enabled": False}
+        registry.put(existing)
+        result = registry.add_missing(
+            [{"id": "existing", "name": "Incoming"}, {"id": "reserved"}, registered],
+            reserved={"reserved"},
+        )
+        self.assertEqual(result, {"added": ["new"], "skipped": ["existing", "reserved"]})
+        self.assertEqual(registry.list(), [existing, registered])
+        self.assertEqual(registry.path.read_bytes(), registry.backup.read_bytes())
+        with patch.object(registry, "save", wraps=registry.save) as save:
+            self.assertEqual(
+                registry.add_missing([existing]), {"added": [], "skipped": ["existing"]}
+            )
+            save.assert_not_called()
+
+    def test_registry_batch_size_boundary_preserves_previous_files_on_failure(self):
+        registry = Registry(self.root)
+        entry = {"id": "first", "name": ""}
+        size_limit = 4 * 1024**2
+        overhead = len(json.dumps([entry], ensure_ascii=False, indent=2).encode())
+        chars, suffix = divmod(size_limit - overhead, len("한".encode()))
+        entry["name"] = "한" * chars + "x" * suffix
+        self.assertEqual(registry.add_missing([entry]), {"added": ["first"], "skipped": []})
+        self.assertEqual(registry.path.stat().st_size, size_limit)
+        self.assertEqual(registry.list(), [entry])
+        before = registry.path.read_bytes()
+        with self.assertRaises(RpcError) as error:
+            registry.add_missing([{"id": "too-large"}])
+        self.assertEqual(error.exception.code, -32602)
+        self.assertEqual(registry.path.read_bytes(), before)
+        self.assertEqual(registry.backup.read_bytes(), before)
+
+    def test_registry_enable_is_idempotent_and_rejects_missing_ids(self):
+        registry = Registry(self.root)
+        registry.put({"id": "other", "enabled": False})
+        registry.put({"id": "selected", "enabled": False})
+        registry.enable("selected")
+        self.assertEqual(
+            registry.list(),
+            [{"id": "other", "enabled": False}, {"id": "selected", "enabled": True}],
+        )
+        self.assertEqual(registry.path.read_bytes(), registry.backup.read_bytes())
+        with patch.object(registry, "save", wraps=registry.save) as save:
+            registry.enable("selected")
+            with self.assertRaises(RpcError) as error:
+                registry.enable("missing")
+            self.assertEqual(error.exception.code, -32602)
+            save.assert_not_called()
+
     def test_tasks_creation_owner_filter_lookup_and_unknown_owner(self):
         directory = self.root / "private/nested"
         store = TaskStore(directory)
