@@ -58,7 +58,7 @@ class SiteDocsTests(unittest.TestCase):
             self.assertIn("&lt;script&gt;example&lt;/script&gt;", page)
             self.assertNotIn("script", Links(page).tags)
 
-    def test_guide_catalog_covers_packaged_skills_and_links_to_real_detail_pages(self):
+    def test_guide_links_to_task_pages_and_skill_catalog_covers_packaged_skills(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)
             build_docs(ROOT, output, public_file)
@@ -67,8 +67,10 @@ class SiteDocsTests(unittest.TestCase):
             self.assertNotIn("script", parsed.tags)
             self.assertNotIn("@DOCUMENT_CSP@", guide)
             self.assertNotIn("@ANALYTICS@", guide)
+            skills = (output / "docs/skills.html").read_text(encoding="utf-8")
             for source in (ROOT / "skills").glob("*/SKILL.md"):
-                self.assertIn(f"<code>{source.parent.name}</code>", guide)
+                self.assertIn(f"<code>{source.parent.name}</code>", skills)
+                self.assertNotIn(f"<code>{source.parent.name}</code>", guide)
             self.assertIn("docs/skills.html#section-기본-스킬", parsed.links)
             pages = {
                 p.resolve(): Links(p.read_text(encoding="utf-8")) for p in output.rglob("*.html")

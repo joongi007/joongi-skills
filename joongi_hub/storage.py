@@ -72,6 +72,35 @@ class Registry:
             servers = [item for item in self.list() if item["id"] != server["id"]]
             self.save(servers + [server])
 
+    def add_missing(self, servers, reserved=()):
+        with self.lock:
+            local = Registry.list(self)
+            occupied = {item["id"] for item in local} | set(reserved)
+            added = []
+            skipped = []
+            for item in servers:
+                if item["id"] in occupied:
+                    skipped.append(item["id"])
+                else:
+                    occupied.add(item["id"])
+                    added.append(item)
+            if added:
+                updated = local + added
+                if len(json.dumps(updated, ensure_ascii=False, indent=2).encode()) > 4 * 1024**2:
+                    raise RpcError(-32602, "MCP 등록 파일의 크기 한도를 넘습니다.")
+                self.save(updated)
+            return {"added": [item["id"] for item in added], "skipped": skipped}
+
+    def enable(self, identity):
+        with self.lock:
+            local = Registry.list(self)
+            current = next((item for item in local if item["id"] == identity), None)
+            if current is None:
+                raise RpcError(-32602, "현재 범위에 등록된 MCP를 확인하세요.")
+            if not current["enabled"]:
+                current["enabled"] = True
+                self.save(local)
+
     def delete(self, server_id):
         with self.lock:
             servers = self.list()

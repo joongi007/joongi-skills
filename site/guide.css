@@ -95,14 +95,6 @@
   color: var(--quiet);
 }
 
-.skill-overview {
-  margin: 0 0 12px;
-}
-
-.skill-overview > div {
-  padding: 7px 0;
-}
-
 .guide footer {
   margin-top: 0;
 }
@@ -122,8 +114,4 @@
     padding-bottom: 10px;
   }
 
-  .skill-overview > div {
-    gap: 2px;
-    padding: 7px 0;
-  }
 }

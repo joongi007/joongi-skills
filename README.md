@@ -42,16 +42,19 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 변경 경로를 확인하는 `--dry-run`, 에이전트를 지정하는 `--agent codex`, 설치 경로와 충돌 복구는
 [설치 상세](docs/installation/00-index.md)에 있습니다.
 
+**스킬만 설치하려면** 설치 명령 끝에 `--skills-only`를 붙이세요. `--skill usual-korean`을 더하면 해당 스킬만 선택합니다. 이후 `joongi-skills update`와 `joongi-skills uninstall`로 관리할 수 있습니다. [OS별 스킬 전용 설치](docs/installation/00-index.md#스킬만-설치하기)
+
 ## 설치 후 첫 사용
 
 1. 에이전트에서 `joongi-hub` MCP 연결을 다시 엽니다. MCP만 재연결할 수 없다면 새 세션을 엽니다.
 2. “Hub에서 usual-korean 스킬을 찾아 읽어줘”라고 요청해 검색·읽기가 되는지 확인합니다.
-3. 외부 도구가 필요하면 “Hub 설정 화면 열어줘”라고 요청해 MCP 서버를 등록합니다.
+3. 외부 도구가 필요하면 “Hub 설정 화면 열어줘”라고 요청합니다. **추천 MCP**에서 Notion·GitHub를 선택하거나 MCP 서버를 직접 등록합니다.
 4. 서버의 **연결 확인**을 누르고 필요한 서비스에 로그인합니다. 등록·연결·로그인은 서로 다른 단계입니다.
 
 **처음 설치한 Hub의 외부 MCP 목록은 비어 있습니다.** 개발자의 MCP 등록·인증은 배포하지 않습니다.
 Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설정해야 합니다.
 [첫 사용 안내](docs/getting-started/00-index.md) · [인증과 호출 승인](docs/operations/05-auth-project-skills.md).
+다른 PC로 옮길 때는 [MCP 설정 옮기기](site/docs/mcp.md#mcp-설정-옮기기)에서 인증 비밀을 제외한 HTTPS 등록 정보를 내보낼 수 있습니다.
 
 ## 함께 설치되는 스킬
 

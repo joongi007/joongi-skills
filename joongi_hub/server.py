@@ -11,12 +11,13 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
 from joongi_hub.apps import AppSessions
+from joongi_hub.connection_transfer import export_connections, import_connections
 from joongi_hub.connections import agent_value, configuration, state_id
 from joongi_hub.errors import RpcError
 from joongi_hub.local_auth import authenticate_local, local_token
 from joongi_hub.search import DEFAULT_DETAIL, DEFAULT_LIMIT
 from joongi_hub.security_events import record
-from joongi_hub.upstream import MAX_MESSAGE, MODERN, VERSIONS
+from joongi_hub.upstream import MAX_MESSAGE, MODERN, VERSIONS, validate_server
 
 STATIC = Path(__file__).parent / "static"
 
@@ -367,6 +368,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_data(200, {"token": self.next_local_token})
             elif path == "/api/v1/state":
                 self.send_data(200, hub.state())
+            elif path == "/api/v1/servers/export":
+                self.send_data(200, export_connections(hub.registry))
             elif path == "/api/v1/catalog/settings":
                 self.send_data(200, hub.catalog_settings())
             elif path == "/api/v1/catalog/item":
@@ -503,6 +506,16 @@ class Handler(BaseHTTPRequestHandler):
                     raise RpcError(-32602, "지원하지 않는 인증 동작입니다.")
             elif self.path == "/api/v1/servers":
                 self.send_data(200, hub.register(body))
+            elif self.path == "/api/v1/servers/new":
+                config = validate_server(body)
+                if not hub.add_registrations([config])["added"]:
+                    raise RpcError(-32602, "이 범위에서 이미 사용하는 MCP 또는 스킬 출처 ID입니다.")
+                self.send_data(200, config)
+            elif self.path == "/api/v1/servers/import/preview":
+                records = import_connections(body)
+                self.send_data(200, {"servers": body["servers"], "count": len(records)})
+            elif self.path == "/api/v1/servers/import":
+                self.send_data(200, hub.add_registrations(import_connections(body)))
             elif self.path == "/api/v1/apps":
                 self.send_data(
                     200, self.server.apps_for(hub).prepare(body.get("server"), body.get("tool"))
@@ -516,6 +529,11 @@ class Handler(BaseHTTPRequestHandler):
                 )
             elif self.path.startswith("/api/v1/servers/") and self.path.endswith("/probe"):
                 self.send_data(200, hub.probe(self.path.split("/")[-2]))
+            elif self.path.startswith("/api/v1/servers/") and self.path.endswith("/enable"):
+                if body or len(self.path.split("/")) != 6:
+                    raise RpcError(-32602, "활성화할 MCP를 확인하세요.")
+                hub.registry.enable(self.path.split("/")[-2])
+                self.send_data(200, {"enabled": True})
             elif self.path == "/api/v1/call":
                 name, arguments = body.get("name"), body.get("arguments", {})
                 if not isinstance(name, str) or not isinstance(arguments, dict):

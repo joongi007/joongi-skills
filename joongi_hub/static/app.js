@@ -513,11 +513,93 @@ function field(label, name, control, hint = '', full = false) {
   return el('div', { class: `form-field${full ? ' full' : ''}` }, el('label', { for: name }, label), control, hint ? el('small', {}, hint) : null);
 }
 function renderConnections() {
-  replacePage(title('MCP 연결', '등록한 서버에서 도구를 찾고, 연결 상태와 지원 기능을 확인하세요.', button('+ MCP 등록', openConnectionForm, 'primary')), approvalPanel(), preserveEditor(el('div', { id: 'connection-form', hidden: true }), 'new-connection'), el('div', { id: 'connections-list' }), el('div', { id: 'call-area' }));
+  replacePage(title('MCP 연결', '등록한 서버에서 도구를 찾고, 연결 상태와 지원 기능을 확인하세요.', button('+ MCP 등록', openConnectionForm, 'primary')), approvalPanel(), recommendedConnections(), connectionTransfer(), preserveEditor(el('div', { id: 'connection-form', hidden: true }), 'new-connection'), el('div', { id: 'connections-list' }), el('div', { id: 'call-area' }));
   const list = $('#connections-list');
   if (!state.servers.length) list.replaceChildren(empty('이 저장소에 등록된 MCP가 없습니다', `이전에 등록했다면 저장 경로가 같은지 확인하세요. 현재: ${state.storage?.state_dir || '연결 설정에서 확인'} · stdio와 HTTP는 같은 저장 경로에서 목록을 공유합니다.`, button('서버 등록하기', openConnectionForm)));
   else list.replaceChildren(...state.servers.map(connection));
   if (activeCall) renderCallPanel(activeCall);
+}
+
+const recommendedMcps = [
+  { id: 'notion', name: 'Notion', url: 'https://mcp.notion.com/mcp', auth: 'oauth', authentication: 'Notion 계정으로 로그인', description: '워크스페이스의 페이지와 데이터베이스', docs: 'https://developers.notion.com/guides/mcp/build-mcp-client' },
+  { id: 'github', name: 'GitHub', url: 'https://api.githubcopilot.com/mcp/', auth: 'bearer', authentication: 'GitHub Personal Access Token 필요', description: '저장소, 이슈, Pull Request', docs: 'https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md' }
+];
+function recommendedConnections() {
+  const panel = el('details', { class: 'connection-settings', 'data-disclosure': 'recommended-connections' }, el('summary', {}, '추천 MCP'));
+  for (const preset of recommendedMcps) {
+    const registered = state.servers.some(server => server.url?.replace(/\/$/, '') === preset.url.replace(/\/$/, ''));
+    const idTaken = state.servers.some(server => server.id === preset.id);
+    const prepare = button('등록 준비', () => openConnectionForm(null, preset), 'small');
+    prepare.setAttribute('aria-label', `${preset.name} 등록 준비`);
+    panel.append(el('div', { class: 'tool-row' },
+      el('div', {}, el('strong', {}, preset.name), el('p', {}, `${preset.description} · ${preset.authentication}`), el('a', { href: preset.docs, target: '_blank', rel: 'noopener noreferrer' }, '공식 연결 안내')),
+      registered ? badge('등록됨') : idTaken ? badge('같은 ID 사용 중') : prepare));
+  }
+  return panel;
+}
+
+function connectionTransfer() {
+  const profile = activeProfile;
+  const path = '/api/v1/servers';
+  const headers = { 'X-Hub-Profile': profile };
+  const file = el('input', { type: 'file', accept: '.json,application/json', 'aria-label': '가져올 MCP 설정 파일', hidden: true });
+  const fileName = el('p', { class: 'muted', 'aria-live': 'polite' });
+  const preview = el('div', { 'aria-live': 'polite' });
+  const panel = preserveEditor(el('details', { class: 'connection-settings', 'data-disclosure': 'connection-transfer' }, el('summary', {}, 'MCP 설정 옮기기')), 'connection-transfer');
+  const download = button('설정 내보내기', () => run(async () => {
+    const result = await api(`${path}/export`, { headers });
+    if (profile !== activeProfile) return;
+    if (!result.file.servers.length) {
+      showNotice('내보낼 수 있는 원격 HTTPS 연결이 없습니다.');
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([JSON.stringify(result.file, null, 2) + '\n'], { type: 'application/json' }));
+    const link = el('a', { href: url, download: `joongi-mcp-${profile}.json` });
+    panel.append(link); link.click(); link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showNotice(`연결 설정 ${result.file.servers.length}개를 내보냈습니다.${result.omitted ? ` 옮길 수 없는 항목 ${result.omitted}개를 제외했습니다.` : ''}`);
+  }, download), 'small');
+  file.addEventListener('change', () => {
+    preview.replaceChildren();
+    const chosen = file.files[0];
+    fileName.textContent = chosen?.name || '';
+    if (!chosen) return;
+    panel.dataset.dirty = 'true';
+    run(async () => {
+      if (chosen.size > 2 * 1024 * 1024) throw new Error('설정 파일은 2 MiB까지 선택할 수 있습니다.');
+      let doc;
+      try { doc = JSON.parse(await chosen.text()); } catch { throw new Error('JSON 설정 파일을 선택하세요.'); }
+      if (file.files[0] !== chosen || profile !== activeProfile) return;
+      const result = await api(`${path}/import/preview`, { method: 'POST', headers, body: JSON.stringify(doc) });
+      if (file.files[0] !== chosen || profile !== activeProfile) return;
+      const existing = new Set(state.servers.map(server => server.id));
+      const selected = [];
+      const rows = result.servers.map(item => {
+        const duplicate = existing.has(item.id);
+        const checkbox = el('input', { type: 'checkbox' });
+        checkbox.disabled = duplicate;
+        checkbox.checked = !duplicate;
+        selected.push({ checkbox, item });
+        return el('div', { class: 'connection-transfer-row' }, el('label', { class: 'checkbox-label' }, checkbox, `${item.name || item.id} (${item.id})${duplicate ? ' · 이 ID는 이미 사용 중' : ''}`), el('p', { class: 'mono' }, `${item.url} · ${item.auth}`));
+      });
+      const apply = button('선택한 연결 가져오기', () => run(async () => {
+        if (file.files[0] !== chosen || profile !== activeProfile) return;
+        const servers = selected.filter(row => row.checkbox.checked && !row.checkbox.disabled).map(row => row.item);
+        if (!servers.length) throw new Error('가져올 연결을 선택하세요.');
+        const saved = await api(`${path}/import`, { method: 'POST', headers, body: JSON.stringify({ schema: 1, servers }) });
+        if (profile !== activeProfile) return;
+        discardDraft('connection-transfer');
+        await load();
+        showNotice(`${saved.added.length}개를 연결이 꺼진 상태로 추가했습니다.${saved.skipped.length ? ` 기존 ID 또는 출처와 겹친 ${saved.skipped.length}개는 건너뛰었습니다.` : ''}`);
+      }, apply), 'primary small');
+      const update = () => { apply.disabled = !selected.some(row => row.checkbox.checked && !row.checkbox.disabled); };
+      rows.forEach(row => row.addEventListener('change', update));
+      update();
+      preview.replaceChildren(el('p', {}, `${result.count}개 연결을 확인했습니다. 주소와 인증 방식을 검토하세요.`), ...rows, apply);
+    });
+  });
+  panel.append(el('p', {}, '현재 범위의 HTTPS 연결을 옮깁니다. 토큰, 호출 허용, 로컬 명령은 파일에서 제외합니다.'), el('div', { class: 'form-actions' }, download, button('설정 파일 선택', () => file.click(), 'small')), file, fileName, preview);
+  return panel;
 }
 async function refreshApprovalPanel() {
   const profile = activeProfile, generation = ++permissionGeneration;
@@ -560,6 +642,12 @@ function approvalControls(row) {
 }
 function connection(server) {
   const probe = button('연결 확인', async () => run(async () => { showNotice(`${server.name || server.id}에서 도구를 확인하고 있습니다.`); await api(`/api/v1/servers/${encodeURIComponent(server.id)}/probe`, { method: 'POST', body: '{}' }); await load(); showNotice('연결 정보를 갱신했습니다.'); }, probe), 'small');
+  const profile = activeProfile;
+  const enable = button('연결 켜기', () => run(async () => {
+    await api(`/api/v1/servers/${encodeURIComponent(server.id)}/enable`, { method: 'POST', headers: { 'X-Hub-Profile': profile }, body: '{}' });
+    if (profile !== activeProfile) return;
+    await load(); showNotice('연결을 켰습니다. 인증을 설정한 뒤 연결 확인을 누르세요.');
+  }, enable), 'small');
   const remove = button('제거', async () => {
     const row = remove.closest('.connection');
     const confirmation = el('div', { class: 'notice mt-4' }, el('p', {}, `${server.name || server.id} 연결을 제거할까요? 서버 프로그램 자체는 삭제하지 않습니다.`), el('div', { class: 'form-actions' }, button('연결 제거', () => run(async () => { await api(`/api/v1/servers/${encodeURIComponent(server.id)}`, { method: 'DELETE' }); activeCall = null; await load(); showNotice('연결을 제거했습니다.'); }), 'danger'), button('취소', () => confirmation.remove())));
@@ -593,8 +681,8 @@ function connection(server) {
   }), 'small');
   settings.append(el('p', {}, '인증을 쓰는 연결은 목록에 없는 도구 호출마다 승인이 필요합니다. 정책을 저장하면 인증 없는 연결에도 적용합니다. 읽기 표시만으로 자동 허용하지 않습니다. *는 모든 도구를 뜻하므로 신뢰 범위를 확인하세요.'), el('label', {}, '항상 허용할 도구', allowed), el('label', {}, '차단할 도구', denied), savePolicy);
   return el('section', { class: 'connection', 'data-connection': server.id, tabindex: '-1' }, el('div', { class: 'connection-head' },
-    el('div', {}, el('div', { class: 'item-title' }, el('h3', {}, server.name || server.id), statusBadge(server), badge(server.transport || 'stdio'))),
-    el('div', { class: 'connection-actions' }, probe, remove)),
+    el('div', {}, el('div', { class: 'item-title' }, el('h3', {}, server.name || server.id), server.enabled === false ? badge('연결 꺼짐') : statusBadge(server), badge(server.transport || 'stdio'))),
+    el('div', { class: 'connection-actions' }, server.enabled === false ? (server.inherited ? null : enable) : probe, remove)),
     server.error ? el('p', { class: 'connection-error' }, typeof server.error === 'string' ? server.error : JSON.stringify(server.error)) : null,
     settings, authenticationPanel(server), tools.length ? serverTools(server, tools) : null);
 }
@@ -621,16 +709,20 @@ function serverTools(server, tools) {
   disclosure.append(input, rows);
   return disclosure;
 }
-function openConnectionForm() {
+function openConnectionForm(_event, preset) {
   const profile = activeProfile;
   const target = $('#connection-form'); if (!target) return;
   target.hidden = false; target.dataset.dirty = 'true';
-  if (target.children.length) { $('#server-name').focus(); return; }
+  if (target.children.length) {
+    if (preset) showNotice('작성 중인 등록을 저장하거나 취소한 뒤 추천 MCP를 선택하세요.');
+    $('#server-name').focus(); return;
+  }
   const transport = el('select', {}, el('option', { value: 'stdio' }, '로컬 프로세스 (stdio)'), el('option', { value: 'http' }, 'HTTP 서버'));
   const stdioFields = el('div', { class: 'form-field full form-grid', id: 'stdio-fields' }, field('실행 명령', 'server-command', el('input', { placeholder: '예: uvx 또는 npx', autocomplete: 'off' }), '명령은 셸을 거치지 않고 실행됩니다.'), field('실행 인자', 'server-args', el('input', { value: '[]', placeholder: '["package-name"]' }), 'JSON 배열로 입력하세요.'));
   const httpField = field('MCP 주소', 'server-url', el('input', { type: 'url', placeholder: 'http://127.0.0.1:3000/mcp' }), '실제로 사용하는 MCP 접속 주소를 입력하세요.', true);
   httpField.hidden = true;
-  transport.addEventListener('change', () => { stdioFields.hidden = transport.value !== 'stdio'; httpField.hidden = transport.value !== 'http'; });
+  const changeTransport = () => { stdioFields.hidden = transport.value !== 'stdio'; httpField.hidden = transport.value !== 'http'; };
+  transport.addEventListener('change', changeTransport);
   const submit = el('button', { type: 'submit', class: 'primary' }, '연결 등록');
   const form = el('form', { class: 'form-panel', onSubmit: event => { event.preventDefault(); run(async () => {
     let args = []; try { args = JSON.parse($('#server-args').value); } catch { throw new Error('실행 인자는 JSON 배열로 입력하세요. 예: ["package-name"]'); }
@@ -640,9 +732,18 @@ function openConnectionForm() {
     const payload = { id, name, transport: transport.value, enabled: true, protocol_version: $('#server-version').value };
     if (transport.value === 'stdio') { payload.command = $('#server-command').value.trim(); payload.args = args; if (!payload.command) throw new Error('실행 명령을 입력하세요.'); }
     else { payload.url = $('#server-url').value.trim(); if (!payload.url) throw new Error('MCP 주소를 입력하세요.'); }
-    await api('/api/v1/servers', { method: 'POST', headers: { 'X-Hub-Profile': profile }, body: JSON.stringify(payload) }); if (profile !== activeProfile) return; discardDraft('new-connection'); await load(); showNotice('서버를 등록했습니다. 연결 확인을 눌러 도구를 가져오세요.');
+    if (preset && payload.url === preset.url) payload.auth = { type: preset.auth };
+    await api('/api/v1/servers/new', { method: 'POST', headers: { 'X-Hub-Profile': profile }, body: JSON.stringify(payload) }); if (profile !== activeProfile) return; discardDraft('new-connection'); await load(); showNotice(preset ? '서버를 등록했습니다. 인증을 설정한 뒤 연결 확인을 누르세요.' : '서버를 등록했습니다. 연결 확인을 눌러 도구를 가져오세요.');
   }, submit); } }, el('h2', {}, '새 MCP 서버'), el('p', {}, '연결할 서버의 출처와 실행 명령을 확인하세요. 등록 후 연결 확인 시 로컬 프로세스가 실행될 수 있습니다.'), el('div', { class: 'form-grid' }, field('표시 이름', 'server-name', el('input', { required: true, maxlength: '100', placeholder: '예: 코드 그래프' })), field('고유 ID', 'server-id', el('input', { required: true, pattern: '[a-z0-9][a-z0-9\\-]*', maxlength: '48', placeholder: '예: codegraph' }), '영문 소문자, 숫자, 하이픈'), field('연결 방식', 'server-transport', transport), field('프로토콜 버전', 'server-version', el('select', {}, el('option', { value: 'auto' }, '자동 감지'), el('option', { value: '2026-07-28' }, '2026-07-28'), el('option', { value: '2025-11-25' }, '2025-11-25'), el('option', { value: '2025-06-18' }, '2025-06-18'))), stdioFields, httpField), el('div', { class: 'form-actions' }, submit, button('취소', () => { discardDraft('new-connection'); target.hidden = true; target.replaceChildren(); })));
-  target.replaceChildren(form); $('#server-name').focus();
+  target.replaceChildren(form);
+  if (preset) {
+    transport.value = 'http'; changeTransport();
+    $('#server-name').value = preset.name;
+    $('#server-id').value = preset.id;
+    $('#server-url').value = preset.url;
+    form.querySelector('h2').after(el('p', {}, `${preset.authentication} · 등록 후 인증 설정에서 진행하세요.`));
+  }
+  $('#server-name').focus();
 }
 function renderCallPanel(selection) {
   if (appView) { appView.close().catch(() => {}); appView = null; }
