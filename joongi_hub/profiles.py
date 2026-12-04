@@ -135,18 +135,26 @@ class ProjectRegistry(Registry):
         inherited.update({c["id"]: c for c in local})
         return list(inherited.values())
 
+    def save(self, servers):
+        atomic_json(self.path, servers)
+
+    def add_missing(self, servers, reserved=()):
+        with self.common.lock:
+            inherited = {item["id"] for item in self.common.list()} & self.selected
+            return super().add_missing(servers, inherited | set(reserved))
+
     def put(self, server):
         with self.lock:
             # Registry.put calls list dynamically, so write only local entries here.
             local = Registry.list(self)
-            atomic_json(self.path, [c for c in local if c["id"] != server["id"]] + [server])
+            self.save([c for c in local if c["id"] != server["id"]] + [server])
 
     def delete(self, identity):
         with self.lock:
             local = Registry.list(self)
             if not any(c["id"] == identity for c in local):
                 raise RpcError(-32602, "공용 연결은 프로젝트의 공용 서버 선택에서 제외하세요.")
-            atomic_json(self.path, [c for c in local if c["id"] != identity])
+            self.save([c for c in local if c["id"] != identity])
 
 
 class ProjectSkills:

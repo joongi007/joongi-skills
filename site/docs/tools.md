@@ -2,36 +2,15 @@
 
 **Joongi Hub를 설치하면 `joongi-hub` MCP와 기본 도구 23개를 쓸 수 있습니다.** 코드 그래프와 브라우저는 필요할 때 준비하고, Notion 같은 외부 서비스는 직접 등록합니다.
 
+- [기본 Hub 도구](#설치하면-바로-쓰는-hub-도구)
+- [코드 그래프와 브라우저](#준비해서-쓰는-코드브라우저-도구)
+- [Notion·GitHub 등 외부 서비스](#직접-등록하는-외부-서비스)
+
 ## 설치하면 바로 쓰는 Hub 도구
 
-에이전트에게 “Hub에서 한국어 스킬을 찾아 읽어줘”나 “등록한 MCP 확인해줘”처럼 요청할 수 있습니다.
+에이전트에게 “Hub에서 한국어 스킬을 읽어줘”, “등록한 MCP를 확인해줘”처럼 요청하면 됩니다. 설치 후 첫 실행은 [처음 사용하기](start.md#설치하고-첫-연결-확인하기)를 참고하세요.
 
-- **검색과 호출**\
-  스킬·서버·도구를 찾고, 상세 설명과 입력을 확인한 뒤 호출합니다.\
-  `hub_search`, `hub_get_item`, `hub_call`
-- **스킬과 리소스 읽기**\
-  선택한 스킬과 참조 파일, 검색으로 찾은 리소스를 읽습니다.\
-  `hub_read_skill`, `hub_read_resource`
-- **연결 확인**\
-  현재 프로필과 등록 서버를 확인하고, 연결한 서버의 도구를 가져옵니다.\
-  `hub_status`, `hub_list_servers`, `hub_connect`
-- **로그인**\
-  등록한 서비스의 로그인 상태를 확인하거나 로그인 링크를 요청합니다. 사용자가 서비스에서 권한을 승인합니다.\
-  `hub_auth_status`, `hub_auth_start`, `hub_auth_poll`
-- **호출 승인과 설정 화면**\
-  승인 화면을 열고 결과를 확인하거나 Hub 설정을 엽니다. 브라우저에서 승인·설정 화면을 여는 도구는 로컬 stdio에서 실행합니다.\
-  `hub_approval_request`, `hub_approval_status`, `hub_open_settings`
-- **스킬 관리**\
-  설치 상태를 확인하고 설치·업데이트 등의 변경 계획을 적용합니다.\
-  `hub_skills_status`, `hub_skills_plan`, `hub_skills_apply`
-- **검색 설정과 사용 통계**\
-  카테고리·출처 선택과 선택형 사용 통계를 관리합니다. 설정 변경과 초기화는 로컬 stdio 소유자 권한이 필요합니다.\
-  `hub_catalog_status`, `hub_catalog_configure`, `hub_catalog_reset`, `hub_catalog_usage`, `hub_catalog_usage_reset`
-- **3D 작업 기록**\
-  3D 제작의 단계별 검토 기록에서 빠진 항목을 확인합니다.\
-  `hub_3d_review`
-
-[에이전트에서 검색하고 호출하는 순서](mcp.md#에이전트에서-도구-찾기) · [Apps·Tasks·Prompts 지원 범위](reference.md#appstasksprompts)
+스킬과 등록 도구를 찾아 호출하거나, 연결과 승인 상태를 확인할 수 있습니다. 기본 도구의 정확한 이름과 동작은 [Hub 도구 상세](#hub-도구-상세)에서 확인하세요.
 
 ## 준비해서 쓰는 코드·브라우저 도구
 
@@ -59,6 +38,7 @@ python3 scripts/check_code_graph.py --target /path/to/project --print-config
 ## 직접 등록하는 외부 서비스
 
 외부 서비스는 각 제공자의 주소와 로그인 조건을 확인한 뒤 등록합니다. 사용 가능한 도구는 서비스 정책, 클라이언트 승인, 계정 권한에 따라 달라집니다.
+관리 화면의 **추천 MCP**에서는 Notion과 GitHub의 공식 주소를 등록 폼에 채울 수 있습니다. [추천 MCP에서 시작하기](mcp.md#추천-mcp에서-시작하기)
 
 | 서비스 | 준비 사항과 연결 안내 |
 |---|---|
@@ -70,6 +50,35 @@ python3 scripts/check_code_graph.py --target /path/to/project --print-config
 | Canva | Canva 개발자 포털에서 앱을 등록하고 Canva MCP와 OAuth를 설정합니다. [Canva MCP](https://www.canva.dev/docs/apps/mcp/access/) |
 | Figma | 원격 서버에 접속할 수 있는 클라이언트인지 먼저 확인합니다. [Figma MCP](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/) |
 
+[외부 MCP 등록과 승인 방법](mcp.md)
+
+## Hub 도구 상세
+
+- **검색과 호출**\
+  스킬·서버·도구를 찾고, 상세 설명과 입력을 확인한 뒤 호출합니다.\
+  `hub_search`, `hub_get_item`, `hub_call`
+- **스킬과 리소스 읽기**\
+  선택한 스킬과 참조 파일, 검색으로 찾은 리소스를 읽습니다.\
+  `hub_read_skill`, `hub_read_resource`
+- **연결 확인**\
+  현재 프로필과 등록 서버를 확인하고, 연결한 서버의 도구를 가져옵니다.\
+  `hub_status`, `hub_list_servers`, `hub_connect`
+- **로그인**\
+  등록한 서비스의 로그인 상태를 확인하거나 로그인 링크를 요청합니다. 사용자가 서비스에서 권한을 승인합니다.\
+  `hub_auth_status`, `hub_auth_start`, `hub_auth_poll`
+- **호출 승인과 설정 화면**\
+  승인 화면을 열고 결과를 확인하거나 Hub 설정을 엽니다. 브라우저에서 승인·설정 화면을 여는 도구는 로컬 stdio에서 실행합니다.\
+  `hub_approval_request`, `hub_approval_status`, `hub_open_settings`
+- **스킬 관리**\
+  설치 상태를 확인하고 설치·업데이트 등의 변경 계획을 적용합니다.\
+  `hub_skills_status`, `hub_skills_plan`, `hub_skills_apply`
+- **검색 설정과 사용 통계**\
+  카테고리·출처 선택과 선택형 사용 통계를 관리합니다. 설정 변경과 초기화는 로컬 stdio 소유자 권한이 필요합니다.\
+  `hub_catalog_status`, `hub_catalog_configure`, `hub_catalog_reset`, `hub_catalog_usage`, `hub_catalog_usage_reset`
+- **3D 작업 기록**\
+  3D 제작의 단계별 검토 기록에서 빠진 항목을 확인합니다.\
+  `hub_3d_review`
+
 실제로 등록한 서버와 연결 상태는 에이전트에게 “등록한 MCP와 연결 상태를 보여줘”라고 요청하거나 로컬 관리 화면에서 확인할 수 있습니다.
 
-[외부 MCP 등록과 승인 방법](mcp.md)
+[에이전트에서 검색하고 호출하는 순서](mcp.md#에이전트에서-도구-찾기) · [Apps·Tasks·Prompts 지원 범위](reference.md#appstasksprompts)

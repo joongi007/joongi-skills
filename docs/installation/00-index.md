@@ -83,6 +83,28 @@ bash install.sh update --reset-skill-selection
 지원 에이전트와 정확한 설치 경로는 [01-agent-paths.md](01-agent-paths.md)를 본다.
 에이전트의 현재 세션에서는 새 스킬·MCP가 즉시 보이지 않을 수 있으므로 새 세션을 연다.
 
+## 스킬만 설치하기
+
+클론 루트에서 아래 명령을 실행한다. 설치 관리 명령과 선택한 스킬 사본을 설치하며, Hub 실행 파일과 에이전트의 MCP 설정은 그대로 둔다. 다운로드 설치에서는 기존 명령 끝에 같은 옵션을 붙인다.
+
+```bash
+bash install.sh install --skills-only --agent codex --skill usual-korean
+~/.local/bin/joongi-skills status
+~/.local/bin/joongi-skills update
+~/.local/bin/joongi-skills uninstall
+```
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install --skills-only --agent codex --skill usual-korean
+& "$HOME/.local/bin/joongi-skills.cmd" status
+& "$HOME/.local/bin/joongi-skills.cmd" update
+& "$HOME/.local/bin/joongi-skills.cmd" uninstall
+```
+
+- `--skill`로 이름을 지정하면 업데이트와 새 에이전트 감지에도 선택이 유지된다. 여러 스킬은 `--skill`을 반복해 선택한다. 지정 없이 처음 설치하면 기본 제공 스킬 전체를 선택한다. `--reset-skill-selection`은 이름 선택과 카테고리 제외를 초기화한다.
+- Hub가 이미 설치된 환경에서 스킬만 갱신하거나 제거하려면 `update --skills-only`, `uninstall --skills-only`를 사용한다. 기존 Hub 실행 파일·MCP 등록은 계속 사용하며 설치 계약상 수정된 사본과 타 도구 소유 파일은 보호한다.
+- 스킬만 설치한 뒤 Hub를 추가하려면 클론 또는 다운로드 설치의 `install` 명령에 `--with-hub`를 붙인다.
+
 ## 업데이트
 
 클론에서 최신 소스를 받은 뒤 다시 설치한다. `install`과 `update`는 같은 멱등 작업이다.

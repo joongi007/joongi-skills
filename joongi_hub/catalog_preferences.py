@@ -7,9 +7,10 @@ from pathlib import Path
 
 from joongi_hub.credential_lock import CredentialLock
 from joongi_hub.errors import RpcError
+from joongi_hub.skill_categories import CATEGORIES
+from joongi_hub.skill_categories import builtin_categories as builtin_categories
 from joongi_hub.storage import atomic_json
 
-CATEGORIES = ("development", "documentation", "design", "tools")
 SOURCE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 SERVER_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
 SKILL_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,199}$")
@@ -23,18 +24,6 @@ DEFAULTS = {
     "category_overrides": {},
     "usage_enabled": False,
 }
-BUILTIN_CATEGORIES = {
-    "engineering-playbook": ("development", "documentation"),
-    "usual-korean": ("documentation",),
-    "applying-design-systems": ("design",),
-    "creating-diagrams": ("design", "documentation"),
-    "building-procedural-3d": ("design", "development"),
-}
-
-
-def builtin_categories(name):
-    """Categories for bundled identities, not guesses based on arbitrary descriptions."""
-    return list(BUILTIN_CATEGORIES.get(name, ()))
 
 
 def safe_path(path):

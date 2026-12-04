@@ -66,6 +66,58 @@ class InstallerTests(unittest.TestCase):
         )
         return folder
 
+    def test_skills_only_launcher_updates_and_uninstalls_without_hub_registration(self):
+        skill = self.add_bundled_skill("usual-korean")
+        self.home.joinpath(".claude").mkdir()
+        config = self.home / ".claude.json"
+        original = '{"mcpServers":{"own": {"command":"existing"}}}\n'
+        config.write_text(original, encoding="utf-8")
+        args = ["--home", str(self.home), "--source", str(self.source)]
+        self.assertEqual(main(["install", *args, "--skills-only", "--skill", "usual-korean"]), 0)
+        installer = self.installer()
+        self.assertTrue(installer.status()["skills_only"])
+        self.assertFalse(installer.hub_installed())
+        self.assertFalse((installer.runtime / "joongi_hub/__main__.py").exists())
+        self.assertFalse((self.home / ".claude/skills/example").exists())
+        self.assertEqual(config.read_text(encoding="utf-8"), original)
+
+        (skill / "SKILL.md").write_text("updated", encoding="utf-8")
+        (self.home / ".codex").mkdir()
+        manager = installer.runtime / "scripts/install_manager.py"
+        subprocess.run(
+            [sys.executable, "-I", "-B", str(manager), "update", "--home", str(self.home)],
+            check=True,
+        )
+        self.assertEqual(
+            (self.home / ".agents/skills/usual-korean/SKILL.md").read_text(), "updated"
+        )
+        self.assertFalse((self.home / ".agents/skills/example").exists())
+        self.assertFalse((self.home / ".codex/config.toml").exists())
+        subprocess.run(
+            [sys.executable, "-I", "-B", str(manager), "uninstall", "--home", str(self.home)],
+            check=True,
+        )
+        self.assertFalse(manager.exists())
+        self.assertFalse((self.home / ".agents/skills/usual-korean").exists())
+        self.assertEqual(config.read_text(encoding="utf-8"), original)
+
+    def test_skills_only_operations_preserve_an_existing_hub(self):
+        self.installer().install(["claude"])
+        installer = self.installer()
+        config = self.home / ".claude.json"
+        original_config = config.read_bytes()
+        runtime_skill = installer.runtime / "skills/example/SKILL.md"
+        original_skill = runtime_skill.read_bytes()
+        (self.skill / "SKILL.md").write_text("updated")
+        installer.install(["claude"], skills_only=True)
+        self.assertEqual(runtime_skill.read_bytes(), original_skill)
+        self.assertEqual(config.read_bytes(), original_config)
+        self.assertFalse(self.installer().status()["skills_only"])
+        self.installer().uninstall(skills_only=True)
+        self.assertTrue(self.installer().hub_installed())
+        self.assertEqual(config.read_bytes(), original_config)
+        self.assertFalse((self.home / ".claude/skills/example").exists())
+
     def test_category_exclusions_keep_runtime_sources_but_filter_native_installations(self):
         for name in (
             "engineering-playbook",

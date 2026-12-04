@@ -24,11 +24,11 @@ https://raw.githubusercontent.com/nexu-io/open-design/main/design-systems/<slug>
 
 | 작업 | 참조 |
 |---|---|
-| 여러 디자인 정책·DESIGN.md 비교와 채택 | `references/design-policies.md` |
+| 디자인 정책·DESIGN.md 비교, 모션 사례 탐색, 모델이 구성하는 생성형 UI | `references/design-policies.md` |
 | 브랜드·시각적 방향 선택 | `references/catalog.md` |
 | 토큰 이름·역할·예시·테마 보완 | `references/token-contract.md` |
 | React·Tailwind·MUI·독립 HTML에 적용 | `references/integration.md` |
-| 제품 레이아웃·컨트롤·정보 밀도·상태·UX 검토 | `references/product-ux.md` |
+| 제품 레이아웃·컨트롤·정보 밀도·상태·모션·UX 검토 | `references/product-ux.md` |
 | 한국어·한영 혼용 본문, 행 길이·줄바꿈·읽는 순서·시각적 비교 검수 | `references/korean-typesetting.md` |
 
 ## 기본 원칙

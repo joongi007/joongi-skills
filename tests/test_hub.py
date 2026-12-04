@@ -350,6 +350,97 @@ class HubTest(unittest.TestCase):
 
 
 class HttpHubTest(unittest.TestCase):
+    def test_connection_transfer_is_local_scoped_inactive_and_excludes_credentials(self):
+        endpoint = "https://portable.example.invalid/mcp"
+        original = {
+            "id": "portable",
+            "name": "Portable",
+            "transport": "http",
+            "url": endpoint,
+            "auth": {"type": "bearer", "token_env": "PORTABLE_TOKEN"},
+            "headers": {"X-Marker": "PRIVATE_HEADER"},
+            "policy": {"allowed_tools": ["*"]},
+        }
+        self.hub.registry.put(original)
+        self.hub.registry.put({**original, "id": "query", "url": endpoint + "?access_token=SECRET"})
+        self.hub.registry.put({"id": "command", "transport": "stdio", "command": "secret-path"})
+        status, _, raw = self.request(path="/api/v1/servers/export")
+        self.assertEqual(status, 200)
+        export = json.loads(raw)
+        self.assertEqual(export["omitted"], 2)
+        self.assertEqual(
+            export["file"]["servers"],
+            [
+                {
+                    "id": "portable",
+                    "name": "Portable",
+                    "url": endpoint,
+                    "auth": "bearer",
+                    "protocol_version": "auto",
+                }
+            ],
+        )
+        self.assertNotIn(b"SECRET", raw)
+        base = "/api/v1/servers/import"
+        payload = export["file"]
+        self.assertEqual(self.request("POST", base, payload)[0], 403)
+        headers = {"X-Hub-Token": self.server.token}
+        self.assertEqual(self.request("POST", base + "/preview", payload, headers)[0], 200)
+        self.assertEqual(
+            json.loads(self.request("POST", base, payload, headers)[2]),
+            {
+                "added": [],
+                "skipped": ["portable"],
+            },
+        )
+        self.assertEqual(self.hub.registry.list()[0], original)
+
+        row = payload["servers"][0]
+        new = {"schema": 1, "servers": [{**row, "id": "restored"}]}
+        for change in ({"url": endpoint + "?token=secret"}, {"command": "not-allowed"}):
+            invalid = {"schema": 1, "servers": [new["servers"][0], {**row, **change}]}
+            self.assertEqual(self.request("POST", base, invalid, headers)[0], 400)
+            self.assertNotIn("restored", {item["id"] for item in self.hub.registry.list()})
+        self.assertEqual(
+            json.loads(self.request("POST", base, new, headers)[2]),
+            {
+                "added": ["restored"],
+                "skipped": [],
+            },
+        )
+        fresh = next(item for item in self.hub.registry.list() if item["id"] == "restored")
+        self.assertEqual(fresh["auth"], {"type": "bearer"})
+        self.assertEqual(fresh["policy"], {})
+        self.assertFalse(fresh["enabled"])
+        self.assertNotIn("restored", self.hub.clients)
+        self.hub.projects.put(
+            {"id": "portable-project", "root": str(self.directory), "common_servers": ["portable"]}
+        )
+        project_headers = {**headers, "X-Hub-Profile": "portable-project"}
+        self.assertEqual(
+            json.loads(self.request(path="/api/v1/servers/export", headers=project_headers)[2]),
+            {"file": {"schema": 1, "servers": []}, "omitted": 1},
+        )
+        self.assertEqual(
+            json.loads(
+                self.request(
+                    "POST",
+                    base,
+                    {"schema": 1, "servers": [row, {**row, "id": "project-only"}]},
+                    project_headers,
+                )[2]
+            ),
+            {"added": ["project-only"], "skipped": ["portable"]},
+        )
+        self.assertNotIn("project-only", {entry["id"] for entry in self.hub.registry.list()})
+        self.assertEqual(
+            self.request("POST", "/api/v1/servers/restored/enable", {}, headers)[0], 200
+        )
+        self.assertTrue(
+            next(item for item in self.hub.registry.list() if item["id"] == "restored")["enabled"]
+        )
+        self.assertNotIn("restored", self.hub.clients)
+
     def test_search_filters_and_invalid_limits_return_json_errors(self):
         self.hub.register({"id": "unstarted", "transport": "stdio", "command": sys.executable})
         status, _, body = self.request(

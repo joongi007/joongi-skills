@@ -33,6 +33,23 @@ try {
     if (Test-Path $launcher) { throw "Managed launcher survived uninstall" }
     $copilot = Get-Content (Join-Path $testHome ".copilot/mcp-config.json") -Raw | ConvertFrom-Json
     if ($copilot.mcpServers.PSObject.Properties.Name -contains 'joongi-hub') { throw "MCP survived uninstall" }
+    $testHome = Join-Path $temporary "skills only"
+    New-Item -ItemType Directory -Path (Join-Path $testHome ".codex") -Force | Out-Null
+    Invoke-Installer "install" @("--skills-only", "--skill", "usual-korean")
+    $manager = Join-Path $testHome ".local/bin/joongi-skills.cmd"
+    $korean = Join-Path $testHome ".agents/skills/usual-korean/SKILL.md"
+    if (-not (Test-Path $korean)) { throw "Selected skill was not installed" }
+    if ((Test-Path (Join-Path $testHome ".agents/skills/engineering-playbook")) -or
+        (Test-Path (Join-Path $testHome ".codex/config.toml")) -or
+        (Test-Path (Join-Path $testHome ".local/bin/joongi-hub.cmd"))) {
+        throw "Skills-only install wrote Hub files or unselected skills"
+    }
+    & $manager update --home $testHome
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $korean)) { throw "Skills-only update failed" }
+    & $manager uninstall --home $testHome
+    if ($LASTEXITCODE -ne 0 -or (Test-Path $korean) -or (Test-Path $manager)) {
+        throw "Skills-only uninstall failed"
+    }
     Write-Output "Windows native smoke passed: dry-run, install, launcher, update, new agent detection, MCP registration, uninstall."
 } finally {
     Remove-Item -LiteralPath $temporary -Recurse -Force -ErrorAction SilentlyContinue

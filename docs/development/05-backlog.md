@@ -27,14 +27,14 @@ MCP adapter는 검색·본문 조회만 제한적으로 노출하고 임의 CLI 
 
 ## MCP 탐색·추가 화면
 
-상태: 백로그 · 우선순위: 핵심 연결·인증·승인 흐름 안정화 다음.
+상태: 관리 화면의 Notion·GitHub 추천과 등록 폼 채우기를 제공한다. 외부 카탈로그 검색은 백로그다.
 
 목표는 웹 UI에서 외부 후보를 찾고 설정을 검토한 뒤 사용자·프로젝트 범위에 추가하는 것이다.
 서버 후보 검색과 현재 연결된 서버의 도구 검색(`hub_search`)은 구분한다.
 
 ### 단계
 
-1. **검토한 추천 목록**: 소수 후보에 출처·공식 제공자·전송·실행 환경·인증·용도를 표시한다.
+1. **제공 중인 추천 목록**: Notion·GitHub의 공식 주소, 인증 방식, 용도와 제공자 문서를 보여 준다. 선택하면 등록 폼을 열고 저장·인증은 사용자가 진행한다.
 2. **awesome-shelf 가져오기**: `data/shelf.json`을 탐색 원천으로 사용한다. 목록·스킬·CLI·실제 MCP
    서버를 구분하고 중복 저장소를 합친다. README 문자열만으로 실행 명령을 만들어 설치하지 않는다.
 3. **외부 검색**: 공식 MCP Registry API를 우선 후보로 검토한다. 별 수·인기·Registry 등재 자체를
@@ -65,6 +65,7 @@ MCP adapter는 검색·본문 조회만 제한적으로 노출하고 임의 CLI 
 | [blender-skills](https://github.com/arjun988/blender-skills) | Blender MCP를 사용하는 제작 지침 모음. 캐릭터·리토폴로지·UV·리깅·export 등 필요한 참조만 골라 공통 제작 원칙과 엔진별 지침을 분리할 후보 |
 | [MPFB](https://static.makehumancommunity.org/mpfb.html) | Blender용 오픈소스 인체 캐릭터 생성기. MCP 자체가 아니며 addon 자동화·생성 에셋 라이선스 확인 필요 |
 | [ComfyUI](https://github.com/Comfy-Org/ComfyUI) | 노드 기반 이미지·미디어 제작 엔진. 공식 README의 Comfy MCP 안내를 별도 후보로 검토. 모델·custom node·외부 API·GPU 자원과 각 라이선스는 따로 확인 |
+| [SpriteCook의 Sprite Stacking 가이드](https://www.spritecook.ai/blog/sprite-stacking-pixel-art) | 2D 픽셀아트 소품의 여러 방향을 표현할 때 참고. 같은 축척의 정투영 입력과 결과 실루엣을 비교하고, 게임 카메라와 배포 대상에 맞춰 단면 스택 또는 방향별 스프라이트 시트를 선택. |
 
 awesome-shelf의 실제 `data/shelf.json`에서 mcp-for-blender·blender-skills·Comfy Cloud를 확인했다.
 MPFB와 오픈소스 ComfyUI는 별도로 조사한 후보이며 Comfy Cloud 서비스와 구분한다.

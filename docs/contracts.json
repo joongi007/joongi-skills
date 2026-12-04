@@ -45,6 +45,7 @@
       "GET /api/v1/permissions",
       "GET /api/v1/projects",
       "GET /api/v1/search",
+      "GET /api/v1/servers/export",
       "GET /api/v1/session",
       "GET /api/v1/skill-management/status",
       "GET /api/v1/skills/{value}",
@@ -72,6 +73,10 @@
       "POST /api/v1/projects",
       "POST /api/v1/runtime/stop",
       "POST /api/v1/servers",
+      "POST /api/v1/servers/import",
+      "POST /api/v1/servers/import/preview",
+      "POST /api/v1/servers/new",
+      "POST /api/v1/servers/{value}/enable",
       "POST /api/v1/servers/{value}/probe",
       "POST /api/v1/skill-management/apply",
       "POST /api/v1/skill-management/plan",
@@ -254,6 +259,7 @@
     "REQ-REGISTRY": {
       "tests": [
         "tests.test_hub.HubTest.test_registry_validation",
+        "tests.test_hub.HttpHubTest.test_connection_transfer_is_local_scoped_inactive_and_excludes_credentials",
         "tests.test_auth.Authentication.test_browser_pkce_callback_and_real_mcp_call",
         "tests.test_auth.Authentication.test_expiry_refresh_rotation_and_server_rejection_retry",
         "tests.test_projects.ProjectScopes.test_stdio_profile_stays_bound_standalone_and_bridged",
@@ -333,6 +339,8 @@
     "REQ-INSTALL": {
       "tests": [
         "tests.test_installer.InstallerTests.test_install_update_detects_new_agent_and_removes_deleted_reference",
+        "tests.test_installer.InstallerTests.test_skills_only_launcher_updates_and_uninstalls_without_hub_registration",
+        "tests.test_installer.InstallerTests.test_skills_only_operations_preserve_an_existing_hub",
         "tests.test_skill_management.SkillManagement.test_project_copy_is_pinned_and_common_update_does_not_touch_it",
         "tests.test_skill_management.SkillManagement.test_installer_also_honors_pins_and_failed_apply_rolls_back",
         "tests.test_connections.Connections.test_registration_plan_updates_all_six_agents_and_preserves_unrelated_values",

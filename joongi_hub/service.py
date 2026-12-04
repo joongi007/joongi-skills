@@ -266,6 +266,11 @@ class Hub:
             self.profile_hubs.clear()
         return config
 
+    def add_registrations(self, registrations):
+        with self.catalog_preferences.lock:
+            source_ids = {source["id"] for source in self.catalog_preferences.sources()}
+            return self.registry.add_missing(registrations, source_ids)
+
     def remove(self, server_id):
         with self.lock:
             config = next((c for c in self.registry.list() if c["id"] == server_id), None)
@@ -566,16 +571,21 @@ class Hub:
         }
 
     def configure_catalog(self, patch=None, *, reset=False):
-        if not reset and isinstance(patch, dict) and isinstance(patch.get("sources"), list):
-            server_ids = {item["id"] for item in self.registry.list()}
-            if any(
-                isinstance(source, dict) and source.get("id") in server_ids
-                for source in patch["sources"]
-            ):
-                raise RpcError(-32602, "Local skill source ID conflicts with a registered MCP ID")
-        value = (
-            self.catalog_preferences.reset() if reset else self.catalog_preferences.update(patch)
-        )
+        with self.catalog_preferences.lock:
+            if not reset and isinstance(patch, dict) and isinstance(patch.get("sources"), list):
+                server_ids = {item["id"] for item in self.registry.list()}
+                if any(
+                    isinstance(source, dict) and source.get("id") in server_ids
+                    for source in patch["sources"]
+                ):
+                    raise RpcError(
+                        -32602, "Local skill source ID conflicts with a registered MCP ID"
+                    )
+            value = (
+                self.catalog_preferences.reset()
+                if reset
+                else self.catalog_preferences.update(patch)
+            )
         self.search_cache.clear()
         return {
             "settings": value,

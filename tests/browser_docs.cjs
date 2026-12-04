@@ -69,17 +69,17 @@ async function main() {
     assert(await page.locator('pre').last().evaluate(el => el.scrollWidth > el.clientWidth), 'Long code must retain its own horizontal scroll');
   }
   await page.goto('https://pages.example/joongi-skills/');
-  await page.getByRole('heading', { name: /요청에서 결과까지/ }).waitFor();
-  const examples = page.locator('#examples');
-  await examples.getByText('에이전트의 도구 사용 예시', { exact: true }).click();
-  await examples.getByText('앱 안에서 승인하려면?', { exact: true }).click();
+  await page.getByRole('heading', { name: 'AI 에이전트의 스킬과 MCP를 한 곳에서', exact: true }).waitFor();
+  assert.deepEqual(await page.locator('main h2').allTextContents(), ['기본으로 제공하는 것', '설치하고 시작하기']);
+  assert((await page.locator('#skills').innerText()).includes('외부 MCP 목록은 처음에 비어 있습니다.'));
+  assert.equal(await page.locator('main').getByText('hub_search', { exact: false }).count(), 0);
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
-    assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Examples overflow at ' + width);
+    assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Home overflow at ' + width);
   }
-  assert((await examples.textContent()).includes('실행하거나 개인 데이터에 접근하지 않습니다'));
-  await examples.getByRole('link', { name: '작업 절차와 검사 범위 보기 →' }).click();
+  await page.getByRole('link', { name: '스킬 요청 예시', exact: true }).click();
   await page.getByRole('heading', { name: '스킬 사용하기', exact: true }).waitFor();
+  assert(decodeURIComponent(page.url()).endsWith('#section-요청-예시'));
   await page.goto('https://pages.example/joongi-skills/');
   await page.getByRole('navigation', { name: '주 메뉴' }).getByRole('link', { name: '문서', exact: true }).click();
   await page.getByRole('heading', { name: 'Joongi Hub 문서', exact: true }).waitFor();
@@ -99,21 +99,13 @@ async function main() {
     await page.setViewportSize({ width, height: 1000 });
     assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Guide overflow at ' + width);
   }
-  await guide.getByRole('link', { name: '기능별 지원 범위 확인', exact: true }).click();
+  await guide.getByRole('link', { name: 'Apps·Tasks·Prompts 지원 범위', exact: true }).click();
   await page.getByRole('heading', { name: 'Apps·Tasks·Prompts', exact: true }).waitFor();
   await page.goto('https://pages.example/joongi-skills/guide.html');
-  assert.equal(await page.locator('#skills dt').count(), 5);
   await guide.getByRole('link', { name: '스킬별 용도와 요청 예시', exact: true }).click();
   await page.getByRole('heading', { name: '스킬 사용하기', exact: true }).waitFor();
   await page.goto('https://pages.example/joongi-skills/');
-  const security = page.locator('#security-example');
-  await security.getByRole('heading', { name: '“이 보안 문제를 Codex Security로 확인해줘.”', exact: true }).waitFor();
-  assert((await security.innerText()).includes('CLI 설치·서비스 접근 권한이 별도로 필요'));
-  for (const width of [320, 390, 768, 1440]) {
-    await page.setViewportSize({ width, height: 1000 });
-    assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Security example overflow at ' + width);
-  }
-  await security.getByRole('link', { name: '보안 검수 가이드와 실행 조건 →', exact: true }).click();
+  await page.getByRole('link', { name: 'Codex Security 사용법', exact: true }).click();
   await page.getByRole('heading', { name: 'Codex Security를 사용할 때', exact: true }).waitFor();
   assert((await page.locator('main').innerText()).includes('CLI 설치와 서비스 접근 권한이 별도로 필요합니다'));
   const oldSkill = await page.goto('https://pages.example/joongi-skills/read/skills/engineering-playbook/references/wsl-development.html');
@@ -121,7 +113,7 @@ async function main() {
   await page.goto('https://pages.example/joongi-skills/read/docs/00-index.html');
   await page.waitForURL('**/docs/start.html');
   await page.goto('https://pages.example/joongi-skills/');
-  await page.locator('#browser-example').getByRole('link', { name: '브라우저 준비와 보안 경계 →', exact: true }).click();
+  await page.getByRole('link', { name: '브라우저 연결', exact: true }).click();
   await page.getByRole('heading', { name: '브라우저 연결', exact: true }).waitFor();
   assert((await page.locator('main').innerText()).includes('브라우저 준비와 등록은 사용할 때 따로 진행합니다'));
   for (const width of [320, 390, 768, 1440]) {

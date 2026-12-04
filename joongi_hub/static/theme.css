@@ -98,6 +98,13 @@ input,textarea,select{display:block;width:100%;background:var(--bg);color:var(--
 .checkbox-label input { width: auto; min-height: auto; }
 [data-preserve="connection-settings"] .section > p { color: var(--muted); margin-block: var(--space-3); }
 [data-preserve="connection-settings"] .mono { overflow-wrap: anywhere; }
+[data-preserve="connection-transfer"] .form-actions { flex-wrap: wrap; align-items: flex-end; }
+[data-preserve="connection-transfer"] > p { overflow-wrap: anywhere; }
+[data-disclosure="recommended-connections"] .tool-row > :last-child { flex-shrink: 0; }
+.connection-transfer-row { padding-block: var(--space-3); border-bottom: 1px solid var(--border-soft); overflow-wrap: anywhere; }
+.connection-transfer-row input { flex-shrink: 0; }
+.connection-transfer-row p { color: var(--muted); font-size: var(--text-sm); }
+.connection-transfer-row:last-of-type { margin-bottom: var(--space-3); }
 
 .notice code{display:block;overflow-wrap:anywhere;margin-top:var(--space-2)}
 
