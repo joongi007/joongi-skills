@@ -17,14 +17,21 @@ const root = resolve(__dirname, '..');
 const modules = process.env.JOONGI_NODE_MODULES || join(root, 'node_modules');
 const dependency = createRequire(join(modules, 'package.json'));
 const { Client: LegacyClient } = dependency('@modelcontextprotocol/sdk/client/index.js');
-const { StdioClientTransport: LegacyStdio } = dependency('@modelcontextprotocol/sdk/client/stdio.js');
-const { StreamableHTTPClientTransport: LegacyHttp } = dependency('@modelcontextprotocol/sdk/client/streamableHttp.js');
+const { StdioClientTransport: LegacyStdio } = dependency(
+  '@modelcontextprotocol/sdk/client/stdio.js',
+);
+const { StreamableHTTPClientTransport: LegacyHttp } = dependency(
+  '@modelcontextprotocol/sdk/client/streamableHttp.js',
+);
 const modern = dependency('@modelcontextprotocol/client');
 const { StdioClientTransport: ModernStdio } = dependency('@modelcontextprotocol/client/stdio');
 const { SkillsClient } = dependency('@modelcontextprotocol/client/ext/skills');
 const versions = {
-  legacy: JSON.parse(readFileSync(join(modules, '@modelcontextprotocol/sdk/package.json'), 'utf8')).version,
-  modern: JSON.parse(readFileSync(join(modules, '@modelcontextprotocol/client/package.json'), 'utf8')).version
+  legacy: JSON.parse(readFileSync(join(modules, '@modelcontextprotocol/sdk/package.json'), 'utf8'))
+    .version,
+  modern: JSON.parse(
+    readFileSync(join(modules, '@modelcontextprotocol/client/package.json'), 'utf8'),
+  ).version,
 };
 assert.equal(versions.legacy, '1.32.2', 'Run against the pinned official legacy SDK');
 assert.equal(versions.modern, '2.4.0', 'Run against the pinned official modern client');
@@ -35,35 +42,79 @@ const skills = join(temporary, 'skills');
 const skillRoot = join(skills, 'sdk-review');
 mkdirSync(join(skillRoot, 'references'), { recursive: true });
 mkdirSync(join(skillRoot, 'assets'), { recursive: true });
-writeFileSync(join(skillRoot, 'SKILL.md'), '---\nname: sdk-review\ndescription: >\n  Verify SDK interoperability\n  with native skills.\nmetadata:\n  owner: "SDK team"\n  tier: verification\n---\n\n# SDK verification\n\nRead `references/check.md`.\n');
-writeFileSync(join(skillRoot, 'references', 'check.md'), '# Checks\n\nRead only the selected file.\n');
+writeFileSync(
+  join(skillRoot, 'SKILL.md'),
+  '---\nname: sdk-review\ndescription: >\n  Verify SDK interoperability\n  with native skills.\nmetadata:\n  owner: "SDK team"\n  tier: verification\n---\n\n# SDK verification\n\nRead `references/check.md`.\n',
+);
+writeFileSync(
+  join(skillRoot, 'references', 'check.md'),
+  '# Checks\n\nRead only the selected file.\n',
+);
 const assetBytes = Buffer.from([0x00, 0xff, 0x10, 0x7f, 0x80, 0x42]);
 writeFileSync(join(skillRoot, 'assets', 'sample.bin'), assetBytes);
 
 function createState(name) {
   const directory = join(temporary, name);
   mkdirSync(directory, { recursive: true });
-  writeFileSync(join(directory, 'servers.json'), JSON.stringify([{
-    id: 'sdk-upstream', name: 'SDK upstream fixture', transport: 'stdio',
-    command: python, args: [join(root, 'tests', 'fixtures', 'mcp_server.py')],
-    enabled: true, protocol_version: 'auto'
-  }]));
+  writeFileSync(
+    join(directory, 'servers.json'),
+    JSON.stringify([
+      {
+        id: 'sdk-upstream',
+        name: 'SDK upstream fixture',
+        transport: 'stdio',
+        command: python,
+        args: [join(root, 'tests', 'fixtures', 'mcp_server.py')],
+        enabled: true,
+        protocol_version: 'auto',
+      },
+    ]),
+  );
   return directory;
 }
 
 async function startHttp(state) {
-  const child = spawn(python, ['-B', '-m', 'joongi_hub', 'serve', '--port', '0', '--state-dir', state, '--skills-dir', skills], {
-    cwd: root, env: { ...process.env, PYTHONPATH: root }, stdio: ['ignore', 'ignore', 'pipe']
-  });
+  const child = spawn(
+    python,
+    [
+      '-B',
+      '-m',
+      'joongi_hub',
+      'serve',
+      '--port',
+      '0',
+      '--state-dir',
+      state,
+      '--skills-dir',
+      skills,
+    ],
+    {
+      cwd: root,
+      env: { ...process.env, PYTHONPATH: root },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    },
+  );
   let diagnostic = '';
   const address = await new Promise((accept, reject) => {
-    const timeout = setTimeout(() => reject(new Error(`HTTP Hub startup timeout: ${diagnostic}`)), 15000);
-    child.once('error', error => { clearTimeout(timeout); reject(error); });
-    child.once('exit', code => { clearTimeout(timeout); reject(new Error(`HTTP Hub exited ${code}: ${diagnostic}`)); });
-    child.stderr.on('data', data => {
+    const timeout = setTimeout(
+      () => reject(new Error(`HTTP Hub startup timeout: ${diagnostic}`)),
+      15000,
+    );
+    child.once('error', (error) => {
+      clearTimeout(timeout);
+      reject(error);
+    });
+    child.once('exit', (code) => {
+      clearTimeout(timeout);
+      reject(new Error(`HTTP Hub exited ${code}: ${diagnostic}`));
+    });
+    child.stderr.on('data', (data) => {
       diagnostic += String(data);
       const match = diagnostic.match(/http:\/\/127\.0\.0\.1:\d+/);
-      if (match) { clearTimeout(timeout); accept(match[0]); }
+      if (match) {
+        clearTimeout(timeout);
+        accept(match[0]);
+      }
     });
   });
   return { child, address };
@@ -71,33 +122,61 @@ async function startHttp(state) {
 
 async function commonChecks(client, label) {
   const tools = await client.listTools();
-  assert(tools.tools.some(tool => tool.name === 'hub_search'), `${label}: missing search tool`);
+  assert(
+    tools.tools.some((tool) => tool.name === 'hub_search'),
+    `${label}: missing search tool`,
+  );
   const search = await client.callTool({ name: 'hub_search', arguments: { query: 'SDK' } });
   assert.match(search.content[0].text, /sdk-review/, `${label}: search result`);
   const resources = await client.listResources();
-  const entry = resources.resources.find(item => item.name === 'sdk-review');
+  const entry = resources.resources.find((item) => item.name === 'sdk-review');
   assert(entry, `${label}: missing local skill resource`);
   const read = await client.readResource({ uri: entry.uri });
   assert.match(read.contents[0].text, /SDK verification/, `${label}: resource contents`);
   const reference = await client.readResource({ uri: 'skill://sdk-review/references/check.md' });
-  assert.match(reference.contents[0].text, /Read only the selected file/, `${label}: reference read`);
+  assert.match(
+    reference.contents[0].text,
+    /Read only the selected file/,
+    `${label}: reference read`,
+  );
 
-  const connect = await client.callTool({ name: 'hub_connect', arguments: { server: 'sdk-upstream' } });
+  const connect = await client.callTool({
+    name: 'hub_connect',
+    arguments: { server: 'sdk-upstream' },
+  });
   assert(!connect.isError, `${label}: upstream connection`);
-  const echo = await client.callTool({ name: 'hub_call', arguments: { name: 'sdk-upstream__echo', arguments: { message: label } } });
+  const echo = await client.callTool({
+    name: 'hub_call',
+    arguments: { name: 'sdk-upstream__echo', arguments: { message: label } },
+  });
   const nativeTools = await client.listTools();
-  assert(!nativeTools.tools.some(tool => tool.name === 'sdk-upstream__echo'), `${label}: ordinary schema leaked into native list`);
-  const summary = await client.callTool({ name: 'hub_search', arguments: { query: 'sdk-upstream__echo', kind: 'tool' } });
+  assert(
+    !nativeTools.tools.some((tool) => tool.name === 'sdk-upstream__echo'),
+    `${label}: ordinary schema leaked into native list`,
+  );
+  const summary = await client.callTool({
+    name: 'hub_search',
+    arguments: { query: 'sdk-upstream__echo', kind: 'tool' },
+  });
   const selected = JSON.parse(summary.content[0].text)[0];
   assert(selected && !selected.inputSchema, `${label}: search must be a light summary`);
-  const detail = await client.callTool({ name: 'hub_get_item', arguments: { kind: 'tool', name: selected.name } });
+  const detail = await client.callTool({
+    name: 'hub_get_item',
+    arguments: { kind: 'tool', name: selected.name },
+  });
   const definition = JSON.parse(detail.content[0].text);
   assert(definition.inputSchema?.type === 'object', `${label}: exact detail schema missing`);
-  const direct = await client.callTool({ name: definition.name, arguments: { message: 'native-proxy' } });
+  const direct = await client.callTool({
+    name: definition.name,
+    arguments: { message: 'native-proxy' },
+  });
   assert.match(direct.content[0].text, /native-proxy/, `${label}: direct native tool call`);
   assert(echo.content[0].text.includes(label), `${label}: upstream result`);
   const prompts = await client.listPrompts();
-  assert(prompts.prompts.some(prompt => prompt.name === 'sdk-upstream__review'), `${label}: prompt listing`);
+  assert(
+    prompts.prompts.some((prompt) => prompt.name === 'sdk-upstream__review'),
+    `${label}: prompt listing`,
+  );
   const prompt = await client.getPrompt({ name: 'sdk-upstream__review' });
   assert.equal(prompt.messages[0].role, 'user', `${label}: prompt role`);
   assert.match(prompt.messages[0].content.text, /Review this code/, `${label}: prompt content`);
@@ -116,7 +195,7 @@ async function skillChecks(client, label) {
   assert(extension.directoryRead, `${label}: directoryRead capability missing`);
   const listing = await extension.list();
   assert.equal(listing.invalid.length, 0, `${label}: invalid native entries`);
-  const entry = listing.skills.find(item => item.frontmatter.name === 'sdk-review');
+  const entry = listing.skills.find((item) => item.frontmatter.name === 'sdk-review');
   assert(entry, `${label}: missing native skill`);
   assert.equal(entry.frontmatter.metadata.owner, 'SDK team', `${label}: nested YAML mapping`);
   assert.equal(entry.frontmatter.metadata.tier, 'verification', `${label}: metadata preserved`);
@@ -125,7 +204,7 @@ async function skillChecks(client, label) {
   const document = await extension.read(direct.skill);
   assert.equal(document.verified, true, `${label}: skill manifest not verified`);
   assert.match(document.body, /SDK verification/, `${label}: verified skill body`);
-  const remote = listing.skills.find(item => item.frontmatter.name === 'remote-review');
+  const remote = listing.skills.find((item) => item.frontmatter.name === 'remote-review');
   assert(remote, `${label}: proxied native skill missing`);
   const remoteDocument = await extension.read(remote);
   assert.equal(remoteDocument.verified, true, `${label}: proxied skill manifest verification`);
@@ -145,24 +224,32 @@ async function runCase(era, transportKind) {
   const state = createState(label);
   const modernEra = era === '2026';
   const Client = modernEra ? modern.Client : LegacyClient;
-  const options = modernEra ? {
-    versionNegotiation: { mode: { pin: '2026-07-28' } },
-    capabilities: { extensions: { 'io.modelcontextprotocol/skills': {} } }
-  } : { capabilities: {} };
+  const options = modernEra
+    ? {
+        versionNegotiation: { mode: { pin: '2026-07-28' } },
+        capabilities: { extensions: { 'io.modelcontextprotocol/skills': {} } },
+      }
+    : { capabilities: {} };
   const client = new Client({ name: `joongi-interop-${label}`, version: '1.0.0' }, options);
   let http;
   let transport;
   try {
     if (transportKind === 'stdio') {
       const Stdio = modernEra ? ModernStdio : LegacyStdio;
-      transport = new Stdio({ command: python,
+      transport = new Stdio({
+        command: python,
         args: ['-B', '-m', 'joongi_hub', 'stdio', '--state-dir', state, '--skills-dir', skills],
-        cwd: root, env: { ...process.env, PYTHONPATH: root }, stderr: 'pipe' });
+        cwd: root,
+        env: { ...process.env, PYTHONPATH: root },
+        stderr: 'pipe',
+      });
     } else {
       http = await startHttp(state);
       const Http = modernEra ? modern.StreamableHTTPClientTransport : LegacyHttp;
       const local = JSON.parse(readFileSync(join(state, 'http-auth.json'), 'utf8'));
-      transport = new Http(new URL(http.address + '/mcp'), { requestInit: { headers: { Authorization: 'Bearer ' + local.tokens['mcp:global'].current } } });
+      transport = new Http(new URL(http.address + '/mcp'), {
+        requestInit: { headers: { Authorization: 'Bearer ' + local.tokens['mcp:global'].current } },
+      });
     }
     await client.connect(transport, { timeout: 10000 });
     assert.equal(client.getServerVersion().name, 'joongi-hub', `${label}: server identity`);
@@ -172,13 +259,23 @@ async function runCase(era, transportKind) {
     }
     await commonChecks(client, label);
     if (modernEra) await skillChecks(client, label);
-    console.log(`PASS ${label}: official SDK connect/tools/search/resources/upstream/prompts${modernEra ? '/native Skills verified' : ''}`);
+    console.log(
+      `PASS ${label}: official SDK connect/tools/search/resources/upstream/prompts${modernEra ? '/native Skills verified' : ''}`,
+    );
   } finally {
     if (http && http.child.exitCode === null) {
       try {
-        const session = { token: JSON.parse(readFileSync(join(state, 'http-auth.json'), 'utf8')).tokens.management.current };
-        await fetch(http.address + '/api/v1/servers/sdk-upstream', { method: 'DELETE', headers: { 'X-Hub-Token': session.token } });
-      } catch { /* Preserve the original SDK failure while cleanup remains best effort. */ }
+        const session = {
+          token: JSON.parse(readFileSync(join(state, 'http-auth.json'), 'utf8')).tokens.management
+            .current,
+        };
+        await fetch(http.address + '/api/v1/servers/sdk-upstream', {
+          method: 'DELETE',
+          headers: { 'X-Hub-Token': session.token },
+        });
+      } catch {
+        /* Preserve the original SDK failure while cleanup remains best effort. */
+      }
     }
     await client.close().catch(() => {});
     if (http && http.child.exitCode === null) {
@@ -193,9 +290,16 @@ async function main() {
   for (const era of ['2025', '2026']) {
     for (const transport of ['stdio', 'http']) await runCase(era, transport);
   }
-  console.log(`Official SDK interoperability passed: 4 era/transport combinations. Versions: legacy ${versions.legacy}, modern ${versions.modern}.`);
+  console.log(
+    `Official SDK interoperability passed: 4 era/transport combinations. Versions: legacy ${versions.legacy}, modern ${versions.modern}.`,
+  );
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => {
-  rmSync(temporary, { recursive: true, force: true });
-});
+main()
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  })
+  .finally(() => {
+    rmSync(temporary, { recursive: true, force: true });
+  });

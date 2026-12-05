@@ -91,7 +91,7 @@
 
 .guide-links dd {
   margin: 0;
-  font-size: .9375rem;
+  font-size: 0.9375rem;
   color: var(--quiet);
 }
 
@@ -113,5 +113,4 @@
     gap: 0;
     padding-bottom: 10px;
   }
-
 }

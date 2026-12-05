@@ -51,6 +51,8 @@ def check(root):
     ]
     if (root / "README.md").is_file():
         documents.append(root / "README.md")
+    adr_index = root / "docs/adr/00-index.md"
+    listed_adrs = set()
     ids = {}
     scope = root / "docs/02-scope.md"
     requirements = set()
@@ -76,6 +78,8 @@ def check(root):
                 errors.append(f"{relative}: local link escapes repository: {target}")
             elif not resolved.exists():
                 errors.append(f"{relative}: broken local link: {target}")
+            elif path == adr_index:
+                listed_adrs.add(resolved)
         if path.is_relative_to(root / "docs"):
             for identifier in DOC_ID.findall(text):
                 if identifier in ids:
@@ -108,6 +112,9 @@ def check(root):
                 route = "references/" + reference.name
                 if route not in ROUTE.findall(text):
                     errors.append(f"{relative}: unrouted reference: {route}")
+    adrs = set(adr_index.parent.glob("[0-9][0-9][0-9][0-9]-*.md"))
+    for path in sorted(adrs - listed_adrs):
+        errors.append(f"docs/adr/00-index.md: missing ADR entry for {path.name}")
     if (root / "docs/contracts.json").is_file():
         errors.extend(check_contracts(root))
     return errors

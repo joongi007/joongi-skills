@@ -10,20 +10,44 @@ const directory = mkdtempSync(join(tmpdir(), 'joongi-docs-browser-'));
 let browser;
 async function main() {
   const output = join(directory, 'pages');
-  const build = spawnSync(process.env.PYTHON || 'python3', ['-B', 'scripts/build_pages.py', '--out', output, '--base-url', 'https://pages.example/joongi-skills'], { cwd: resolve(__dirname, '..'), encoding: 'utf8' });
+  const build = spawnSync(
+    process.env.PYTHON || 'python3',
+    [
+      '-B',
+      'scripts/build_pages.py',
+      '--out',
+      output,
+      '--base-url',
+      'https://pages.example/joongi-skills',
+    ],
+    { cwd: resolve(__dirname, '..'), encoding: 'utf8' },
+  );
   assert.equal(build.status, 0, build.stderr);
-  const diagrams = spawnSync(process.execPath, ['scripts/render_mermaid.mjs', output], { cwd: resolve(__dirname, '..'), encoding: 'utf8' });
+  const diagrams = spawnSync(process.execPath, ['scripts/render_mermaid.mjs', output], {
+    cwd: resolve(__dirname, '..'),
+    encoding: 'utf8',
+  });
   assert.equal(diagrams.status, 0, diagrams.stderr);
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ javaScriptEnabled: false });
-  await context.route('https://pages.example/joongi-skills/**', route => {
-    const name = decodeURIComponent(new URL(route.request().url()).pathname.slice('/joongi-skills/'.length)) || 'index.html';
+  await context.route('https://pages.example/joongi-skills/**', (route) => {
+    const name =
+      decodeURIComponent(new URL(route.request().url()).pathname.slice('/joongi-skills/'.length)) ||
+      'index.html';
     const file = resolve(output, name);
     if (!file.startsWith(resolve(output) + sep)) return route.fulfill({ status: 404, body: '' });
     try {
-      const type = file.endsWith('.css') ? 'text/css' : file.endsWith('.html') ? 'text/html' : file.endsWith('.svg') ? 'image/svg+xml' : 'application/octet-stream';
+      const type = file.endsWith('.css')
+        ? 'text/css'
+        : file.endsWith('.html')
+          ? 'text/html'
+          : file.endsWith('.svg')
+            ? 'image/svg+xml'
+            : 'application/octet-stream';
       return route.fulfill({ contentType: type, body: readFileSync(file) });
-    } catch { return route.fulfill({ status: 404, body: '' }); }
+    } catch {
+      return route.fulfill({ status: 404, body: '' });
+    }
   });
   const page = await context.newPage();
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -32,20 +56,27 @@ async function main() {
   await page.goto('https://pages.example/joongi-skills/docs/reference.html');
   const image = page.locator('.mermaid-diagram img');
   await image.waitFor();
-  assert(await image.evaluate(node => node.complete && node.naturalWidth > 0));
+  assert(await image.evaluate((node) => node.complete && node.naturalWidth > 0));
   assert.equal(await page.locator('script').count(), 0, 'Document reader must not execute Mermaid');
   await page.goto('https://pages.example/joongi-skills/docs/start.html');
   const menu = page.getByRole('navigation', { name: '문서 탐색', exact: true });
   await menu.getByRole('link', { name: '설치·업데이트·제거', exact: true }).click();
   assert(page.url().endsWith('/docs/install.html'));
   await page.locator('.page-toc > summary').click();
-  await page.getByRole('navigation', { name: '본문 목차' }).getByRole('link', { name: 'Windows', exact: true }).click();
+  await page
+    .getByRole('navigation', { name: '본문 목차' })
+    .getByRole('link', { name: 'Windows', exact: true })
+    .click();
   assert(page.url().endsWith('#section-windows'));
   await page.locator('#section-windows').waitFor();
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto('https://pages.example/joongi-skills/docs/start.html');
-    assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Document overflow at ' + width);
+    assert.equal(
+      await page.locator('html').evaluate((el) => el.scrollWidth > innerWidth),
+      false,
+      'Document overflow at ' + width,
+    );
     const title = await page.locator('main h1').boundingBox();
     const toc = await page.locator('.page-toc').boundingBox();
     assert(title.y < toc.y, 'Reader must show the title before the table of contents');
@@ -58,46 +89,85 @@ async function main() {
   await page.goto('https://pages.example/joongi-skills/docs/start.html');
   await page.evaluate(() => {
     const paragraph = document.createElement('p');
-    paragraph.textContent = 'Kubernetes를 사용하는 API 서버의 request_timeout_ms와 2026년 11월 30일 설정을 확인합니다. ' + 'LongUnbrokenIdentifier'.repeat(20);
+    paragraph.textContent =
+      'Kubernetes를 사용하는 API 서버의 request_timeout_ms와 2026년 11월 30일 설정을 확인합니다. ' +
+      'LongUnbrokenIdentifier'.repeat(20);
     const code = document.createElement('pre');
     code.textContent = 'example ' + 'x'.repeat(300);
     document.querySelector('.document-sections').append(paragraph, code);
   });
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
-    assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Mixed text/code must not overflow the page at ' + width);
-    assert(await page.locator('pre').last().evaluate(el => el.scrollWidth > el.clientWidth), 'Long code must retain its own horizontal scroll');
+    assert.equal(
+      await page.locator('html').evaluate((el) => el.scrollWidth > innerWidth),
+      false,
+      'Mixed text/code must not overflow the page at ' + width,
+    );
+    assert(
+      await page
+        .locator('pre')
+        .last()
+        .evaluate((el) => el.scrollWidth > el.clientWidth),
+      'Long code must retain its own horizontal scroll',
+    );
   }
   await page.goto('https://pages.example/joongi-skills/');
-  await page.getByRole('heading', { name: 'AI 에이전트의 스킬과 MCP를 한 곳에서', exact: true }).waitFor();
-  assert.deepEqual(await page.locator('main h2').allTextContents(), ['기본으로 제공하는 것', '설치하고 시작하기']);
-  assert((await page.locator('#skills').innerText()).includes('외부 MCP 목록은 처음에 비어 있습니다.'));
+  await page
+    .getByRole('heading', { name: 'AI 에이전트의 스킬과 MCP를 한 곳에서', exact: true })
+    .waitFor();
+  assert.deepEqual(await page.locator('main h2').allTextContents(), [
+    '기본으로 제공하는 것',
+    '설치하고 시작하기',
+  ]);
+  assert(
+    (await page.locator('#skills').innerText()).includes('외부 MCP 목록은 처음에 비어 있습니다.'),
+  );
   assert.equal(await page.locator('main').getByText('hub_search', { exact: false }).count(), 0);
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
-    assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Home overflow at ' + width);
+    assert.equal(
+      await page.locator('html').evaluate((el) => el.scrollWidth > innerWidth),
+      false,
+      'Home overflow at ' + width,
+    );
   }
   await page.getByRole('link', { name: '스킬 요청 예시', exact: true }).click();
   await page.getByRole('heading', { name: '스킬 사용하기', exact: true }).waitFor();
   assert(decodeURIComponent(page.url()).endsWith('#section-요청-예시'));
   await page.goto('https://pages.example/joongi-skills/');
-  await page.getByRole('navigation', { name: '주 메뉴' }).getByRole('link', { name: '문서', exact: true }).click();
+  await page
+    .getByRole('navigation', { name: '주 메뉴' })
+    .getByRole('link', { name: '문서', exact: true })
+    .click();
   await page.getByRole('heading', { name: 'Joongi Hub 문서', exact: true }).waitFor();
   const guide = page.locator('#guide-content');
   await guide.getByRole('link', { name: '처음 사용하기', exact: true }).click();
   await page.getByRole('heading', { name: 'Joongi Hub 시작하기', exact: true }).waitFor();
-  await page.getByRole('navigation', { name: '사이트 메뉴' }).getByRole('link', { name: 'MCP 목록', exact: true }).click();
+  await page
+    .getByRole('navigation', { name: '사이트 메뉴' })
+    .getByRole('link', { name: 'MCP 목록', exact: true })
+    .click();
   await page.getByRole('heading', { name: 'MCP 목록', exact: true }).waitFor();
-  assert.equal(await page.locator('.document-sections code').filter({ hasText: /^hub_/ }).count(), 23);
+  assert.equal(
+    await page.locator('.document-sections code').filter({ hasText: /^hub_/ }).count(),
+    23,
+  );
   await page.getByRole('link', { name: 'Code Review Graph', exact: true }).first().click();
   assert(page.url().endsWith('#section-code-review-graph'));
   await page.getByRole('link', { name: 'Hub 연결 방법', exact: true }).click();
   await page.getByRole('heading', { name: 'MCP 연결과 승인', exact: true }).waitFor();
   assert(page.url().endsWith('#section-notion-mcp'));
-  await page.getByRole('navigation', { name: '사이트 메뉴' }).getByRole('link', { name: '문서 안내', exact: true }).click();
+  await page
+    .getByRole('navigation', { name: '사이트 메뉴' })
+    .getByRole('link', { name: '문서 안내', exact: true })
+    .click();
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
-    assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Guide overflow at ' + width);
+    assert.equal(
+      await page.locator('html').evaluate((el) => el.scrollWidth > innerWidth),
+      false,
+      'Guide overflow at ' + width,
+    );
   }
   await guide.getByRole('link', { name: 'Apps·Tasks·Prompts 지원 범위', exact: true }).click();
   await page.getByRole('heading', { name: 'Apps·Tasks·Prompts', exact: true }).waitFor();
@@ -107,49 +177,92 @@ async function main() {
   await page.goto('https://pages.example/joongi-skills/');
   await page.getByRole('link', { name: 'Codex Security 사용법', exact: true }).click();
   await page.getByRole('heading', { name: 'Codex Security를 사용할 때', exact: true }).waitFor();
-  assert((await page.locator('main').innerText()).includes('CLI 설치와 서비스 접근 권한이 별도로 필요합니다'));
-  const oldSkill = await page.goto('https://pages.example/joongi-skills/read/skills/engineering-playbook/references/wsl-development.html');
+  assert(
+    (await page.locator('main').innerText()).includes(
+      'CLI 설치와 서비스 접근 권한이 별도로 필요합니다',
+    ),
+  );
+  const oldSkill = await page.goto(
+    'https://pages.example/joongi-skills/read/skills/engineering-playbook/references/wsl-development.html',
+  );
   assert.equal(oldSkill.status(), 404, 'Agent-only Markdown must not be published as a web page');
   await page.goto('https://pages.example/joongi-skills/read/docs/00-index.html');
   await page.waitForURL('**/docs/start.html');
   await page.goto('https://pages.example/joongi-skills/');
   await page.getByRole('link', { name: '브라우저 연결', exact: true }).click();
   await page.getByRole('heading', { name: '브라우저 연결', exact: true }).waitFor();
-  assert((await page.locator('main').innerText()).includes('브라우저 준비와 등록은 사용할 때 따로 진행합니다'));
+  assert(
+    (await page.locator('main').innerText()).includes(
+      '브라우저 준비와 등록은 사용할 때 따로 진행합니다',
+    ),
+  );
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
-    assert.equal(await page.locator('html').evaluate(el => el.scrollWidth > innerWidth), false, 'Browser guide overflow at ' + width);
+    assert.equal(
+      await page.locator('html').evaluate((el) => el.scrollWidth > innerWidth),
+      false,
+      'Browser guide overflow at ' + width,
+    );
   }
   const production = join(directory, 'production');
-  const taggedBuild = spawnSync(process.env.PYTHON || 'python3', ['-B', 'scripts/build_pages.py', '--out', production, '--base-url', 'https://joongi007.github.io/joongi-skills'], { cwd: resolve(__dirname, '..'), encoding: 'utf8' });
+  const taggedBuild = spawnSync(
+    process.env.PYTHON || 'python3',
+    [
+      '-B',
+      'scripts/build_pages.py',
+      '--out',
+      production,
+      '--base-url',
+      'https://joongi007.github.io/joongi-skills',
+    ],
+    { cwd: resolve(__dirname, '..'), encoding: 'utf8' },
+  );
   assert.equal(taggedBuild.status, 0, taggedBuild.stderr);
   const tagged = await browser.newContext();
-  let loads = 0, beacons = 0;
-  await tagged.route('**/*', route => {
+  let loads = 0,
+    beacons = 0;
+  await tagged.route('**/*', (route) => {
     const url = new URL(route.request().url());
     if (url.href === 'https://www.googletagmanager.com/gtm.js?id=GTM-MCHLMHRF') {
       loads++;
-      return route.fulfill({contentType: 'text/javascript', body: "window.googleTagFixture=true;fetch('https://www.google-analytics.com/g/collect?fixture=1').then(()=>window.gaFixtureSent=true);"});
+      return route.fulfill({
+        contentType: 'text/javascript',
+        body: "window.googleTagFixture=true;fetch('https://www.google-analytics.com/g/collect?fixture=1').then(()=>window.gaFixtureSent=true);",
+      });
     }
     if (url.origin === 'https://www.google-analytics.com') {
       beacons++;
-      return route.fulfill({status: 204, headers: {'access-control-allow-origin': '*'}});
+      return route.fulfill({ status: 204, headers: { 'access-control-allow-origin': '*' } });
     }
-    if (url.origin !== 'https://joongi007.github.io' || !url.pathname.startsWith('/joongi-skills/')) return route.abort();
-    const file = resolve(production, decodeURIComponent(url.pathname.slice('/joongi-skills/'.length)) || 'index.html');
+    if (url.origin !== 'https://joongi007.github.io' || !url.pathname.startsWith('/joongi-skills/'))
+      return route.abort();
+    const file = resolve(
+      production,
+      decodeURIComponent(url.pathname.slice('/joongi-skills/'.length)) || 'index.html',
+    );
     if (!file.startsWith(resolve(production) + sep)) return route.abort();
     try {
-      const contentType = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : file.endsWith('.html') ? 'text/html' : 'application/octet-stream';
-      return route.fulfill({contentType, body: readFileSync(file)});
-    } catch { return route.fulfill({status: 404, body: ''}); }
+      const contentType = file.endsWith('.css')
+        ? 'text/css'
+        : file.endsWith('.js')
+          ? 'text/javascript'
+          : file.endsWith('.html')
+            ? 'text/html'
+            : 'application/octet-stream';
+      return route.fulfill({ contentType, body: readFileSync(file) });
+    } catch {
+      return route.fulfill({ status: 404, body: '' });
+    }
   });
   const taggedPage = await tagged.newPage();
   const scriptErrors = [];
-  taggedPage.on('pageerror', e => scriptErrors.push(e.message));
+  taggedPage.on('pageerror', (e) => scriptErrors.push(e.message));
   for (const path of ['', 'docs/start.html', 'guide.html']) {
     await taggedPage.goto('https://joongi007.github.io/joongi-skills/' + path);
-    await taggedPage.waitForFunction(() => window.googleTagFixture === true && window.gaFixtureSent === true);
-    assert(await taggedPage.evaluate(() => window.dataLayer.some(item => item[0] === 'js')));
+    await taggedPage.waitForFunction(
+      () => window.googleTagFixture === true && window.gaFixtureSent === true,
+    );
+    assert(await taggedPage.evaluate(() => window.dataLayer.some((item) => item[0] === 'js')));
     assert.equal(await taggedPage.locator('script[src*="GTM-MCHLMHRF"]').count(), 1);
   }
   await taggedPage.evaluate(() => {
@@ -157,14 +270,25 @@ async function main() {
     script.textContent = 'window.untrustedMarkdownScript=true';
     document.body.append(script);
   });
-  assert.equal(await taggedPage.evaluate(() => window.untrustedMarkdownScript), undefined, 'CSP must still block untrusted inline code');
+  assert.equal(
+    await taggedPage.evaluate(() => window.untrustedMarkdownScript),
+    undefined,
+    'CSP must still block untrusted inline code',
+  );
   assert.equal(loads, 3);
   assert.equal(beacons, 3, 'Document CSP must allow GA transport');
   assert.deepEqual(scriptErrors, []);
   await tagged.close();
-  console.log('Static documentation: no-JS navigation, mobile layout, production GTM initialization/GA transport and CSP injection rejection passed (all Google requests mocked).');
+  console.log(
+    'Static documentation: no-JS navigation, mobile layout, production GTM initialization/GA transport and CSP injection rejection passed (all Google requests mocked).',
+  );
 }
-main().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
-  if (browser) await browser.close();
-  rmSync(directory, { recursive: true, force: true });
-});
+main()
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    if (browser) await browser.close();
+    rmSync(directory, { recursive: true, force: true });
+  });

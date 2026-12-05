@@ -143,6 +143,7 @@ def rank(
     server=None,
     cache=None,
 ):
+    """Rank keyword matches by a field-weighted BM25 variant with name boosts."""
     validate(query, mode, match, limit, detail, kind, server)
     selected = []
     size = 0

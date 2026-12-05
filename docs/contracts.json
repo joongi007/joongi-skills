@@ -3,11 +3,7 @@
   "facts": {
     "runtime.version": "0.1.0",
     "runtime.versionFile": "0.1.0",
-    "protocol.versions": [
-      "2026-07-28",
-      "2025-11-25",
-      "2025-06-18"
-    ],
+    "protocol.versions": ["2026-07-28", "2025-11-25", "2025-06-18"],
     "protocol.methodBranches": [
       "initialize",
       "notifications/initialized",
@@ -102,13 +98,7 @@
       "opencode": ".config/opencode"
     },
     "cli.options": {
-      "serve": [
-        "--help",
-        "--host",
-        "--port",
-        "--skills-dir",
-        "--state-dir"
-      ],
+      "serve": ["--help", "--host", "--port", "--skills-dir", "--state-dir"],
       "stdio": [
         "--fallback",
         "--help",
@@ -127,54 +117,14 @@
         "--state-dir",
         "--url"
       ],
-      "start": [
-        "--help",
-        "--port",
-        "--skills-dir",
-        "--state-dir"
-      ],
-      "stop": [
-        "--help",
-        "--skills-dir",
-        "--state-dir"
-      ],
-      "restart": [
-        "--help",
-        "--port",
-        "--skills-dir",
-        "--state-dir"
-      ],
-      "status": [
-        "--help",
-        "--skills-dir",
-        "--state-dir"
-      ],
-      "open": [
-        "--help",
-        "--port",
-        "--skills-dir",
-        "--state-dir"
-      ],
-      "state": [
-        "--help",
-        "--import-from",
-        "--restore-backup",
-        "--skills-dir",
-        "--state-dir"
-      ],
-      "credentials": [
-        "--help",
-        "--migrate",
-        "--rotate-local",
-        "--skills-dir",
-        "--state-dir"
-      ],
-      "sandbox": [
-        "--help",
-        "--prepare",
-        "--skills-dir",
-        "--state-dir"
-      ],
+      "start": ["--help", "--port", "--skills-dir", "--state-dir"],
+      "stop": ["--help", "--skills-dir", "--state-dir"],
+      "restart": ["--help", "--port", "--skills-dir", "--state-dir"],
+      "status": ["--help", "--skills-dir", "--state-dir"],
+      "open": ["--help", "--port", "--skills-dir", "--state-dir"],
+      "state": ["--help", "--import-from", "--restore-backup", "--skills-dir", "--state-dir"],
+      "credentials": ["--help", "--migrate", "--rotate-local", "--skills-dir", "--state-dir"],
+      "sandbox": ["--help", "--prepare", "--skills-dir", "--state-dir"],
       "browser": [
         "--display",
         "--help",
@@ -210,9 +160,7 @@
           "directoryRead": true
         },
         "io.modelcontextprotocol/ui": {
-          "mimeTypes": [
-            "text/html;profile=mcp-app"
-          ]
+          "mimeTypes": ["text/html;profile=mcp-app"]
         }
       }
     },
@@ -238,12 +186,7 @@
       "usage_enabled": false
     }
   },
-  "requiredClaims": [
-    "runtime.version",
-    "protocol.versions",
-    "cli.options",
-    "catalog.defaults"
-  ],
+  "requiredClaims": ["runtime.version", "protocol.versions", "cli.options", "catalog.defaults"],
   "requirements": {
     "REQ-SKILL": {
       "tests": [
@@ -292,13 +235,8 @@
       ]
     },
     "REQ-CALL": {
-      "tests": [
-        "tests.test_hub.HttpHubTest.test_http_upstream_actual_transport_both_eras"
-      ],
-      "documents": [
-        "docs/architecture/02-compatibility.md",
-        "docs/operations/08-catalog-search.md"
-      ]
+      "tests": ["tests.test_hub.HttpHubTest.test_http_upstream_actual_transport_both_eras"],
+      "documents": ["docs/architecture/02-compatibility.md", "docs/operations/08-catalog-search.md"]
     },
     "REQ-PROTOCOL": {
       "tests": [
@@ -313,28 +251,16 @@
       ]
     },
     "REQ-APPS": {
-      "tests": [
-        "tests.test_hub.HubTest.test_apps_original_tool_alias_and_ambiguity"
-      ],
-      "documents": [
-        "docs/architecture/02-compatibility.md"
-      ]
+      "tests": ["tests.test_hub.HubTest.test_apps_original_tool_alias_and_ambiguity"],
+      "documents": ["docs/architecture/02-compatibility.md"]
     },
     "REQ-TASKS": {
-      "tests": [
-        "tests.test_hub.HubTest.test_modern_task_result_and_legacy_task_result"
-      ],
-      "documents": [
-        "docs/operations/00-index.md"
-      ]
+      "tests": ["tests.test_hub.HubTest.test_modern_task_result_and_legacy_task_result"],
+      "documents": ["docs/operations/00-index.md"]
     },
     "REQ-UI": {
-      "tests": [
-        "tests.test_hub.HttpHubTest.test_http_panel_and_security_boundaries"
-      ],
-      "documents": [
-        "docs/operations/00-index.md"
-      ]
+      "tests": ["tests.test_hub.HttpHubTest.test_http_panel_and_security_boundaries"],
+      "documents": ["docs/operations/00-index.md"]
     },
     "REQ-INSTALL": {
       "tests": [
@@ -366,26 +292,19 @@
         "tests.test_site_docs.SiteDocsTests.test_real_document_links_and_fragments_exist",
         "tests.test_site_docs.SiteDocsTests.test_private_markdown_and_symlinks_are_not_rendered"
       ],
-      "documents": [
-        "docs/installation/02-github-pages.md",
-        "docs/installation/03-publication.md"
-      ]
+      "documents": ["docs/installation/02-github-pages.md", "docs/installation/03-publication.md"]
     },
     "REQ-KNOWLEDGE": {
       "tests": [
         "tests.test_docs.DocumentationChecks.test_route_requires_both_existing_file_and_discovery"
       ],
-      "documents": [
-        "docs/skill-authoring.md"
-      ]
+      "documents": ["docs/skill-authoring.md"]
     },
     "REQ-PROCESS": {
       "tests": [
         "tests.test_contracts.ContractTests.test_requirement_must_resolve_to_existing_acceptance_test"
       ],
-      "documents": [
-        "docs/development/01-work-packages.md"
-      ]
+      "documents": ["docs/development/01-work-packages.md"]
     }
   },
   "documentClaims": {
@@ -395,14 +314,8 @@
       "cli.options",
       "catalog.defaults"
     ],
-    "docs/architecture/02-compatibility.md": [
-      "protocol.versions"
-    ],
-    "docs/operations/00-index.md": [
-      "cli.options"
-    ],
-    "docs/operations/08-catalog-search.md": [
-      "catalog.defaults"
-    ]
+    "docs/architecture/02-compatibility.md": ["protocol.versions"],
+    "docs/operations/00-index.md": ["cli.options"],
+    "docs/operations/08-catalog-search.md": ["catalog.defaults"]
   }
 }

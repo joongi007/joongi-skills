@@ -1,53 +1,92 @@
 <!doctype html>
 <html lang="ko">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="@DOCUMENT_CSP@">
-  <meta name="google-site-verification" content="9ttkOi3mp0nQ0sbqtMzv7OmcxgYa1eDZCf-rPxq4KUU">
-  <meta name="description" content="Joongi Hub를 설치하고 기본 MCP 도구와 스킬을 쓰는 방법을 확인하세요. Notion 등 외부 서비스를 연결하는 방법도 안내합니다.">
-  @ANALYTICS@
-  <title>Joongi Hub 문서</title>
-  <link rel="icon" href="data:,">
-  <link rel="stylesheet" href="tokens.css">
-  <link rel="stylesheet" href="docs.css">
-  <link rel="stylesheet" href="guide.css">
-</head>
-<body>
-  <a class="skip" href="#guide-content">본문으로 이동</a>
-  <header class="docs-header">
-    <a class="brand" href="index.html">joongi hub</a>
-    <nav aria-label="사이트 메뉴">
-      <a href="guide.html" aria-current="page">문서</a>
-      <a href="docs/tools.html">MCP 목록</a>
-      <a href="index.html#install">설치</a>
-    </nav>
-  </header>
-  <main id="guide-content" class="guide" tabindex="-1">
-    <section id="purpose" class="guide-intro" aria-labelledby="guide-title">
-      <h1 id="guide-title">Joongi Hub 문서</h1>
-      <p class="guide-lead">처음이라면 에이전트에 연결해서 스킬 하나를 써 보세요. 이미 설치했다면 하려는 작업을 아래에서 고르세요.</p>
-      <div class="guide-actions">
-        <a class="guide-primary" href="docs/start.html">처음 사용하기</a>
-        <a href="docs/install.html">설치 방법</a>
-      </div>
-    </section>
-    <section id="details" class="guide-section" aria-labelledby="details-title">
-      <h2 id="details-title">하려는 일로 찾기</h2>
-      <dl class="guide-links">
-        <div id="skills"><dt><a href="docs/skills.html#section-기본-스킬">스킬별 용도와 요청 예시</a></dt><dd>문서를 다듬거나, 설계를 검토하거나, 다이어그램을 만들 때 어떤 스킬을 쓸지 고릅니다.</dd></div>
-        <div id="mcp"><dt><a href="docs/tools.html">MCP 목록 보기</a></dt><dd>기본 Hub 도구, 준비가 필요한 브라우저·코드 그래프, 직접 연결하는 서비스를 확인합니다.</dd></div>
-        <div><dt><a href="docs/mcp.html#section-추천-mcp에서-시작하기">Notion·GitHub 연결하기</a></dt><dd>추천 목록에서 등록 폼을 열고 서비스에 로그인하거나 토큰을 설정합니다.</dd></div>
-        <div><dt><a href="docs/browser.html">브라우저 연결하기</a></dt><dd>공개 사이트를 별도 브라우저에서 확인하거나, 로그인된 Windows Edge로 작업합니다.</dd></div>
-        <div><dt><a href="docs/mcp.html#section-mcp-설정-옮기기">다른 컴퓨터로 연결 옮기기</a></dt><dd>원격 MCP 설정을 내보내고 새 환경에서 다시 인증합니다.</dd></div>
-        <div><dt><a href="docs/install.html#section-관리-명령">업데이트·제거하기</a></dt><dd>운영체제별 관리 명령을 확인합니다.</dd></div>
-      </dl>
-    </section>
-    <section id="prompts" class="guide-section" aria-labelledby="support-title">
-      <h2 id="support-title">연결 설정과 호환성</h2>
-      <p><a href="docs/reference.html">stdio·HTTP 설정</a> · <a href="docs/reference.html#section-appstasksprompts">Apps·Tasks·Prompts 지원 범위</a> · <a href="docs/start.html#section-외부-mcp가-보이지-않을-때">외부 MCP가 보이지 않을 때</a></p>
-    </section>
-    <footer><a href="https://github.com/joongi007/joongi-skills">GitHub 저장소 ↗</a></footer>
-  </main>
-</body>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="@DOCUMENT_CSP@" />
+    <meta name="google-site-verification" content="9ttkOi3mp0nQ0sbqtMzv7OmcxgYa1eDZCf-rPxq4KUU" />
+    <meta
+      name="description"
+      content="Joongi Hub를 설치하고 기본 MCP 도구와 스킬을 쓰는 방법을 확인하세요. Notion 등 외부 서비스를 연결하는 방법도 안내합니다."
+    />
+    @ANALYTICS@
+    <title>Joongi Hub 문서</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="tokens.css" />
+    <link rel="stylesheet" href="docs.css" />
+    <link rel="stylesheet" href="guide.css" />
+  </head>
+  <body>
+    <a class="skip" href="#guide-content">본문으로 이동</a>
+    <header class="docs-header">
+      <a class="brand" href="index.html">joongi hub</a>
+      <nav aria-label="사이트 메뉴">
+        <a href="guide.html" aria-current="page">문서</a>
+        <a href="docs/tools.html">MCP 목록</a>
+        <a href="index.html#install">설치</a>
+      </nav>
+    </header>
+    <main id="guide-content" class="guide" tabindex="-1">
+      <section id="purpose" class="guide-intro" aria-labelledby="guide-title">
+        <h1 id="guide-title">Joongi Hub 문서</h1>
+        <p class="guide-lead"
+          >처음이라면 에이전트에 연결해서 스킬 하나를 써 보세요. 이미 설치했다면 하려는 작업을
+          아래에서 고르세요.</p
+        >
+        <div class="guide-actions">
+          <a class="guide-primary" href="docs/start.html">처음 사용하기</a>
+          <a href="docs/install.html">설치 방법</a>
+        </div>
+      </section>
+      <section id="details" class="guide-section" aria-labelledby="details-title">
+        <h2 id="details-title">하려는 일로 찾기</h2>
+        <dl class="guide-links">
+          <div id="skills"
+            ><dt><a href="docs/skills.html#section-기본-스킬">스킬별 용도와 요청 예시</a></dt
+            ><dd
+              >문서를 다듬거나, 설계를 검토하거나, 다이어그램을 만들 때 어떤 스킬을 쓸지
+              고릅니다.</dd
+            ></div
+          >
+          <div id="mcp"
+            ><dt><a href="docs/tools.html">MCP 목록 보기</a></dt
+            ><dd
+              >기본 Hub 도구, 준비가 필요한 브라우저·코드 그래프, 직접 연결하는 서비스를
+              확인합니다.</dd
+            ></div
+          >
+          <div
+            ><dt
+              ><a href="docs/mcp.html#section-추천-mcp에서-시작하기">Notion·GitHub 연결하기</a></dt
+            ><dd>추천 목록에서 등록 폼을 열고 서비스에 로그인하거나 토큰을 설정합니다.</dd></div
+          >
+          <div
+            ><dt><a href="docs/browser.html">브라우저 연결하기</a></dt
+            ><dd
+              >공개 사이트를 별도 브라우저에서 확인하거나, 로그인된 Windows Edge로 작업합니다.</dd
+            ></div
+          >
+          <div
+            ><dt><a href="docs/mcp.html#section-mcp-설정-옮기기">다른 컴퓨터로 연결 옮기기</a></dt
+            ><dd>원격 MCP 설정을 내보내고 새 환경에서 다시 인증합니다.</dd></div
+          >
+          <div
+            ><dt><a href="docs/install.html#section-관리-명령">업데이트·제거하기</a></dt
+            ><dd>운영체제별 관리 명령을 확인합니다.</dd></div
+          >
+        </dl>
+      </section>
+      <section id="prompts" class="guide-section" aria-labelledby="support-title">
+        <h2 id="support-title">연결 설정과 호환성</h2>
+        <p
+          ><a href="docs/reference.html">stdio·HTTP 설정</a> ·
+          <a href="docs/reference.html#section-appstasksprompts">Apps·Tasks·Prompts 지원 범위</a> ·
+          <a href="docs/start.html#section-외부-mcp가-보이지-않을-때"
+            >외부 MCP가 보이지 않을 때</a
+          ></p
+        >
+      </section>
+      <footer><a href="https://github.com/joongi007/joongi-skills">GitHub 저장소 ↗</a></footer>
+    </main>
+  </body>
 </html>

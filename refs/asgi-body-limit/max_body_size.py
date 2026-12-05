@@ -44,9 +44,11 @@ class MaxBodySizeMiddleware:
         except BodyTooLarge:
             # 앱이 아직 응답을 시작하지 않은 상태여야 한다. 바디를 읽는 시점이
             # 곧 핸들러 진입 직후이므로 보통 성립한다.
-            await send({
-                "type": "http.response.start",
-                "status": 413,
-                "headers": [(b"content-type", b"text/plain; charset=utf-8")],
-            })
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 413,
+                    "headers": [(b"content-type", b"text/plain; charset=utf-8")],
+                }
+            )
             await send({"type": "http.response.body", "body": b"request body too large"})

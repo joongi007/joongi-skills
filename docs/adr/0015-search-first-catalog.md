@@ -11,6 +11,7 @@
 ## 결정
 
 [ADR-0005](0005-native-tool-proxy.md)의 전체 native 노출 결정을 기본 search-first로 대체한다.
+[ADR-0002](0002-protocol-boundaries.md)의 도구 발견과 [ADR-0010](0010-lexical-catalog-search.md)의 검색 기본값에서도 이 결정을 적용한다.
 stdio·HTTP 모두 동일한 Hub 서비스에서 허브 기본 도구와 원본 App·명시적 Task 지원 도구만 직접 노출한다.
 App 내부 callback의 원래 이름/namespace와 app-only visibility는 유지한다.
 고급 all-native는 선택된 외부 서버의 전체 노출을 명시적으로 요청한 경우에만 사용한다.

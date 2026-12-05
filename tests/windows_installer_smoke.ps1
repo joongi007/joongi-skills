@@ -51,6 +51,7 @@ try {
         throw "Skills-only uninstall failed"
     }
     Write-Output "Windows native smoke passed: dry-run, install, launcher, update, new agent detection, MCP registration, uninstall."
-} finally {
+}
+finally {
     Remove-Item -LiteralPath $temporary -Recurse -Force -ErrorAction SilentlyContinue
 }

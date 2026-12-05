@@ -38,7 +38,7 @@ description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이�
 | React 구조·hooks·Zustand, Axios 401 갱신, WebSocket, 서버 상태와 UI 상태 | `references/frontend.md` |
 | Compose 환경변수·볼륨·초기화 컨테이너, build·image, pull_policy, 이미지 버전 | `references/docker.md` |
 | structlog, 로그 이벤트·exc_info·민감정보 최소화·MCP stdio 로그 경계 | `references/logging.md` |
-| Ruff·ESLint 설정 선택, 파일·식별자·프로토콜 명명 | `references/lint-naming.md` |
+| 언어별 린트·포맷, Ruff·ESLint, 짧은 주석·IDE 함수 설명, 파일·식별자 명명 | `references/lint-naming.md` |
 | asyncio.to_thread, 이벤트 루프·worker 스레드, Task 수명, 타임스탬프 변환 | `references/async-patterns.md` |
 | 설정·비밀 주입·연결 URL builder·구성요소 인코딩·설정 cache | `references/config-secrets.md` |
 | 신규 프로젝트 구성·지원 버전·UI–API 경로·실행·중지 계약 | `references/scaffolding.md` |
@@ -56,7 +56,7 @@ description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이�
 | DB 설계·RLS·멀티테넌시 격리, PK·인덱스·EXPLAIN·읽기/쓰기 측정, 정규화·FK·ON DELETE | `references/database-design.md` |
 | PostgreSQL advisory lock, 멀티프로세스·scheduler 조정, session/transaction·연결 풀·leader 상실 | `references/database-coordination.md` |
 | 로컬 Compose·k3s 선택, 프로젝트 격리·자원·중지, etcd·probe·PDB·Helm | `references/kubernetes-helm.md` |
-| 문서 정합성, 실패·복구 테스트, 뮤테이션·DB 검증 주기, 로컬·CI 검사와 캐시, 병렬 작업 | `references/documentation-testing.md` |
+| 문서 정본·ADR 대체, 선택형 세션 인계, 실패·복구 테스트, 뮤테이션·DB 검증, 로컬·CI 검사와 캐시 | `references/documentation-testing.md` |
 | 프로젝트 규모, 설계 패턴·adapter·circuit breaker·outbox·코드 그래프 | `references/patterns-scale.md` |
 | WSL·Windows 설치 경계, 캐시·VHDX 용량 진단, 필요 시 compact 절차 | `references/wsl-development.md` |
 | PR·커밋 전 최종 점검 | `references/checklist.md` |

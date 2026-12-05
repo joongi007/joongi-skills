@@ -53,3 +53,12 @@ class DocumentationChecks(unittest.TestCase):
 
     def test_repository_documents(self):
         self.assertEqual(check(Path(__file__).resolve().parent.parent), [])
+
+    def test_adr_must_be_linked_from_index_outside_examples(self):
+        self.write("docs/adr/0001-example.md", "# ADR-0001: Example\n")
+        self.write("docs/adr/00-index.md", "```md\n[Example](0001-example.md)\n```\n")
+        self.assertEqual(
+            check(self.root), ["docs/adr/00-index.md: missing ADR entry for 0001-example.md"]
+        )
+        self.write("docs/adr/00-index.md", "[ADR-0001](0001-example.md)\n")
+        self.assertEqual(check(self.root), [])

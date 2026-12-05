@@ -83,7 +83,8 @@ raise SystemExit(subprocess.call([sys.executable, '-I', '-B', str(manager), *sys
 '@
     $bootstrap | & $python @pythonArgs -I -B - $DownloadBase $temporary $Action @InstallArgs
     $result = $LASTEXITCODE
-} finally {
+}
+finally {
     Remove-Item -LiteralPath $temporary -Recurse -Force
 }
 # An inline install must return to the user's existing PowerShell session.
