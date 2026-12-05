@@ -147,10 +147,7 @@
           "description": "\"all\" (default), \"direct\" for only calls bound to an indexed\nnode, or \"unresolved\" for only the bare-name matches."
         }
       },
-      "required": [
-        "pattern",
-        "target"
-      ],
+      "required": ["pattern", "target"],
       "type": "object"
     }
   },
@@ -268,9 +265,7 @@
           "description": "Repository root path. Auto-detected if omitted."
         }
       },
-      "required": [
-        "section_name"
-      ],
+      "required": ["section_name"],
       "type": "object"
     }
   },

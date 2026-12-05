@@ -7,7 +7,7 @@ try {
     $sealed = [IO.File]::ReadAllBytes((Join-Path $root 'descriptor.dpapi'))
     $plain = [Security.Cryptography.ProtectedData]::Unprotect($sealed, $null, 'CurrentUser')
     $sha = [Security.Cryptography.SHA256]::Create()
-    $fingerprint = ([BitConverter]::ToString($sha.ComputeHash($plain))).Replace('-','').ToLowerInvariant()
+    $fingerprint = ([BitConverter]::ToString($sha.ComputeHash($plain))).Replace('-', '').ToLowerInvariant()
     if ($fingerprint -cne 'PUBLIC_FINGERPRINT') { throw 'Descriptor changed' }
     $descriptor = [Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json
     $stage = 'runtime-files'
@@ -20,7 +20,7 @@ try {
     foreach ($item in Get-ChildItem -LiteralPath $root -Recurse -Force) {
         if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Reparse point' }
         if (!$item.PSIsContainer) {
-            $relative = $item.FullName.Substring($root.Length + 1).Replace('\','/')
+            $relative = $item.FullName.Substring($root.Length + 1).Replace('\', '/')
             if ($relative -ne 'descriptor.dpapi' -and !$descriptor.files.PSObject.Properties[$relative]) { throw 'Unexpected runtime file' }
         }
     }
@@ -41,7 +41,7 @@ try {
     $info.RedirectStandardOutput = $true
     $info.RedirectStandardError = $true
     $info.WorkingDirectory = $root
-    $keep = @('SystemRoot','WINDIR','USERPROFILE','LOCALAPPDATA','APPDATA','TEMP','TMP','PATH','ProgramFiles','ProgramFiles(x86)')
+    $keep = @('SystemRoot', 'WINDIR', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'TEMP', 'TMP', 'PATH', 'ProgramFiles', 'ProgramFiles(x86)')
     foreach ($key in @($info.EnvironmentVariables.Keys)) { if ($keep -notcontains $key) { $info.EnvironmentVariables.Remove($key) } }
     $process = [Diagnostics.Process]::Start($info)
     # Windows ConsoleStream ReadAsync can block synchronously. Dedicated .NET workers
@@ -80,7 +80,8 @@ public static class JoongiEdgePipe {
 }
 '@
     exit [JoongiEdgePipe]::Run($process)
-} catch {
+}
+catch {
     [Console]::Error.WriteLine('Personal Edge runtime rejected (' + $stage + '). Prepare and register it again.')
     exit 1
 }
