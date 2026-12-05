@@ -36,6 +36,34 @@ lint·문서 검사·mutation 결과는 [검증 기록](03-verification.md)에 �
 실행하지 않은 검사는 통과했다고 쓰지 않는다.
 로컬과 CI의 실행 범위, 느린 검사와 캐시의 판단 기준은 [플레이북 §26](../../skills/engineering-playbook/references/documentation-testing.md)을 따른다.
 
+## 린트와 포맷
+
+Git으로 클론한 Linux·WSL 환경에서 Python 개발 가상환경과 Node 22.13 이상을 준비한다.
+GNU `as`와 [actionlint 1.7.12](https://github.com/rhysd/actionlint/releases/tag/v1.7.12)를 PATH에 둔다.
+ARM Linux·WSL에서는 i386 fixture 검사에 `i686-linux-gnu-as`를 사용한다.
+전체 검사를 하려면 `pwsh`와 PSScriptAnalyzer 1.24.0도 준비한다.
+
+```bash
+npm ci --ignore-scripts
+python3 -m pip install --only-binary=:all: -r scripts/quality/requirements.txt
+pwsh -NoProfile -Command 'Install-Module PSScriptAnalyzer -RequiredVersion 1.24.0 -Repository PSGallery -Scope CurrentUser'
+python3 -B scripts/check_quality.py
+```
+
+CI에서도 마지막 명령을 실행한다. 포맷을 적용하려면 `--write`를 추가하고 diff를 확인한다.
+PowerShell이 없는 환경에서는 `--scope posix`로 나머지를 검사할 수 있다. PowerShell만 확인하려면 `--scope powershell`을 사용한다.
+
+| 대상 | 검사와 포맷 |
+| --- | --- |
+| Python, JavaScript | Ruff, ESLint와 Prettier |
+| Bash, PowerShell | ShellCheck와 shfmt, PSScriptAnalyzer와 Invoke-Formatter |
+| HTML, CSS | Prettier 구문·포맷, Stylelint 및 별도 사이트 빌드와 브라우저 검증 |
+| JSON, YAML, TOML | 중복 JSON 키, Prettier, GitHub Actions의 actionlint, TOML의 Taplo |
+| Markdown, i386 어셈블리 fixture | UTF-8·LF·파일 끝 줄바꿈, 문서 계약 검사와 GNU `as --32` 구문 검사 |
+
+새 파일도 Git의 제외 규칙에 걸리지 않으면 검사한다. 생성된 앱 번들·보고서·`AGENTS.md`, lockfile, vendored 코드, `.local/`은 소스 포맷 범위에서 제외한다.
+Markdown 본문의 줄바꿈과 공백은 작성자의 배치를 유지한다.
+
 ## 테스트 설계
 
 기대값은 명세의 독립 값으로 정한다. 같은 구현 helper로 actual과 expected를 만들지 않는다.
@@ -68,7 +96,7 @@ baseline 통과를 먼저 확인하고 killed·survived·timeout·invalid를 별
 새 대상이나 전체 캠페인은 로컬의 별도 검증 시간에 실행하고, CI에 추가할 때는 소요 시간과 적용 범위를 검토한다.
 JSON 표현만 바꾸는 변이도 Registry의 4 MiB 제한과 결합하면 재조회 실패를 일으킬 수 있다.
 ASCII·한국어 대용량 레코드의 실제 저장·재조회를 포함해 검사한다.
-현재 storage 캠페인은 70개 변이를 모두 탐지했고 미탐·invalid·timeout은 0개다.
+변이 수와 결과는 검사한 커밋에 따라 달라진다. 현재 변경의 결과는 해당 CI 실행에서 확인한다.
 
 1. 초기 대상: 경로 허용 판단, 설치 소유권·hash 판단, 버전 분기, task 전이.
 2. 분기 반전·경계 변경·반환 변경·검사 제거 후 기존 테스트가 실패하는지 확인한다.
@@ -88,7 +116,7 @@ SHA-256으로 검증해 CI 홈에만 설치한다. 폰트는 사용자 런타임
 변경한 REQ-ID에서 설계·ADR·테스트·운영 예제로 이동하여 같은 동작을 설명하는지 확인한다.
 로컬 링크, routing의 참조 파일, 중복 ID, 폐기 용어와 설정 키를 검사한다.
 문법·링크 검사는 의미의 일치까지 증명하지 않으므로 별도 검토한다.
-오래된 ADR은 삭제보다 `superseded` 상태와 대체 ADR 연결을 남긴다.
+새 ADR은 [설계 결정 목차](../adr/00-index.md)에 등록한다. 과거 ADR을 대체하면 양쪽과 현재 정책 문서의 링크를 갱신한다.
 
 검색의 limit/detail과 노출 정책도 실행 계약으로 검사한다. stdio·HTTP의 기본값과 예외,
 정확한 상세 조회, source·분류·프로필의 off 동작, metadata 변경 후 캐시, 통계의 비밀 비기록,

@@ -14,6 +14,33 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  quality:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14'
+          cache: pip
+          cache-dependency-path: scripts/quality/requirements.txt
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+      - name: Install development tools
+        run: |
+          npm ci --ignore-scripts
+          python -m pip install --only-binary=:all: -r scripts/quality/requirements.txt
+          curl --fail --location --retry 3 https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz -o "$RUNNER_TEMP/actionlint.tar.gz"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Install PowerShell analyzer
+        shell: pwsh
+        run: Install-Module PSScriptAnalyzer -Repository PSGallery -RequiredVersion 1.24.0 -Scope CurrentUser -Force
+      - name: Lint and format
+        run: python -B scripts/check_quality.py
+
   publication:
     runs-on: ubuntu-latest
     steps:
@@ -87,7 +114,8 @@ jobs:
         shell: bash
         run: |
           python -B -m joongi_hub browser --prepare > "$RUNNER_TEMP/browser-image.json"
-          export JOONGI_TEST_BROWSER_IMAGE="$(python -c 'import json,os; print(json.load(open(os.environ["RUNNER_TEMP"]+"/browser-image.json"))["image"])')"
+          JOONGI_TEST_BROWSER_IMAGE="$(python -c 'import json,os; print(json.load(open(os.environ["RUNNER_TEMP"]+"/browser-image.json"))["image"])')"
+          export JOONGI_TEST_BROWSER_IMAGE
           python -B -m unittest tests.test_browser_runtime tests.test_browser_live -v
 
   native-vault:
@@ -167,43 +195,6 @@ jobs:
         run: |
           python -m pip install --require-hashes --only-binary=:all: -r requirements-docs.txt
           python -B -m unittest discover -s tests -v
-      - name: Install linter
-        if: runner.os == 'Linux' && matrix.python == '3.14'
-        run: python -m pip install ruff==0.16.6
-      - name: Lint and format
-        if: runner.os == 'Linux' && matrix.python == '3.14'
-        run: |
-          ruff check joongi_hub scripts tests
-          ruff format --check joongi_hub scripts tests
-      - name: Check documentation
-        run: python -B scripts/check_docs.py
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: '22'
-      - name: Check browser JavaScript
-        run: |
-          node --check site/install.js
-          node --check joongi_hub/static/approval.js
-          node --check tests/browser_approval.cjs
-          node --check tests/browser_settings.cjs
-          node --check tests/browser_inbox.cjs
-          node --check tests/browser_catalog.cjs
-          node --check tests/browser_catalog_preferences.cjs
-          node --check tests/sdk_catalog_skills.cjs
-          node --check joongi_hub/static/app.js
-          node --check joongi_hub/static/app-relay.js
-          node --check tests/sdk_interop.cjs
-          node --check tests/sdk_approval_inbox.cjs
-          node --check tests/sdk_native_consent.cjs
-          node --check tests/browser_management.cjs
-          node --check tests/browser_ux.cjs
-          node --check tests/browser_connections.cjs
-          node --check tests/browser_docs.cjs
-          node --check tests/browser_install.cjs
-          node --check joongi_hub/static/markdown.js
-      - name: Validate skill bundles
-        if: runner.os == 'Linux'
-        run: bash build.sh --check
       - name: AST mutation campaign
         if: runner.os == 'Linux' && matrix.python == '3.14'
         run: python -B scripts/mutation_check.py --fail-on-survivor
