@@ -9,16 +9,11 @@
 
 ## Python·Ruff (§22.1)
 
-Ruff는 lint·format·import 정리에 사용할 수 있다. Black·isort가 이미 있으면 기능 중복·CI 계약을
-확인하고 변경 필요성을 판단한다. 함께 쓰는 도구의 충돌만 줄이며 일괄 금지하지 않는다.
-`target-version`은 실제 최소 지원 Python에 맞추고 line length·규칙·예외는 프로젝트에 고정한다.
-자동 수정은 diff를 확인한다. 모든 warning이 `--fix`로 해결된다고 가정하지 않는다.
+Ruff와 기존 Python 도구 선택, 최소 지원 버전과 타입 검사는 [언어별 도구 §Python](lint-toolchains.md#python)을 본다.
 
 ## TypeScript·ESLint (§22.2)
 
-선택한 ESLint·TypeScript·plugin 버전이 지원하는 설정 형식을 사용한다.
-flat config 예시를 기존 구버전에 그대로 복사하지 않는다. 신규 설정은 해당 버전의 공식 권장 구성을 확인한다.
-TypeScript strict 검사를 우선 검토하되 기존 코드 전환에는 단계·호환성·회귀 검증을 둔다.
+ESLint 설정과 TypeScript 타입 검사는 [언어별 도구 §JavaScript와 TypeScript](lint-toolchains.md#javascript와-typescript)를 본다.
 
 ## 이름과 공개 계약 (§22.3)
 

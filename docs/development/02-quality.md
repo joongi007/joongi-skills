@@ -63,6 +63,7 @@ PowerShell이 없는 환경에서는 `--scope posix`로 나머지를 검사할 �
 
 새 파일도 Git의 제외 규칙에 걸리지 않으면 검사한다. 생성된 앱 번들·보고서·`AGENTS.md`, lockfile, vendored 코드, `.local/`은 소스 포맷 범위에서 제외한다.
 Markdown 본문의 줄바꿈과 공백은 작성자의 배치를 유지한다.
+이 표는 Joongi Hub 저장소의 검사 범위다. Rust·Go·Java·C·C++·C# 등 다른 프로젝트에서는 [플레이북의 언어별 검사 도구](../../skills/engineering-playbook/references/lint-toolchains.md)를 참고한다.
 
 ## 테스트 설계
 
