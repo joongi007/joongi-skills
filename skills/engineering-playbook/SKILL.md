@@ -1,6 +1,6 @@
 ---
 name: engineering-playbook
-description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. Python/FastAPI/SQLAlchemy, React/TypeScript/JWT, Java/Actuator, Valkey/Sentinel/PostgreSQL/Kubernetes 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
+description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. Rust·Python·Go·Java·C/C++·C#·JS/TS 린트·포맷과 빌드·타입 검사, Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. Python/FastAPI/SQLAlchemy, React/TypeScript/JWT, Java/Actuator, Valkey/Sentinel/PostgreSQL/Kubernetes 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
 ---
 
 # 엔지니어링 가이드
@@ -38,7 +38,8 @@ description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이�
 | React 구조·hooks·Zustand, Axios 401 갱신, WebSocket, 서버 상태와 UI 상태 | `references/frontend.md` |
 | Compose 환경변수·볼륨·초기화 컨테이너, build·image, pull_policy, 이미지 버전 | `references/docker.md` |
 | structlog, 로그 이벤트·exc_info·민감정보 최소화·MCP stdio 로그 경계 | `references/logging.md` |
-| 언어별 린트·포맷, Ruff·ESLint, 짧은 주석·IDE 함수 설명, 파일·식별자 명명 | `references/lint-naming.md` |
+| 린트·포맷 공통 기준, 짧은 주석·IDE 함수 설명, 파일·식별자 명명 | `references/lint-naming.md` |
+| Rust·Python·Go·Java·C·C++·C#·JS/TS의 포맷 검사, 린트, 빌드·타입 검사 명령 | `references/lint-toolchains.md` |
 | asyncio.to_thread, 이벤트 루프·worker 스레드, Task 수명, 타임스탬프 변환 | `references/async-patterns.md` |
 | 설정·비밀 주입·연결 URL builder·구성요소 인코딩·설정 cache | `references/config-secrets.md` |
 | 신규 프로젝트 구성·지원 버전·UI–API 경로·실행·중지 계약 | `references/scaffolding.md` |

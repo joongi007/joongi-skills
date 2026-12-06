@@ -164,7 +164,7 @@ structlog 예시는 Python을 사용할 때만 적용한다.
 
 저장소가 사용하는 도구와 명명 규칙을 따른다. 신규 선택에는 자동화·지원 버전·유지 비용을 고려한다.
 변경 목적과 무관한 전체 포맷·의존성 교체를 하지 않는다.
-[명명·린트](references/lint-naming.md).
+[명명·린트](references/lint-naming.md)에서 공통 기준을, [언어별 검사 도구](references/lint-toolchains.md)에서 프로젝트에 맞는 명령을 찾는다.
 
 ## 23. 파이프라인 비동기 패턴
 
