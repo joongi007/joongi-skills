@@ -16,6 +16,15 @@
   무기한 유지하면 새 비밀이 반영되지 않을 수 있다. 복호화 사본 수·수명은 [메모리 지침](memory-secrets.md)을 따른다.
 - 오류·로그·repr·설정 출력에 비밀이 포함되지 않게 한다. 마스킹 타입도 사용 순간의 평문을 없애지는 않는다.
 
+### 운영 서비스의 자격 발급과 필요 시 조회
+
+- 서비스·환경·역할별로 자격을 발급한다. 운영 비밀번호가 필요하면 암호학적으로 안전한 난수 생성기(CSPRNG)로 독립적으로 생성해 Secret Manager에 저장한다. DB나 서비스가 지원하면 짧은 수명의 동적 자격 또는 workload identity로 발급하는 토큰을 우선 검토한다. 서명·복호화 전용 장기 키는 가능하면 KMS/HSM에서 연산만 요청한다.
+- Secret Manager 조회는 해당 workload identity와 필요한 비밀로 범위를 좁힌다. 사설 endpoint·방화벽·허용 IP/CIDR을 추가해 지정한 workload나 노드에서만 닿도록 한다. NAT로 출발지 주소를 공유하거나 workload가 이동할 수 있으므로 IP 제한과 신원 확인을 함께 사용한다.
+- 새 연결을 열거나 자격을 갱신할 때 조회하고, 평문과 복사본의 수명을 필요한 범위로 줄인다. 풀은 연결마다 조회를 반복하지 않도록 만료가 있는 자격을 제한적으로 재사용할 수 있다. 회전 시 새 연결이 새 자격을 사용하고 기존 연결은 계획대로 교체·종료되는지 확인한다. 비밀 저장소 장애 때는 새 연결·갱신 실패를 드러내고, 만료 자격이나 공용 자격으로 넘어가지 않는다.
+- 호스트가 장악되면 사용 중인 평문 노출과 허가된 신원으로 비밀이 다시 조회될 위험이 남는다. [메모리 지침](memory-secrets.md)의 노출 범위와 [탐지·대응](incident-response.md#관측과-신호)의 격리·폐기 절차를 함께 적용한다.
+
+[Vault DB 자격 발급](https://developer.hashicorp.com/vault/docs/secrets/databases) · [Secrets Manager 사설 endpoint 예시](https://docs.aws.amazon.com/secretsmanager/latest/userguide/vpc-endpoint-overview.html)
+
 ## URL 구성요소 인코딩 (§15)
 
 드라이버의 URL builder·명시적 연결 파라미터를 우선한다. SQLAlchemy 예시:
