@@ -20,6 +20,6 @@
     "mermaid": "12.4.1",
     "playwright": "1.65.2",
     "prettier": "3.10.2",
-    "stylelint": "18.2.0"
+    "stylelint": "16.26.1"
   }
 }
