@@ -39,6 +39,22 @@ worker는 결과를 내구성 있게 저장한 뒤 ack한다. 큐 제품의 전�
 결제·메일 등 부작용은 업무 멱등 키·외부 제공자의 멱등 계약으로 보호한다. TASK ID만으로 exactly-once가 되지 않는다.
 재시도는 일시 오류에만 상한·백오프·jitter를 적용하고 소진 작업은 격리·수동 재처리 경로를 둔다.
 
+## 요청 집중과 DB 연결 풀
+
+비동기로 처리할 수 있고 순간 접수량이 DB의 지속 처리량을 넘는 작업은 내구성 있는 큐로 평탄화한다. 즉시 응답이 필요한 읽기·인가·큐 상태 조회는 각자의 시간 예산과 상한으로 처리한다. 큐 최대 깊이와 대기 시간, 사용자·테넌트별 접수량을 제한한다. 한도를 넘으면 재시도 가능한 오류를 반환하고, 재시도 시점을 알려줄 수 있으면 `Retry-After`를 제공한다. 지속 과부하는 거절률·가장 오래 대기한 작업·DB 지연을 기준으로 감지한다.
+
+1. API는 인증·검증이 끝난 작업을 내구성 있게 접수하고 작업 ID를 반환한다.
+2. worker는 처리할 여유가 있을 때만 큐에서 가져온다. 실제 DB 작업 직전에 연결 풀에서 커넥션을 빌리고 트랜잭션 종료 직후 반환한다. 브로커 대기·외부 I/O·재시도 대기 중에는 DB 커넥션을 점유하지 않는다.
+3. API·worker·스케줄러 등 모든 풀의 최대 연결 수를 최대 복제본 수로 합산하고 운영·복구 여유를 뺀 DB 예산에 맞춘다. API나 상태 조회용 연결을 확보하고 worker 동시성·미리 가져올 작업 수·풀 대기 timeout을 함께 제한한다. 배포·오토스케일 중에도 예산을 지키는지 확인한다.
+
+큐가 Kafka라면 [Kafka 인입·소비 계약](kafka-ingress.md)에서 토픽·파티션의 순서와 offset 처리 방식을 확인한다.
+
+## 사용자에게 보여주는 대기 상태
+
+작업 ID로 `대기 중`, `실행 중`, `완료`, `실패`, `취소`를 조회할 수 있게 한다. 재시도나 오래 기다리는 상황에는 가능한 다음 동작을 함께 보여준다. 대기 순서는 같은 FIFO(First In, First Out) 대기열에서 먼저 처리할 작업 수를 일관되게 셀 수 있을 때 제공한다. 이미 실행 중인 작업을 포함하는지 명시한다.
+
+여러 파티션·우선순위·병렬 worker·재시도로 순위가 달라진다면 대기 단계와 예상 시간 범위 또는 마지막 갱신 시점을 보여준다. 추정 근거가 부족하면 상태만 보여주고, 사용자에게 다른 테넌트의 작업 ID나 대기열 세부 정보를 노출하지 않는다. 대기열 순위와 예상 시간이 오래된 상태로 표시되지 않는지 검증한다.
+
 ## 멀티프로세스·장애 검증
 
 - CPU 작업은 프로세스 풀이나 별도 worker를 후보로 삼고 I/O 작업은 런타임에 맞는 제한된 동시성을 쓴다.
@@ -54,5 +70,6 @@ worker는 결과를 내구성 있게 저장한 뒤 ack한다. 큐 제품의 전�
 
 관련: [동시성](concurrency.md), [DB 소유권](architecture.md), [outbox 등 패턴](patterns-scale.md).
 근거: [Asynchronous Request-Reply](https://learn.microsoft.com/en-us/azure/architecture/patterns/asynchronous-request-reply),
+[Queue-Based Load Leveling](https://learn.microsoft.com/en-us/azure/architecture/patterns/queue-based-load-leveling),
 [Background jobs의 역할·복구 설계](https://learn.microsoft.com/en-us/azure/architecture/best-practices/background-jobs),
 [CronJob의 중복·동시성 제한](https://kubernetes.io/docs/concepts/workloads/controllers/cron-jobs/).

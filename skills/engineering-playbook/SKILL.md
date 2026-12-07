@@ -1,6 +1,6 @@
 ---
 name: engineering-playbook
-description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. Python/FastAPI/SQLAlchemy, React/TypeScript/JWT, Java/Actuator, Valkey/Sentinel/PostgreSQL/Kubernetes 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
+description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. Rust·Python·Go·Java·C/C++·C#·JS/TS 린트·포맷과 빌드·타입 검사, Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Redis·Valkey·Kafka ACL, Secret Manager, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. Python/FastAPI/SQLAlchemy, React/TypeScript/JWT, Java/Actuator, Valkey/Sentinel/PostgreSQL/Kubernetes 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
 ---
 
 # 엔지니어링 가이드
@@ -23,7 +23,8 @@ description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이�
 | 중복 구현·코어 확장 지점, Hexagonal·Clean Architecture·Modular Monolith, DB 소유권·성능 비교 | `references/architecture.md` |
 | 반복 분기·중복 구현에 맞는 Strategy·Adapter·Pipeline·상태 기계, 언어 기능과 현대적인 적용 | `references/design-patterns.md` |
 | 선언형 상태 관리, Reconciliation loop·controller·GitOps, IoT Device Twin·대규모 기기 롤아웃·오프라인 복구 | `references/declarative-state.md` |
-| TASK ID 비동기 처리, API·worker·scheduler 분리, 멱등성·재시도·복구 | `references/background-jobs.md` |
+| 작업 ID 비동기 처리, API·worker·scheduler, 큐 포화·DB 풀·사용자 대기 상태·재시도 | `references/background-jobs.md` |
+| Kafka 인입 API·발행 계약, 토픽·consumer group ACL, 파티션 순서·offset·재처리 | `references/kafka-ingress.md` |
 | 외부 통신 adapter, 캐시 계층·cache-aside·refresh·bypass·정합성 | `references/external-cache.md` |
 | Keycloak·OpenFGA 선택, OIDC·BFF·SSO, 자원 권한·tenant·원장·반영·복구 | `references/identity-authorization.md` |
 | 로그인·계정 UI, Keycloak 테마 상속·다국어·배포·회귀 검사 | `references/identity-ui.md` |
@@ -38,9 +39,10 @@ description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이�
 | React 구조·hooks·Zustand, Axios 401 갱신, WebSocket, 서버 상태와 UI 상태 | `references/frontend.md` |
 | Compose 환경변수·볼륨·초기화 컨테이너, build·image, pull_policy, 이미지 버전 | `references/docker.md` |
 | structlog, 로그 이벤트·exc_info·민감정보 최소화·MCP stdio 로그 경계 | `references/logging.md` |
-| 언어별 린트·포맷, Ruff·ESLint, 짧은 주석·IDE 함수 설명, 파일·식별자 명명 | `references/lint-naming.md` |
+| 린트·포맷 공통 기준, 짧은 주석·IDE 함수 설명, 파일·식별자 명명 | `references/lint-naming.md` |
+| Rust·Python·Go·Java·C·C++·C#·JS/TS의 포맷 검사, 린트, 빌드·타입 검사 명령 | `references/lint-toolchains.md` |
 | asyncio.to_thread, 이벤트 루프·worker 스레드, Task 수명, 타임스탬프 변환 | `references/async-patterns.md` |
-| 설정·비밀 주입·연결 URL builder·구성요소 인코딩·설정 cache | `references/config-secrets.md` |
+| 설정·Secret Manager·필요 시 자격 조회·회전·연결 URL builder | `references/config-secrets.md` |
 | 신규 프로젝트 구성·지원 버전·UI–API 경로·실행·중지 계약 | `references/scaffolding.md` |
 | 인가·IDOR, 인증, injection·ReDoS, 업로드·이미지 압축 폭탄·디코딩 자원 제한·경로 이탈, SSRF·CORS·CSRF, DoS, 경쟁 상태, XSS | `references/web-security.md` |
 | Zero Trust·host 침해·MSA/mTLS, 보안 헤더·CSP·비밀·공급망·백업 | `references/security-ops.md` |
@@ -50,7 +52,7 @@ description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이�
 | 침해 탐지·알림·자동 차단·격리·키 폐기·복구·훈련 | `references/incident-response.md` |
 | Java·Spring Boot Actuator, heapdump·관리 endpoint·JMX 노출 | `references/java-actuator.md` |
 | 요청 컨텍스트 정리, ThreadLocal·async 전파, 메모리 비밀·core/heap dump | `references/memory-secrets.md` |
-| 가용성 목표, Redis·Valkey 라이선스, Sentinel quorum·majority·장애 도메인 | `references/infrastructure-ha.md` |
+| 서비스별 DB·캐시 격리, Redis·Valkey ACL·라이선스, Sentinel quorum·majority·장애 도메인 | `references/infrastructure-ha.md` |
 | TCP 연결 장애, Java·JDBC·클라이언트 타임아웃, keepalive·재연결·재시도 | `references/network-failure.md` |
 | PostgreSQL 복제·지연·fencing·failover, 백업·RPO·RTO | `references/database-recovery.md` |
 | DB 설계·RLS·멀티테넌시 격리, PK·인덱스·EXPLAIN·읽기/쓰기 측정, 정규화·FK·ON DELETE | `references/database-design.md` |
@@ -70,7 +72,7 @@ Python·React·Java 예시 때문에 다른 프로젝트의 기술 스택을 바
 
 - 입력·출력·권한·자원 상한을 명시하고 실패를 조용히 성공으로 처리하지 않는다.
 - 언어에 관계없이 같은 업무 규칙이 여러 진입점에 반복되면 공통 코어에서 관리한다. 구체적으로 달라지는 지점이 생겼을 때 설정·함수·인터페이스 중 알맞은 구현으로 확장한다.
-- DB 작업은 테넌트/권한 경계·무결성·쿼리 계획·읽기/쓰기·용량·삭제/복구 비용을 검토한다. RLS·키·인덱스·정규화·CASCADE는 엔진과 워크로드에 맞춰 선택하고 증거를 남긴다.
+- DB 작업은 테넌트/권한 경계·무결성·쿼리 계획·읽기/쓰기·용량·삭제/복구 비용을 검토한다. 테넌트가 행을 공유하고 엔진에서 지원하면 RLS를 기본 적용한다. 키·인덱스·정규화·CASCADE는 워크로드에 맞춰 선택한다.
 - 데이터와 코드를 섞지 않는다. 안전한 parser·파라미터 바인딩·경로 및 소유권 검사를 사용한다.
 - 예방과 함께 탐지·차단·복구를 설계한다. 알림에는 담당자와 다음 행동이 있어야 한다.
 - 보안 검토는 `references/web-security.md`의 우선순위를 따르고 관측·대응은 `references/incident-response.md`를 본다.
