@@ -52,11 +52,13 @@
 | 모듈·서비스·DB 소유권 | [아키텍처](architecture.md) |
 | 분기·코어 확장 / 규모·운영 패턴 | [디자인 패턴](design-patterns.md) / [규모와 운영 패턴](patterns-scale.md) |
 | 실행 모델 / 내구성 있는 비동기 작업 | [동시성](concurrency.md) / [작업 계약](background-jobs.md) |
+| Kafka 인입·소비 및 broker 권한 | [Kafka 계약](kafka-ingress.md) |
 | 캐시 모드·정합성 | [외부 통신과 캐시](external-cache.md) |
 | 인증·인가 / 브라우저 토큰 위치 | [인증 책임](identity-authorization.md) / [BFF·TMB](browser-backends.md) |
 | API key / JWT 검증·JWKS | [API key](api-key-security.md) / [JWKS](jwt-jwks.md) |
 | 비밀 주입 / 메모리 수명 | [설정](config-secrets.md) / [메모리](memory-secrets.md) |
 | DB 설계·RLS / 복제·복구 | [DB 설계](database-design.md) / [DB 복구](database-recovery.md) |
+| 서비스별 DB·캐시 격리 / 공유 캐시 ACL | [인프라 격리](infrastructure-ha.md#서비스별-db캐시-격리) |
 | 입력·출력 보안 / 운영 경계 / 침해 대응 | [웹 보안](web-security.md) / [운영](security-ops.md) / [대응](incident-response.md) |
 | 취약점 재점검 / 에이전트 보안 검수 | [취약점 관리](vulnerability-management.md) / [검수](agent-security-review.md) |
 | 문서·테스트 / 완료 여부 | [정합성·검증](documentation-testing.md) / [체크리스트](checklist.md) |

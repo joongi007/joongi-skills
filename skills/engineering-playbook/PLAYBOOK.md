@@ -50,6 +50,7 @@ I/O 대기·CPU 작업·순서 보장·처리량·지연 목표를 구분한다.
 Hexagonal·Clean Architecture·Modular Monolith는 서로 다른 경계를 다루며 Spring·FastAPI·Express에서 조합할 수 있다.
 TASK ID 처리와 API·worker·scheduler 분리는 [백그라운드 작업](references/background-jobs.md),
 외부 통신 경계와 캐시 읽기 우회·갱신은 [외부 통신과 캐시](references/external-cache.md)를 본다.
+Kafka를 쓰는 작업은 [인입·소비 계약과 ACL](references/kafka-ingress.md)을 함께 본다.
 
 ## 5. 모듈화·의존성 (백엔드 예: Python)
 
@@ -69,6 +70,7 @@ TASK ID 처리와 API·worker·scheduler 분리는 [백그라운드 작업](refe
 독립 서비스는 내부 ORM 공유보다 공개 계약을 선호한다. 같은 애플리케이션의 API·worker가
 DB를 공유하면 트랜잭션·권한·배포·마이그레이션 호환성을 정의하고 결정을 기록한다.
 [DB 소유권 판단](references/architecture.md).
+독립 서비스의 DB·캐시 인스턴스 분리와 공유 시 계정 격리는 [인프라 격리](references/infrastructure-ha.md#서비스별-db캐시-격리)를 따른다.
 테넌트 격리·RLS와 PK·인덱스·정규화·삭제 정책은 [DB 설계와 쿼리 성능](references/database-design.md)을 따른다.
 읽기/쓰기 비율·저장량·실측 지연과 실행 계획으로 선택을 검증한다. FK와 정규화는 구분한다.
 PostgreSQL의 scheduler·멀티프로세스 조정에는 [advisory lock](references/database-coordination.md)을 검토한다.
@@ -164,7 +166,7 @@ structlog 예시는 Python을 사용할 때만 적용한다.
 
 저장소가 사용하는 도구와 명명 규칙을 따른다. 신규 선택에는 자동화·지원 버전·유지 비용을 고려한다.
 변경 목적과 무관한 전체 포맷·의존성 교체를 하지 않는다.
-[명명·린트](references/lint-naming.md).
+[명명·린트](references/lint-naming.md)에서 공통 기준을, [언어별 검사 도구](references/lint-toolchains.md)에서 프로젝트에 맞는 명령을 찾는다.
 
 ## 23. 파이프라인 비동기 패턴
 
