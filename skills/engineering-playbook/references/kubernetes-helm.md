@@ -30,7 +30,8 @@ worker만 늘려서는 control plane 가용성이 올라가지 않는다. snapsh
 namespace는 이름과 권한 범위를 나누지만 강한 보안 격리나 VM 경계는 아니다.
 불신 코드·회사와 개인의 비밀·다른 신뢰 수준의 프로젝트는 별도 VM/클러스터도 검토한다.
 프로젝트별 ServiceAccount/RBAC·ResourceQuota·LimitRange·NetworkPolicy를 설정하고 실제 차단을 확인한다.
-kubeconfig는 관리자 자격증명으로 취급하고 API server·Ingress·DB를 불필요하게 외부에 노출하지 않는다.
+kubeconfig와 API server 접근은 [운영자·CI 인증과 배포 권한](kubernetes-access.md)을 따른다.
+API server·Ingress·DB를 불필요하게 외부에 노출하지 않는다.
 
 운영과 같은 chart/image에 개발용 values를 덮어쓰고, 환경 차이·로컬 이미지 사용법·hot reload를 문서화한다.
 CPU·메모리·디스크·inode·기동 시간을 실측한다. K3s 최소 요구량에는 애플리케이션 부하가 포함되지 않는다.

@@ -41,6 +41,7 @@ RTO는 복구 시간 목표, RPO는 허용 데이터 손실의 시간 목표다.
 5. RPO/RTO 목표 대비 실제 손실 구간·복구 시간, 누락 데이터·수동 조치, 다음 훈련 일자.
 
 백업은 독립 장애 영역·권한으로 보관한다. 세부 보안은 `security-ops.md` §12.
+볼륨·백업의 키와 복원은 [저장 암호화](data-at-rest.md), CNPG를 쓰면 [승격과 접속 인증](cloudnativepg.md)을 함께 본다.
 초기 프로젝트에서 HA 운영 여력이 부족하면 관리형 서비스를 먼저 비교한다.
 
 근거: `refs/research/2026-11-05-infrastructure-quality.md`.
