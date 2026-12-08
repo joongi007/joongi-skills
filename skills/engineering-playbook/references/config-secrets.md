@@ -25,6 +25,8 @@
 
 [Vault DB 자격 발급](https://developer.hashicorp.com/vault/docs/secrets/databases) · [Secrets Manager 사설 endpoint 예시](https://docs.aws.amazon.com/secretsmanager/latest/userguide/vpc-endpoint-overview.html)
 
+여러 발급처의 자격을 한 번에 교체하거나 폐기할 때는 [키 회전·일괄 폐기 가이드](key-and-credential-rotation.md)의 자격 목록과 복구 순서를 따른다.
+
 ## URL 구성요소 인코딩 (§15)
 
 드라이버의 URL builder·명시적 연결 파라미터를 우선한다. SQLAlchemy 예시:
