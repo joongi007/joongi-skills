@@ -57,6 +57,7 @@
 | 인증·인가 / 브라우저 토큰 위치 | [인증 책임](identity-authorization.md) / [BFF·TMB](browser-backends.md) |
 | API key / JWT 검증·JWKS | [API key](api-key-security.md) / [JWKS](jwt-jwks.md) |
 | 비밀 주입 / 메모리 수명 | [설정](config-secrets.md) / [메모리](memory-secrets.md) |
+| 저장 키 회전·재암호화 / 여러 발급처의 자격 일괄 폐기 | [키 회전·일괄 폐기](key-and-credential-rotation.md) |
 | DB 설계·RLS / 복제·복구 | [DB 설계](database-design.md) / [DB 복구](database-recovery.md) |
 | 저장 암호화·키 복구 / CNPG 접속 | [저장 암호화](data-at-rest.md) / [CloudNativePG](cloudnativepg.md) |
 | 서비스별 DB·캐시 격리 / 공유 캐시 ACL | [인프라 격리](infrastructure-ha.md#서비스별-db캐시-격리) |
