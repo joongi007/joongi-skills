@@ -188,6 +188,8 @@ structlog 예시는 Python을 사용할 때만 적용한다.
 필요한 가용성·RPO/RTO·운영 인력을 먼저 정한다. 제품 이름이나 규모만으로 복제·Kubernetes를 추가하지 않는다.
 [HA](references/infrastructure-ha.md), [네트워크](references/network-failure.md),
 [DB 복구](references/database-recovery.md), [Kubernetes·Helm](references/kubernetes-helm.md).
+운영 데이터와 백업은 [저장 암호화](references/data-at-rest.md), CNPG 접속은 [CloudNativePG](references/cloudnativepg.md),
+사람과 배포 자동화의 클러스터 접근은 [Kubernetes 인증·인가](references/kubernetes-access.md)를 본다.
 
 ## 26. 문서 정합성·테스트 품질·병렬 작업
 

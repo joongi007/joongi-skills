@@ -58,7 +58,9 @@
 | API key / JWT 검증·JWKS | [API key](api-key-security.md) / [JWKS](jwt-jwks.md) |
 | 비밀 주입 / 메모리 수명 | [설정](config-secrets.md) / [메모리](memory-secrets.md) |
 | DB 설계·RLS / 복제·복구 | [DB 설계](database-design.md) / [DB 복구](database-recovery.md) |
+| 저장 암호화·키 복구 / CNPG 접속 | [저장 암호화](data-at-rest.md) / [CloudNativePG](cloudnativepg.md) |
 | 서비스별 DB·캐시 격리 / 공유 캐시 ACL | [인프라 격리](infrastructure-ha.md#서비스별-db캐시-격리) |
+| Kubernetes 운영자·CI 인증, RBAC, Secret 저장 | [Kubernetes 인증·인가](kubernetes-access.md) |
 | 입력·출력 보안 / 운영 경계 / 침해 대응 | [웹 보안](web-security.md) / [운영](security-ops.md) / [대응](incident-response.md) |
 | 취약점 재점검 / 에이전트 보안 검수 | [취약점 관리](vulnerability-management.md) / [검수](agent-security-review.md) |
 | 문서·테스트 / 완료 여부 | [정합성·검증](documentation-testing.md) / [체크리스트](checklist.md) |

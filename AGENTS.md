@@ -56,7 +56,7 @@ Bundled files:
 
 `skills/engineering-playbook/SKILL.md`
 
-구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. Rust·Python·Go·Java·C/C++·C#·JS/TS 린트·포맷과 빌드·타입 검사, Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Redis·Valkey·Kafka ACL, Secret Manager, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. Python/FastAPI/SQLAlchemy, React/TypeScript/JWT, Java/Actuator, Valkey/Sentinel/PostgreSQL/Kubernetes 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
+구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. Rust·Python·Go·Java·C/C++·C#·JS/TS 린트·포맷과 빌드·타입 검사, Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Redis·Valkey·Kafka ACL, 저장 암호화·TDE·KMS·Secret Manager, CloudNativePG(CNPG)·Kubernetes SSO·kubeconfig·RBAC, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. FastAPI·SQLAlchemy, React·TypeScript, Java·Actuator, Valkey·Sentinel·PostgreSQL 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
 
 Bundled files:
 
@@ -70,8 +70,10 @@ Bundled files:
 - `skills/engineering-playbook/references/background-jobs.md`
 - `skills/engineering-playbook/references/browser-backends.md`
 - `skills/engineering-playbook/references/checklist.md`
+- `skills/engineering-playbook/references/cloudnativepg.md`
 - `skills/engineering-playbook/references/concurrency.md`
 - `skills/engineering-playbook/references/config-secrets.md`
+- `skills/engineering-playbook/references/data-at-rest.md`
 - `skills/engineering-playbook/references/database-coordination.md`
 - `skills/engineering-playbook/references/database-design.md`
 - `skills/engineering-playbook/references/database-recovery.md`
@@ -88,6 +90,7 @@ Bundled files:
 - `skills/engineering-playbook/references/java-actuator.md`
 - `skills/engineering-playbook/references/jwt-jwks.md`
 - `skills/engineering-playbook/references/kafka-ingress.md`
+- `skills/engineering-playbook/references/kubernetes-access.md`
 - `skills/engineering-playbook/references/kubernetes-helm.md`
 - `skills/engineering-playbook/references/lint-naming.md`
 - `skills/engineering-playbook/references/lint-toolchains.md`
