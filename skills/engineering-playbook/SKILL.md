@@ -1,6 +1,6 @@
 ---
 name: engineering-playbook
-description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. Rust·Python·Go·Java·C/C++·C#·JS/TS 린트·포맷과 빌드·타입 검사, Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Redis·Valkey·Kafka ACL, 저장 암호화·TDE·KMS·Secret Manager·키 회전·자격 일괄 폐기, CloudNativePG(CNPG)·Kubernetes SSO·kubeconfig·RBAC, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. FastAPI·SQLAlchemy, React·TypeScript, Java·Actuator, Valkey·Sentinel·PostgreSQL 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
+description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. Rust·Python·Go·Java·C/C++·C#·JS/TS 린트·포맷과 빌드·타입 검사, Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Redis·Valkey·Kafka ACL, 저장 암호화·TDE·KMS·Secret Manager·키 회전·자격 일괄 폐기·양자내성암호(PQC), CloudNativePG(CNPG)·Kubernetes SSO·kubeconfig·RBAC, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. FastAPI·SQLAlchemy, React·TypeScript, Java·Actuator, Valkey·Sentinel·PostgreSQL 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
 ---
 
 # 엔지니어링 가이드
@@ -55,8 +55,9 @@ description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이�
 | 서비스별 DB·캐시 격리, Redis·Valkey ACL·라이선스, Sentinel quorum·majority·장애 도메인 | `references/infrastructure-ha.md` |
 | TCP 연결 장애, Java·JDBC·클라이언트 타임아웃, keepalive·재연결·재시도 | `references/network-failure.md` |
 | PostgreSQL 복제·지연·fencing·failover, 백업·RPO·RTO | `references/database-recovery.md` |
-| DB·Valkey 저장 암호화, TDE·볼륨·필드 암호화·KMS와 키 복구 | `references/data-at-rest.md` |
+| DB·Redis·Valkey·로컬 파일 저장 암호화, TDE·볼륨·필드 암호화·KMS와 키 복구 | `references/data-at-rest.md` |
 | KEK·DEK 회전, rewrap·기존 행 재암호화, 인프라 침해 후 자격 일괄 폐기·재발급 | `references/key-and-credential-rotation.md` |
+| 양자내성암호(PQC), ML-KEM·ML-DSA·SLH-DSA, 하이브리드 TLS·암호 민첩성 | `references/post-quantum-cryptography.md` |
 | CloudNativePG(CNPG) HA, TLS·SCRAM·클라이언트 인증서, PgBouncer·자격 회전 | `references/cloudnativepg.md` |
 | DB 설계·RLS·멀티테넌시 격리, PK·인덱스·EXPLAIN·읽기/쓰기 측정, 정규화·FK·ON DELETE | `references/database-design.md` |
 | PostgreSQL advisory lock, 멀티프로세스·scheduler 조정, session/transaction·연결 풀·leader 상실 | `references/database-coordination.md` |

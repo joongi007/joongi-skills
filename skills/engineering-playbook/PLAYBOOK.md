@@ -191,6 +191,7 @@ structlog 예시는 Python을 사용할 때만 적용한다.
 운영 데이터와 백업은 [저장 암호화](references/data-at-rest.md), CNPG 접속은 [CloudNativePG](references/cloudnativepg.md),
 사람과 배포 자동화의 클러스터 접근은 [Kubernetes 인증·인가](references/kubernetes-access.md)를 본다.
 기존 암호문의 이관과 인프라 침해 후 자격 정리는 [키 회전·일괄 폐기](references/key-and-credential-rotation.md)를 따른다.
+오래 보호해야 할 데이터와 공개키 암호를 조사하고 [양자내성암호와 암호 민첩성](references/post-quantum-cryptography.md)으로 알고리즘 전환을 준비한다.
 
 ## 26. 문서 정합성·테스트 품질·병렬 작업
 
