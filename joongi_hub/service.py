@@ -29,6 +29,7 @@ from joongi_hub.search import (
     parameter_text,
     rank,
 )
+from joongi_hub.skill_categories import BUILTIN_SEARCH_ALIASES
 from joongi_hub.skill_management import SkillManager
 from joongi_hub.skills import Skills
 from joongi_hub.state_store import describe
@@ -37,7 +38,21 @@ from joongi_hub.tool_policy import ToolPolicy
 from joongi_hub.upstream import MODERN, VERSIONS, Upstream, validate_server
 from joongi_hub.usage_stats import UsageStats
 
-INFO = {"name": "joongi-hub", "version": __version__}
+INFO = {
+    "name": "joongi-hub",
+    "version": __version__,
+    "description": "A local hub for finding skills and using MCP tools in the current profile.",
+}
+HUB_INSTRUCTIONS = (
+    "Use hub_search to find skills, registered MCP servers, and connected tools in this profile. "
+    "Read skills by resource URI or hub_read_skill. Use hub_connect when a server is needed, "
+    "hub_get_item for its tool schema, and hub_call to run the tool. "
+    "For workflow, session handoff, or LLM Wiki guidance, search for development-workflows. "
+    "Ask before changing project instructions. Open hub_open_settings when requested. "
+    "If approval_required is returned, the tool is still pending. Check hub_approval_status "
+    "and retry only once approved. Independent requests can share the inbox. "
+    "Wait for upstream results before making dependent calls."
+)
 TASK_EXTENSION = "io.modelcontextprotocol/tasks"
 UI_EXTENSION = "io.modelcontextprotocol/ui"
 SKILLS_EXTENSION = "io.modelcontextprotocol/skills"
@@ -413,12 +428,16 @@ class Hub:
     def catalog_documents(self):
         documents = []
         for skill in self.skills.list():
+            name = skill["name"]
+            aliases = (
+                BUILTIN_SEARCH_ALIASES.get(name, "") if skill.get("source") == "builtin" else ""
+            )
             documents.append(
                 Document(
                     {"kind": "skill", **skill},
                     {
-                        "name": skill["name"],
-                        "aliases": skill["name"],
+                        "name": name,
+                        "aliases": f"{name} {aliases}" if aliases else name,
                         "description": skill["description"],
                         "server": "",
                         "parameters": "",
@@ -654,16 +673,13 @@ class Hub:
                 "name": "hub_search",
                 "annotations": {"readOnlyHint": True},
                 "description": (
-                    "Unified search for skills, registered MCP servers and connected tools. "
-                    "Server results include disconnected registrations; connect explicitly with "
-                    "hub_connect before tool discovery. Search never starts a server. "
-                    "Lexical, not semantic or filesystem search. Use short keywords/identifiers. "
-                    "Defaults: limit=5, detail=summary. Select hub_get_item(kind,name) for the "
-                    "exact original schema, then hub_call. "
-                    "mode=literal uses fixed strings; mode=regex uses ripgrep (rg required), "
-                    "e.g. markdown|convert. match=all narrows keywords. Retry alternate/English "
-                    "terms on no results; rewrite Korean requests into short English keywords "
-                    "when needed. Read selected skills before working."
+                    "Search this profile's skill, server, and connected tool catalog by short "
+                    "keywords or identifiers. Search never starts servers. Use hub_connect for "
+                    "disconnected servers. Read skills by resource URI or hub_read_skill. "
+                    "Inspect tool schemas with hub_get_item, then use hub_call. "
+                    "Try development-workflows for session handoff or LLM Wiki guidance. "
+                    "Try another term or its English equivalent if needed. "
+                    "mode=literal uses fixed strings; mode=regex requires ripgrep (rg)."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -1736,15 +1752,7 @@ class Hub:
                     "protocolVersion": version,
                     "serverInfo": INFO,
                     "capabilities": self.capabilities(False),
-                    "instructions": "Use hub_search(kind=all) for skills, registered MCP servers "
-                    "and connected tools. Read selected skills with hub_read_skill. "
-                    "Server results may be disconnected; connect explicitly with "
-                    "hub_connect; call discovered tools with hub_call. "
-                    "Open local owner settings with hub_open_settings when requested. "
-                    "approval_required is normal user-consent waiting, not a failed call. "
-                    "The upstream was not executed. Wait with hub_approval_status; "
-                    "retry only after approved. Independent calls may queue in the same inbox; "
-                    "dependent calls must wait for the actual upstream result.",
+                    "instructions": HUB_INSTRUCTIONS,
                 }
             else:
                 modern = version == MODERN
@@ -1774,6 +1782,7 @@ class Hub:
                     result = {
                         "supportedVersions": VERSIONS,
                         "capabilities": self.capabilities(True),
+                        "instructions": HUB_INSTRUCTIONS,
                         "ttlMs": 0,
                         "cacheScope": "private",
                     }

@@ -235,7 +235,17 @@ def rank(
                     value["description"] = description[: SUMMARY_CHARS - 1] + "…"
                     value["description_truncated"] = True
             ranked.append(value)
-    return sorted(ranked, key=lambda item: (-item["score"], item["name"]))[:limit]
+    ordered = sorted(ranked, key=lambda item: (-item["score"], item["name"]))
+    if not query and kind == "all":
+        first_by_kind = {}
+        remaining = []
+        for item in ordered:
+            if item["kind"] in first_by_kind:
+                remaining.append(item)
+            else:
+                first_by_kind[item["kind"]] = item
+        ordered = [*first_by_kind.values(), *remaining]
+    return ordered[:limit]
 
 
 def prepare(selected):

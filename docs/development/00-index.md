@@ -45,3 +45,8 @@ compact나 새 세션 뒤에는 `git status`로 현재 변경을 확인하고, �
 
 워크트리를 쓸 때는 필요하면 `.local/worktrees/` 아래에 둔다. 작업을 끝내면 변경 보존을 확인한 뒤 `git worktree remove`로 정리한다.
 이 두 경로는 로컬 개발 편의를 위한 선택 사항이다.
+
+## 개발 방식과 위키 선택
+
+Hub의 `development-workflows` 스킬에서 Joongi·BMAD·Superpowers 가이드를 찾는다.
+로컬 명령과 파일 경로는 [개발 방식과 세션 재개](08-workflow-context.md)를 본다.

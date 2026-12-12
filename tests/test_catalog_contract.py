@@ -277,7 +277,7 @@ class CatalogTransport(unittest.TestCase):
     setUp = hub_fixtures.HttpHubTest.setUp
     request = hub_fixtures.HttpHubTest.request
 
-    def test_real_stdio_and_http_list_search_and_detail_agree_in_every_protocol_version(self):
+    def test_real_stdio_and_http_discovery_and_catalog_agree_in_every_protocol_version(self):
         seed(self.hub)
         code = (
             "import sys; from pathlib import Path; from joongi_hub.service import Hub; "
@@ -334,7 +334,16 @@ class CatalogTransport(unittest.TestCase):
             self.assertEqual(process.returncode, 0, process.stderr)
             replies = {row["id"]: row for row in map(json.loads, process.stdout.splitlines())}
             _, headers, body = self.request("POST", "/mcp", messages[0])
-            self.assertIn("result", json.loads(body))
+            handshake = json.loads(body)["result"]
+            self.assertEqual(handshake, replies[1]["result"])
+            self.assertIn("development-workflows", handshake["instructions"])
+            self.assertIn("hub_approval_status", handshake["instructions"])
+            if version == MODERN:
+                server = handshake["_meta"]["io.modelcontextprotocol/serverInfo"]
+            else:
+                server = handshake["serverInfo"]
+            self.assertEqual(server["name"], "joongi-hub")
+            self.assertIn("current profile", server["description"])
             session = (
                 {
                     "MCP-Session-Id": next(

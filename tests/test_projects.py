@@ -121,6 +121,23 @@ class ProjectScopes(unittest.TestCase):
         with self.assertRaises(RpcError):
             project.skills.read_directory("skill://hidden")
 
+    def test_existing_project_can_select_workflow_guidance_without_changing_instructions(self):
+        skill(self.common, "development-workflows", "Workflow guidance")
+        instructions = self.a / "AGENTS.md"
+        instructions.write_text("# Existing project instructions\n", encoding="utf-8")
+        original = instructions.read_bytes()
+
+        self.assertEqual(
+            self.hub.search("development-workflows")[0]["name"], "development-workflows"
+        )
+        self.assertEqual(self.hub.scoped("a").search("development-workflows"), [])
+        self.hub.projects.put(
+            {"id": "a", "root": str(self.a), "common_skills": ["shared", "development-workflows"]}
+        )
+        results = self.hub.scoped("a").search("development-workflows")
+        self.assertEqual([item["name"] for item in results], ["development-workflows"])
+        self.assertEqual(instructions.read_bytes(), original)
+
     def test_upstreams_and_tasks_are_separate_and_inheritance_is_explicit(self):
         config = {"id": "server", "transport": "stdio", "command": "not-executed"}
         self.hub.register(config)

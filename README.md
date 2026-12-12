@@ -17,7 +17,7 @@ AI 에이전트에 공통 작업 지침을 설치하고, 여러 MCP 서버를 �
 ## 설치
 
 Python 3.10 이상과 [GitHub CLI](https://cli.github.com/)를 먼저 준비하세요.
-관리자 권한은 필요하지 않습니다. 설치기는 기존 에이전트 설정 폴더를 감지해 스킬 5개와
+관리자 권한은 필요하지 않습니다. 설치기는 기존 에이전트 설정 폴더를 감지해 스킬 6개와
 `joongi-hub` MCP 연결을 등록합니다. 에이전트 앱 자체와 외부 MCP 서버는 설치하지 않습니다.
 
 ### macOS · Linux · WSL
@@ -60,6 +60,7 @@ Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설
 
 | 스킬 | 사용할 때 |
 |---|---|
+| [development-workflows](skills/development-workflows/SKILL.md) | 개발 방식 선택, 프로젝트 위키 검색, 이전 작업 이어받기 |
 | [engineering-playbook](skills/engineering-playbook/SKILL.md) | 개발 전반의 판단 기준과 Codex Security CLI 검수 절차 |
 | [usual-korean](skills/usual-korean/SKILL.md) | 자연스러운 한국어와 기술 용어 선택 |
 | [applying-design-systems](skills/applying-design-systems/SKILL.md) | 기존 토큰 활용·디자인 명세 선택·UX 검토 |
@@ -71,6 +72,7 @@ Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설
 
 더 필요한 작업은 해당 안내에서 선택하세요.
 
+- [개발 방식과 작업 재개](site/docs/skills.md#개발-방식과-작업-재개)에서 새 프로젝트를 시작하거나 이전 세션을 이어받는 방법을 확인하세요.
 - [보안 검수](docs/operations/15-codex-security.md): 플레이북으로 Codex Security의 사용 절차를 안내합니다. 공식 CLI·로그인·서비스 권한은 별도입니다.
 - [브라우저 조작](docs/operations/16-browser-automation.md): 격리 Playwright를 선택 설치합니다. 기본 설치에는 브라우저 이미지나 MCP 등록을 포함하지 않습니다.
 

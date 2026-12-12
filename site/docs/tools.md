@@ -55,7 +55,7 @@ python3 scripts/check_code_graph.py --target /path/to/project --print-config
 ## Hub 도구 상세
 
 - **검색과 호출**\
-  스킬·서버·도구를 찾고, 상세 설명과 입력을 확인한 뒤 호출합니다.\
+  스킬·서버·도구를 찾고, 상세 설명과 입력을 확인한 뒤 호출합니다. 검색어를 비우면 결과 한도 안에서 종류별로 먼저 한 개씩 보여 줍니다.\
   `hub_search`, `hub_get_item`, `hub_call`
 - **스킬과 리소스 읽기**\
   선택한 스킬과 참조 파일, 검색으로 찾은 리소스를 읽습니다.\
