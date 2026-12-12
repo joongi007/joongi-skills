@@ -52,6 +52,18 @@ Bundled files:
 - `skills/creating-diagrams/references/diagrams.md`
 - `skills/creating-diagrams/references/illustrations-icons.md`
 
+### development-workflows
+
+`skills/development-workflows/SKILL.md`
+
+개발 방식 선택과 세션 재개에 사용한다. Joongi 개발 가이드, BMAD의 PRD·기획, Superpowers의 TDD·리뷰·병렬 worktree를 비교한다. 프로젝트 위키에서 설계 근거를 찾거나 세션 메모를 이어받을 때 사용한다.
+
+Bundled files:
+
+- `skills/development-workflows/references/bmad.md`
+- `skills/development-workflows/references/joongi.md`
+- `skills/development-workflows/references/superpowers.md`
+
 ### engineering-playbook
 
 `skills/engineering-playbook/SKILL.md`

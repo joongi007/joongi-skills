@@ -29,7 +29,9 @@ flowchart TD
 검색은 스킬 설명과 발견한 도구의 설명을 대상으로 한다. 상세 schema와 스킬 본문은
 선택 후 가져온다. 호출 대상은 upstream ID와 도구 이름으로 구별하여 이름 충돌을 막는다.
 stdio·HTTP 공통의 기본 search-first는 허브 기본 도구와 원본 App·명시적 Task 지원 외부 도구만
-native `tools/list`에 제공한다. 일반 도구는 기본5개/summary 검색, 정확한 `hub_get_item` 상세, `hub_call` 실행으로 사용한다.
+native `tools/list`에 제공한다. 일반 도구는 기본 5개의 요약 결과에서 고른 뒤 `hub_get_item`으로 상세를 확인하고 `hub_call`로 실행한다.
+검색어 없이 모든 종류를 조회하면 결과 한도 안에서 스킬·서버·도구를 종류별로 먼저 한 개씩 보여 준다.
+MCP 2025의 `initialize`와 2026의 `server/discover`는 같은 `instructions`를 반환한다. 클라이언트가 이 필드를 표시하지 않아도 `hub_search`의 도구 설명에서 검색 순서를 확인할 수 있다.
 고급 all-native는 선택된 서버의 모든 도구를 노출한다. App 내부 callback은 app-only 경로를 유지한다.
 프로필별 출처·분류·선호는 모든 지원 카탈로그 조회에 적용한다. native 에이전트 설치 사본과는 별개다.
 upstream 실패가 다른 upstream과 로컬 스킬 조회를 중단시키지 않도록 시간을 제한한다.
