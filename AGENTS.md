@@ -56,13 +56,17 @@ Bundled files:
 
 `skills/development-workflows/SKILL.md`
 
-개발 방식 선택과 세션 재개에 사용한다. Joongi 개발 가이드, BMAD의 PRD·기획, Superpowers의 TDD·리뷰·병렬 worktree를 비교한다. 프로젝트 위키에서 설계 근거를 찾거나 세션 메모를 이어받을 때 사용한다.
+개발 방식 선택과 세션 재개에 사용한다. Joongi 개발 가이드, BMAD의 PRD·기획, Superpowers의 TDD·리뷰·병렬 worktree를 비교한다. 프로젝트 위키에서 설계 근거를 찾거나 세션 메모를 이어받을 때 사용한다. 게임·웹·AI·로봇 작업에 필요한 도구 조합과 위임 기준도 찾을 수 있다.
 
 Bundled files:
 
 - `skills/development-workflows/references/bmad.md`
 - `skills/development-workflows/references/joongi.md`
 - `skills/development-workflows/references/superpowers.md`
+- `skills/development-workflows/references/toolkits-robotics.md`
+- `skills/development-workflows/references/toolkits-software.md`
+- `skills/development-workflows/references/toolkits-visual.md`
+- `skills/development-workflows/references/toolkits.md`
 
 ### engineering-playbook
 

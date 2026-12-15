@@ -39,6 +39,10 @@ MCP adapter는 검색·본문 조회만 제한적으로 노출하고 임의 CLI 
 
 상태: 관리 화면의 Notion·GitHub 추천과 등록 폼 채우기를 제공한다. 외부 카탈로그 검색은 백로그다.
 
+현재 에이전트는 `development-workflows`에서 [작업별 도구 묶음](../../skills/development-workflows/references/toolkits.md)을
+읽을 수 있다. 큐레이션한 후보의 용도와 검토 범위를 안내하며, 현재 프로필의 서버 등록과 연결 상태는 `hub_list_servers`로
+확인한다. 검색 설정에 따라 `hub_search`에서 일부 항목이 보이지 않을 수 있다.
+
 목표는 웹 UI에서 외부 후보를 찾고 설정을 검토한 뒤 사용자·프로젝트 범위에 추가하는 것이다.
 서버 후보 검색과 현재 연결된 서버의 도구 검색(`hub_search`)은 구분한다.
 
