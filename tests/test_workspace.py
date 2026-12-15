@@ -1,0 +1,602 @@
+"""Workspace admission, profile boundaries and adapter contracts without a GPU."""
+
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from unittest.mock import patch
+
+from joongi_hub.errors import RpcError
+from joongi_hub.local_auth import local_token
+from joongi_hub.service import Hub
+from joongi_hub.upstream import MODERN
+from joongi_hub.workspace import DEFAULTS, NAMES, Workspace, entry, get_preset, tick
+from joongi_hub.workspace_runtime import (
+    LABEL,
+    Runtime,
+    compose_model,
+    host_sample,
+    kubernetes_model,
+)
+from joongi_hub.workspace_volumes import checked_directory, volume_path
+from tests import test_hub
+
+CAPACITY = {
+    "cpu_millicores": 8000,
+    "memory_mib": 16000,
+    "disk_mib": 30000,
+    "gpu": "unknown",
+}
+
+
+def sample(**values):
+    return {**CAPACITY, "sampled_at": time.time(), **values}
+
+
+class Backend:
+    def __init__(self):
+        self.states = {}
+        self.started = []
+        self.unavailable = False
+
+    def state(self, job):
+        return self.states.get(job["id"], "missing")
+
+    def start(self, job):
+        self.started.append(job["id"])
+        self.states[job["id"]] = "running"
+
+    def stop(self, job):
+        if self.unavailable:
+            raise OSError("offline")
+        self.states.pop(job["id"], None)
+
+    def logs(self, job):
+        return "test result"
+
+
+class WorkspaceTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir=os.getenv("JOONGI_TEST_WORKSPACE_TEMP_ROOT"))
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name).resolve()
+        self.hub = Hub(self.root / "skills", self.root / "state")
+        self.addCleanup(self.hub.close)
+        self.workspace = self.hub.workspace
+        self.runtime = Backend()
+        presets = {
+            "dev": {
+                "backend": "compose",
+                "kind": "service",
+                "components": {"web": {"image": "fixture:v1", "port": 80, "host_port": 19090}},
+            },
+            "test": {
+                "backend": "compose",
+                "kind": "job",
+                "level": "full",
+                "components": {"test": {"image": "fixture:v1"}},
+            },
+        }
+        self.config = {"presets": presets}
+        self.a = self.project("alpha")
+        self.b = self.project("beta")
+
+    def project(self, name):
+        root = self.root / name
+        root.mkdir()
+        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+        (root / ".gitignore").write_text(".local/\n", encoding="utf-8")
+        return self.hub.projects.put({"id": name, "root": str(root)})
+
+    def status(self, job):
+        return self.workspace.status(self.a, job["id"])
+
+    def run_tick(self, **capacity):
+        tick(self.workspace, self.runtime, sample(**capacity))
+
+    def test_opt_in_mcp_scoping_and_shared_capacity(self):
+        a = self.hub.scoped("alpha")
+        b = self.hub.scoped("beta")
+        self.assertFalse(any(t["name"] in NAMES for t in a.tools()))
+        self.workspace.configure(self.a, {**self.config, "policy": {"parallel": 1}})
+        self.workspace.configure(self.b, self.config)
+        self.assertTrue(all(name in {t["name"] for t in a.tools()} for name in NAMES))
+        self.assertFalse(any(t["name"] in NAMES for t in self.hub.tools()))
+        hits = a.search("환경 시작", kind="tool")
+        self.assertEqual(hits[0]["name"], NAMES[1])
+        self.assertIn("inputSchema", a.catalog_item("tool", NAMES[1]))
+        self.assertEqual(self.hub.search(NAMES[1], kind="tool"), [])
+        dev = json.loads(a.invoke(NAMES[1], {"preset": "dev"})["content"][0]["text"])
+        self.assertEqual(self.workspace.submit(self.a, "dev")["id"], dev["id"])
+        other = self.workspace.submit(self.b, "dev")
+        self.run_tick(disk_mib=1)
+        self.assertEqual(self.status(dev)["note"], "disk_mib_budget")
+        self.run_tick()
+        self.run_tick()
+        self.assertEqual(self.status(dev)["endpoints"], ["http://127.0.0.1:19090"])
+        self.assertEqual(self.workspace.status(self.b, other["id"])["note"], "concurrency_limit")
+        with self.assertRaises(RpcError):
+            b.invoke(NAMES[2], {"id": dev["id"]})
+        self.workspace.stop(self.a, dev["id"])
+        self.runtime.unavailable = True
+        self.run_tick()
+        self.assertEqual(self.status(dev)["note"], "cleanup_retry")
+        self.assertEqual(self.runtime.started, [dev["id"]])
+        self.runtime.unavailable = False
+        self.run_tick()
+        self.assertEqual(self.status(dev)["state"], "stopped")
+        self.assertEqual(self.runtime.started, [dev["id"], other["id"]])
+
+    def test_job_requires_reason_is_idempotent_and_records_result_after_restart(self):
+        self.workspace.configure(self.a, self.config)
+        with self.assertRaises(RpcError):
+            self.workspace.submit(self.a, "test")
+        job = self.workspace.submit(self.a, "test", "migration changed", "job-1")
+        restarted = Workspace(self.hub.state_dir)
+        self.assertEqual(restarted.submit(self.a, "test", "migration changed", "job-1"), job)
+        self.run_tick()
+        self.runtime.states[job["id"]] = "succeeded"
+        tick(restarted, self.runtime, sample())
+        tick(restarted, self.runtime, sample())
+        self.assertEqual(restarted.status(self.a, job["id"])["state"], "succeeded")
+        self.assertEqual(restarted.status(self.a, job["id"])["log"], "test result")
+
+    def test_gpu_unknown_and_pause_do_not_launch_gpu_work(self):
+        config = copy.deepcopy(self.config)
+        config["presets"]["test"]["gpu"] = True
+        config["policy"] = {"gpu_slots": 1}
+        self.workspace.configure(self.a, config)
+        job = self.workspace.submit(self.a, "test", "validate full render")
+        self.run_tick()
+        self.assertEqual(self.status(job)["note"], "gpu_capacity_unknown")
+        self.workspace.apply_policy({"gpu_slots": 1, "pause_new": True})
+        self.run_tick(gpu=0)
+        self.assertEqual(self.status(job)["note"], "paused_by_owner")
+        self.assertEqual(self.runtime.started, [])
+
+    def test_reserved_port_delays_conflicting_service_without_blocking_tests(self):
+        self.workspace.configure(self.a, self.config)
+        self.workspace.configure(self.b, self.config)
+        first = self.workspace.submit(self.a, "dev")
+        conflict = self.workspace.submit(self.b, "dev")
+        test = self.workspace.submit(self.b, "test", "parallel test")
+        self.run_tick()
+        self.assertCountEqual(self.runtime.started, [first["id"], test["id"]])
+        self.assertEqual(
+            self.workspace.status(self.b, conflict["id"])["note"], "host_port_reserved"
+        )
+        self.workspace.stop(self.a, first["id"])
+        self.run_tick()
+        self.assertEqual(self.runtime.started[-1], conflict["id"])
+
+    def test_real_stdio_discovers_tools_and_enqueues_without_starting_runtime(self):
+        self.workspace.configure(self.a, self.config)
+        requests = [
+            {"method": "initialize", "id": 1, "params": {"protocolVersion": "2025-11-25"}},
+            {"method": "notifications/initialized"},
+            {"method": "tools/list", "id": 2},
+            {
+                "method": "tools/call",
+                "id": 3,
+                "params": {"name": NAMES[1], "arguments": {"preset": "dev"}},
+            },
+        ]
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-m",
+                "joongi_hub",
+                "stdio",
+                "--mode",
+                "stdio",
+                "--state-dir",
+                str(self.hub.state_dir),
+                "--profile",
+                "alpha",
+            ],
+            input="".join(json.dumps({"jsonrpc": "2.0", **request}) + "\n" for request in requests),
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+            check=True,
+        )
+        replies = {
+            reply["id"]: reply["result"] for reply in map(json.loads, result.stdout.splitlines())
+        }
+        self.assertIn(NAMES[1], replies[1]["instructions"])
+        self.assertTrue(
+            all(name in {tool["name"] for tool in replies[2]["tools"]} for name in NAMES)
+        )
+        job = json.loads(replies[3]["content"][0]["text"])
+        self.assertEqual(job["state"], "queued")
+        self.assertEqual(self.status(job)["note"], "awaiting_worker")
+        self.hub.projects.delete("alpha")
+        self.run_tick()
+        self.assertEqual(self.status(job)["note"], "registration_changed")
+        self.assertEqual(self.runtime.started, [])
+
+    def test_windows_sample_uses_passive_data_and_both_disk_boundaries(self):
+        response = json.dumps(
+            {"memory_mib": 6000, "cpu_millicores": 3000, "disks": [{"id": "D:", "free_mib": 7}]}
+        )
+        with (
+            patch("joongi_hub.workspace_runtime.os.uname", create=True) as uname,
+            patch("joongi_hub.workspace_runtime.run", return_value=response) as probe,
+        ):
+            uname.return_value.release = "test-microsoft"
+            result = host_sample(self.root, {**DEFAULTS, "windows_drives": ["D:"]})
+            self.assertEqual(result["disk_mib"], 7)
+            self.assertEqual(result["gpu"], "unknown")
+            commands = str(probe.call_args_list).lower()
+            self.assertIn("win32_logicaldisk", commands)
+            self.assertNotIn("nvidia-smi", commands)
+            self.assertNotIn("nvml", commands)
+            unknown = host_sample(self.root, {**DEFAULTS, "windows_drives": ["C:"]})
+            self.assertEqual(unknown["error"], "windows_capacity_unknown")
+
+    def test_k3s_uses_local_pinned_context_scoped_labels_and_normal_limits(self):
+        kubeconfig = self.root / "config"
+        kubeconfig.write_text(
+            json.dumps(
+                {
+                    "contexts": [
+                        {
+                            "name": "test",
+                            "context": {
+                                "cluster": "test",
+                                "namespace": "joongi-test",
+                                "user": "test-user",
+                            },
+                        }
+                    ],
+                    "clusters": [{"name": "test", "cluster": {"server": "https://127.0.0.1:6443"}}],
+                    "users": [{"name": "test-user", "user": {"token": "fixture-only"}}],
+                }
+            ),
+            encoding="utf-8",
+        )
+        preset = {
+            "backend": "k3s",
+            "kind": "job",
+            "context": "test",
+            "namespace": "joongi-test",
+            "kubeconfig": str(kubeconfig),
+            "components": {"test": {"image": "fixture:v1"}},
+        }
+        self.workspace.configure(self.a, {"presets": {"verify": preset}})
+        job = self.workspace.submit(self.a, "verify")
+        with self.workspace.db() as db:
+            internal = entry(self.workspace.find(db, self.a, job["id"]))
+        model = kubernetes_model(internal)["items"][0]
+        pod = model["spec"]["template"]["spec"]
+        self.assertEqual(model["metadata"]["labels"][LABEL], job["id"])
+        self.assertEqual(pod["containers"][0]["resources"]["limits"]["ephemeral-storage"], "512Mi")
+        self.assertFalse(pod["automountServiceAccountToken"])
+        with patch("joongi_hub.workspace_runtime.run") as command:
+            snapshots = []
+
+            def capture(arguments, _payload):
+                snapshots.append(Path(arguments[arguments.index("--kubeconfig") + 1]).read_text())
+
+            command.side_effect = capture
+            runtime = Runtime(command)
+            runtime.start(internal)
+            runtime.stop(internal)
+            stop = command.call_args.args[0]
+            self.assertIn("deployment,job,service", stop)
+            self.assertIn("joongi-test", stop)
+            self.assertIn(f"{LABEL}={job['id']}", stop)
+            self.assertEqual(json.loads(snapshots[0])["users"][0]["name"], "workspace")
+            self.assertFalse(Path(stop[stop.index("--kubeconfig") + 1]).exists())
+            insecure = json.loads(kubeconfig.read_text())
+            insecure["users"][0]["user"] = {"exec": {"command": "fixture-command"}}
+            kubeconfig.write_text(json.dumps(insecure), encoding="utf-8")
+            with self.assertRaises(RpcError):
+                get_preset(preset, self.root)
+            self.assertEqual(command.call_count, 2)
+            kubeconfig.write_text("changed", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                runtime.start(internal)
+        with self.assertRaises(RpcError):
+            get_preset({**preset, "namespace": "default"}, self.root)
+
+    def test_compose_jobs_are_offline_and_mcp_cannot_override_execution_fields(self):
+        self.workspace.configure(self.a, self.config)
+        payload = {"preset": "dev", "cpu_millicores": 10000}
+        with self.assertRaises(RpcError):
+            self.hub.scoped("alpha").invoke("hub_workspace_submit", payload)
+        preset = copy.deepcopy(self.config["presets"]["test"])
+        preset["components"]["test"]["source"] = "."
+        with self.assertRaises(RpcError):
+            get_preset(preset, Path(self.a["root"]))
+        job = self.workspace.submit(self.a, "test", "security regression test")
+        with self.workspace.db() as db:
+            internal = entry(self.workspace.find(db, self.a, job["id"]))
+        container = compose_model(internal)["services"]["test"]
+        self.assertEqual(container["network_mode"], "none")
+        self.assertEqual(container["cap_drop"], ["ALL"])
+        self.assertTrue(container["read_only"])
+
+    def test_project_local_volume_can_be_listed_after_removing_its_preset(self):
+        root = Path(self.a["root"])
+        directory = volume_path(root, "alpha", "retired", "db")
+        directory.mkdir(parents=True)
+        (directory / "sample").write_bytes(b"data" * 2048)
+        self.workspace.configure(self.a, self.config)
+        self.workspace.configure(self.b, self.config)
+        result = self.hub.scoped("alpha").invoke(NAMES[3], {})
+        volumes = json.loads(result["content"][0]["text"])["volumes"]
+        self.assertEqual(len(volumes), 1)
+        self.assertEqual(volumes[0]["preset"], "retired")
+        self.assertFalse(volumes[0]["workspace_active"])
+        if sys.platform.startswith("linux"):
+            self.assertGreaterEqual(volumes[0]["bytes"], 8192)
+        self.assertEqual(self.workspace.volumes(self.b)["volumes"], [])
+
+    def test_project_volume_disk_reservations_are_shared_by_device(self):
+        config = copy.deepcopy(self.config)
+        config["presets"]["dev"]["components"]["web"]["data"] = "/data"
+        self.workspace.configure(self.a, {**config, "policy": {"disk_reserve": 0}})
+        config["presets"]["dev"]["components"]["web"]["host_port"] = 19091
+        self.workspace.configure(self.b, config)
+        first = self.workspace.submit(self.a, "dev")
+        second = self.workspace.submit(self.b, "dev")
+        with patch("joongi_hub.workspace.shutil.disk_usage") as disk:
+            disk.return_value.free = 800 * 1024**2
+            self.run_tick()
+            self.run_tick()
+        self.assertEqual(self.runtime.started, [first["id"]])
+        self.assertEqual(self.workspace.status(self.b, second["id"])["note"], "project_disk_budget")
+
+    def test_slow_health_check_does_not_block_another_project_start(self):
+        self.workspace.configure(self.a, self.config)
+        self.workspace.configure(self.b, self.config)
+        first = self.workspace.submit(self.a, "dev")
+        self.run_tick()
+        second = self.workspace.submit(self.b, "test", "independent test")
+        waiting, release, started = threading.Event(), threading.Event(), threading.Event()
+        original_start = self.runtime.start
+        original_state = self.runtime.state
+
+        def state(job):
+            if job["id"] == first["id"]:
+                waiting.set()
+                release.wait(8)
+            return original_state(job)
+
+        def start(job):
+            original_start(job)
+            if job["id"] == second["id"]:
+                started.set()
+
+        with (
+            patch.object(self.runtime, "state", side_effect=state),
+            patch.object(self.runtime, "start", side_effect=start),
+            ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            tick = executor.submit(self.run_tick)
+            try:
+                self.assertTrue(waiting.wait(4))
+                self.assertTrue(started.wait(4))
+            finally:
+                release.set()
+            tick.result(timeout=10)
+
+    def test_legacy_docker_volume_keeps_its_storage_on_reconfigure(self):
+        cfg = copy.deepcopy(self.config)
+        cfg["presets"]["dev"]["components"]["web"]["data"] = "/data"
+        self.workspace.configure(self.a, cfg)
+        with self.workspace.db() as db:
+            row = db.execute(
+                "SELECT config FROM presets WHERE profile='alpha' AND name='dev'"
+            ).fetchone()
+            legacy = json.loads(row["config"])
+            legacy["components"]["web"].pop("data_scope")
+            db.execute(
+                "UPDATE presets SET config=? WHERE profile='alpha' AND name='dev'",
+                (json.dumps(legacy),),
+            )
+        self.workspace.configure(self.a, cfg)
+        job = self.workspace.submit(self.a, "dev")
+        with self.workspace.db() as db:
+            model = compose_model(entry(self.workspace.find(db, self.a, job["id"])))
+        self.assertEqual(model["services"]["web"]["volumes"][0]["type"], "volume")
+        self.assertEqual(self.workspace.volumes(self.a)["volumes"][0]["storage"], "legacy-docker")
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux workspace path enforcement")
+    def test_project_volume_cannot_follow_external_symlink(self):
+        root = Path(self.a["root"])
+        outside = self.root / "outside"
+        outside.mkdir()
+        root.joinpath(".local").symlink_to(outside, target_is_directory=True)
+        directory = volume_path(root, "alpha", "dev", "db")
+        with self.assertRaises((OSError, ValueError)):
+            checked_directory(root, directory, create=True)
+        self.assertEqual(list(outside.iterdir()), [])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "Linux workspace path enforcement")
+    def test_project_volume_requires_a_git_exclude_rule(self):
+        root = Path(self.a["root"])
+        (root / ".gitignore").unlink()
+        directory = volume_path(root, "alpha", "dev", "db")
+        with self.assertRaises(ValueError):
+            checked_directory(root, directory, create=True)
+        self.assertFalse(directory.exists())
+        (root / ".gitignore").write_text(".local/\n", encoding="utf-8")
+        self.assertEqual(checked_directory(root, directory, create=True), directory)
+
+    def test_k3s_pvc_must_be_bound_to_the_exact_project_directory(self):
+        directory = self.root / "pv"
+        directory.mkdir()
+        workload = {"preset": {"namespace": "joongi-alpha"}}
+        claim = {
+            "metadata": {"uid": "pvc-id"},
+            "spec": {"volumeName": "fixture-pv"},
+            "status": {"phase": "Bound"},
+        }
+        volume = {
+            "metadata": {},
+            "spec": {
+                "claimRef": {"namespace": "joongi-alpha", "name": "database", "uid": "pvc-id"},
+                "local": {"path": str(directory)},
+                "persistentVolumeReclaimPolicy": "Retain",
+            },
+        }
+        runtime = Runtime()
+        with patch.object(runtime, "kube", side_effect=[json.dumps(claim), json.dumps(volume)]):
+            runtime.check_project_pvc(workload, "database", directory)
+        volume["spec"]["local"]["path"] = str(self.root / "outside")
+        with patch.object(runtime, "kube", side_effect=[json.dumps(claim), json.dumps(volume)]):
+            with self.assertRaises(ValueError):
+                runtime.check_project_pvc(workload, "database", directory)
+
+    @unittest.skipUnless(os.getenv("JOONGI_TEST_WORKSPACE_DOCKER"), "local CPU-only Docker smoke")
+    def test_real_compose_cpu_only(self):
+        image = os.environ["JOONGI_TEST_WORKSPACE_DOCKER"]
+        real = Runtime()
+        config = {
+            "presets": {
+                "dev": {
+                    "backend": "compose",
+                    "kind": "service",
+                    "components": {
+                        "holder": {
+                            "image": image,
+                            "command": [
+                                "/bin/sh",
+                                "-c",
+                                "printf data > /data/marker; exec /bin/sleep 60",
+                            ],
+                            "cpu_millicores": 100,
+                            "memory_mib": 64,
+                            "data": "/data",
+                        }
+                    },
+                },
+                "test": {
+                    "backend": "compose",
+                    "kind": "job",
+                    "components": {
+                        "verify": {
+                            "image": image,
+                            "command": ["/bin/echo", "cpu-only-ok"],
+                            "cpu_millicores": 100,
+                            "memory_mib": 64,
+                        }
+                    },
+                },
+            },
+        }
+        self.workspace.configure(self.a, config)
+        self.workspace.configure(self.b, {"presets": {"test": config["presets"]["test"]}})
+        dev = self.workspace.submit(self.a, "dev")
+        job = self.workspace.submit(self.b, "test")
+        with self.workspace.db() as db:
+            entries = [
+                entry(self.workspace.find(db, project, item["id"]))
+                for project, item in ((self.a, dev), (self.b, job))
+            ]
+        directory = volume_path(Path(self.a["root"]), "alpha", "dev", "holder")
+        docker = ["docker", "--host", "unix:///var/run/docker.sock"]
+
+        def host_config(workload_id):
+            container = subprocess.check_output(
+                [*docker, "ps", "-aq", "--filter", f"label={LABEL}={workload_id}"], text=True
+            ).strip()
+            return json.loads(
+                subprocess.check_output(
+                    [*docker, "inspect", "--format", "{{json .HostConfig}}", container]
+                )
+            )
+
+        try:
+            tick(self.workspace, real, sample())
+            tick(self.workspace, real, sample())
+            self.assertEqual(host_config(job["id"])["NetworkMode"], "none")
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                tick(self.workspace, real, sample())
+                outcome = self.workspace.status(self.b, job["id"])
+                if outcome["state"] == "succeeded":
+                    break
+                time.sleep(0.25)
+            self.assertEqual(self.status(dev)["state"], "running", self.status(dev))
+            self.assertEqual(outcome["state"], "succeeded", outcome)
+            self.assertIn("cpu-only-ok", outcome["log"])
+            limits = host_config(dev["id"])
+            self.assertEqual(limits["NanoCpus"], 100_000_000)
+            self.assertEqual(limits["Memory"], 64 * 1024**2)
+            self.assertEqual(limits["Mounts"][0]["Type"], "bind")
+            self.assertEqual(limits["Mounts"][0]["Source"], str(directory))
+            self.assertTrue(self.workspace.volumes(self.a)["volumes"][0]["workspace_active"])
+            self.workspace.stop(self.a, dev["id"])
+            tick(self.workspace, real, sample())
+            self.assertEqual(self.status(dev)["state"], "stopped")
+            self.assertEqual((directory / "marker").read_text(), "data")
+            self.assertFalse(self.workspace.volumes(self.a)["volumes"][0]["workspace_active"])
+        finally:
+            for workload in entries:
+                real.stop(workload)
+
+
+class WorkspaceHttpSecurity(unittest.TestCase):
+    setUp = test_hub.HttpHubTest.setUp
+    request = test_hub.HttpHubTest.request
+
+    def test_project_bearer_cannot_stop_another_project_or_use_owner_api(self):
+        config = {
+            "presets": {
+                "verify": {
+                    "backend": "compose",
+                    "kind": "job",
+                    "components": {"test": {"image": "fixture:v1"}},
+                }
+            }
+        }
+        for name in ("alpha", "beta"):
+            path = self.directory / name
+            path.mkdir()
+            project = self.hub.projects.put({"id": name, "root": str(path)})
+            self.hub.workspace.configure(project, config)
+        alpha = self.hub.projects.get("alpha")
+        job = self.hub.workspace.submit(alpha, "verify")
+        token = local_token(self.hub.state_dir, "beta")
+        body = {"id": job["id"]}
+        status, _, _ = self.request("POST", "/api/v1/workspace/stop", body, {"X-Hub-Token": token})
+        self.assertEqual(status, 403)
+        status, _, _ = self.request(
+            "POST", "/api/v1/workspace/pause", {"paused": True}, {"X-Hub-Token": token}
+        )
+        self.assertEqual(status, 403)
+        status, _, _ = self.request(
+            "POST", "/api/v1/context/revoke", {"id": "sample"}, {"X-Hub-Token": token}
+        )
+        self.assertEqual(status, 403)
+        status, _, _ = self.request("GET", "/api/v1/workspace/files", None, {"X-Hub-Token": token})
+        self.assertEqual(status, 403)
+        status, _, raw = self.request(
+            "POST",
+            "/mcp/projects/beta",
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": NAMES[2],
+                    "arguments": body,
+                    "_meta": {"io.modelcontextprotocol/protocolVersion": MODERN},
+                },
+            },
+            {"Authorization": "Bearer " + token},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["error"]["code"], -32602)
+        self.assertEqual(self.hub.workspace.status(alpha, job["id"])["state"], "queued")

@@ -6,6 +6,16 @@
 기존 [도입 조사](../../refs/research/2026-11-11-awesome-shelf-integrations.md)와
 [클라이언트별 도구 로딩 측정](../../refs/research/2026-11-11-client-tool-loading-evaluation.md)을 함께 본다.
 
+## 여러 프로젝트의 로컬 개발 환경 관리
+
+현재 기능과 설치 방법은 [로컬 개발 환경 실행과 정리](../operations/18-local-workspaces.md)를 참고한다.
+
+- Hub 밖에서 시작한 Compose 스택과 k3s 워크로드를 목록에 추가하고, 기존 리소스를 넘겨받는 절차를 검토한다. 여러 호스트를 쓰는 Docker Swarm은 별도 실행 대상으로 본다.
+- 테스트용 의존 서비스와 파일 산출물을 작업 ID에 연결한다. 수집 대상·용량·보존 기한을 지정하고, 사용자가 생성한 데이터를 기본 보호한다.
+- 컨테이너·Pod별 상세 상태와 로그, 서비스 준비 상태와 실행 종료 예정 시각을 작업 상세 화면에서 확인한다.
+- 공유 빌더에 속한 캐시 사용량을 표시하고 정리 전 예상 회수량과 보호 대상을 보여 준다. k3s 노드 이미지 보존은 kubelet 정책과 함께 검토한다. [BuildKit 캐시 정리](https://docs.docker.com/build/cache/garbage-collection/) · [Kubernetes 정리](https://kubernetes.io/docs/concepts/architecture/garbage-collection/)
+- WSL·Windows 저장소가 부족한 원인을 볼륨별로 표시한다. VHDX 축소와 배포판 종료는 별도 유지보수로 남긴다. [WSL 디스크 공간](https://learn.microsoft.com/en-us/windows/wsl/disk-space)
+
 ## 외부 지침·검수 도구
 
 | 후보 | 확인한 제공 방식 | 판단·다음 단계 |

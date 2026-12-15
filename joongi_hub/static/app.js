@@ -78,6 +78,7 @@ const labels = {
   skills: '스킬 라이브러리',
   connections: 'MCP 연결',
   tasks: '실행 작업',
+  context: '프로젝트 자료',
   compatibility: '지원 범위',
 };
 function el(tag, props = {}, ...children) {
@@ -201,11 +202,14 @@ async function load({ quiet = false } = {}) {
       render();
       page.dataset.profile = activeProfile;
       if (currentView === 'connections') run(refreshApprovalPanel);
-    } else if (
-      currentView === 'tasks' &&
-      !['TEXTAREA', 'INPUT', 'SELECT'].includes(document.activeElement?.tagName)
-    )
-      renderTasks();
+    } else if (currentView === 'tasks') {
+      const live = $('#workspace-live');
+      if (live && !live.querySelector('details[open]') && !live.contains(document.activeElement))
+        live.replaceChildren(...workspaceLive(state.workspace_runs));
+      const tasks = $('#mcp-task-list');
+      if (tasks && !tasks.querySelector('details[open]') && !tasks.contains(document.activeElement))
+        tasks.replaceChildren(mcpTaskList());
+    }
   } catch (error) {
     if (id !== loadCounter) return;
     $('#hub-status').textContent = '연결을 확인하세요';
@@ -276,7 +280,7 @@ function render() {
     catalogSearch = replacement;
     catalogProfile = activeProfile;
   }
-  catalogSearch.hidden = workspaceStatus !== 'ready';
+  catalogSearch.hidden = workspaceStatus !== 'ready' || ['tasks', 'context'].includes(currentView);
   if (workspaceStatus !== 'ready') {
     renderedView = '';
     page.removeAttribute('data-profile');
@@ -302,6 +306,7 @@ function render() {
     skills: renderSkills,
     connections: renderConnections,
     tasks: renderTasks,
+    context: renderProjectContext,
     compatibility: renderCompatibility,
   })[currentView]();
   if (state.storage?.temporary)
@@ -2419,7 +2424,7 @@ function renderCallPanel(selection) {
   });
   args.focus();
 }
-function renderTasks() {
+function mcpTaskList() {
   const statuses = {
     working: ['실행 중', 'warning'],
     input_required: ['입력 대기', 'warning'],
@@ -2477,39 +2482,55 @@ function renderTasks() {
       ),
     );
   });
-  replacePage(
-    title(
-      '실행 작업',
-      '백그라운드 실행 상태와 결과를 확인하세요. 실행 중에는 자동으로 갱신됩니다.',
-    ),
-    rows.length
-      ? el(
-          'div',
-          { class: 'table-wrap' },
+  return rows.length
+    ? el(
+        'div',
+        { class: 'table-wrap' },
+        el(
+          'table',
+          {},
           el(
-            'table',
+            'thead',
             {},
             el(
-              'thead',
+              'tr',
               {},
-              el(
-                'tr',
-                {},
-                ['작업', '상태', '생성 시간', '결과 / 동작'].map((s) =>
-                  el('th', { scope: 'col' }, s),
-                ),
+              ['작업', '상태', '생성 시간', '결과 / 동작'].map((s) =>
+                el('th', { scope: 'col' }, s),
               ),
             ),
-            el('tbody', {}, rows),
           ),
-        )
-      : empty(
-          '아직 실행 작업이 없습니다',
-          'MCP 도구를 백그라운드 작업으로 실행하면 진행 상태와 결과가 여기에 표시됩니다.',
-          button('도구 찾기 →', () => navigate('connections')),
+          el('tbody', {}, rows),
         ),
+      )
+    : empty(
+        '아직 실행 작업이 없습니다',
+        'MCP 도구를 백그라운드 작업으로 실행하면 진행 상태와 결과가 여기에 표시됩니다.',
+        button('도구 찾기 →', () => navigate('connections')),
+      );
+}
+const { workspaceRuns, workspaceLive, renderProjectContext } = window.createProjectViews({
+  el,
+  badge,
+  button,
+  api,
+  run,
+  load,
+  showNotice,
+  title,
+  replacePage,
+  getProfile: () => activeProfile,
+  getProjects: () => projects,
+});
+
+function renderTasks() {
+  replacePage(
+    title('실행 작업', '프로젝트 환경과 테스트를 실행하고 백그라운드 작업을 확인하세요.'),
+    workspaceRuns(state.workspace_runs),
+    el('section', { class: 'section', id: 'mcp-task-list' }, mcpTaskList()),
   );
 }
+
 function taskInput(task) {
   const requests = task.inputRequests || {};
   const sample = Object.fromEntries(

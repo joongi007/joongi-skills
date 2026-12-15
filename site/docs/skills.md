@@ -39,6 +39,8 @@ joongi-hub workflow context --task transport --query "stdio 연결"
 
 `transport`와 검색어는 실제 작업에 맞춰 바꾸세요. 결과에 위키 경로가 나오면 파일을 열어 현재 코드와 기준 문서에 대조합니다. 공유 위키는 `docs/wiki/`, 개인 위키는 `.local/wiki/`에 둡니다. CLI가 PATH에 없다면 [운영체제별 Hub 실행 경로](install.md#관리-명령)를 사용하세요.
 
+현재 대화와 코드에 필요한 근거가 있으면 위키를 건너뛰어도 됩니다. 세션을 재개하거나 다른 프로젝트의 설계 결정이 필요할 때 찾으세요. 예를 들어 API 프로젝트에서 인증 계약을 공유했다면 웹 프로젝트에서 **“공유된 인증 설계 근거를 찾아줘”**라고 요청할 수 있습니다. [프로젝트 간 위키 공유](https://github.com/joongi007/joongi-skills/blob/main/docs/development/08-workflow-context.md#다른-프로젝트에-설계-근거-공유하기)
+
 계속 같은 흐름을 쓰고 싶다면 “프로젝트 지침에 넣을 문구를 먼저 보여줘”라고 요청하세요. 에이전트가 `AGENTS.md` 또는 `CLAUDE.md` 변경안을 보여 주면, 파일에 반영할지 선택할 수 있습니다. [체크포인트·위키·로컬 용량 관리](https://github.com/joongi007/joongi-skills/blob/main/docs/development/08-workflow-context.md)
 
 ## Codex Security를 사용할 때

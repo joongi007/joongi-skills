@@ -1,0 +1,607 @@
+"""Local workload adapters and passive admission samples."""
+
+import json
+import os
+import re
+import selectors
+import shutil
+import subprocess
+import tempfile
+import time
+from datetime import datetime, timezone
+from hashlib import sha256
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from joongi_hub._vendor import yaml
+from joongi_hub.workspace_volumes import checked_directory, require_ignored, volume_path
+
+MIB = 1024**2
+LABEL = "io.joongi.workspace"
+
+
+def run(args, payload=None, timeout=20, limit=256 * 1024):
+    with tempfile.TemporaryFile() as source:
+        if payload is not None:
+            source.write(json.dumps(payload).encode())
+            source.seek(0)
+        environment = {
+            key: value
+            for key, value in os.environ.items()
+            if key not in {"DOCKER_HOST", "DOCKER_CONTEXT"}
+        }
+        if args[0] == "kubectl":
+            environment = {
+                key: value
+                for key, value in environment.items()
+                if key.upper() not in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}
+            }
+            environment.update(KUBERC="off", KUBECTL_KUBERC="false")
+        with (
+            subprocess.Popen(
+                args,
+                stdin=source if payload is not None else subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                env=environment,
+            ) as started,
+            selectors.DefaultSelector() as waiting,
+        ):
+            deadline = time.monotonic() + timeout
+            data = bytearray()
+            try:
+                waiting.register(started.stdout, selectors.EVENT_READ)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or not waiting.select(remaining):
+                        raise subprocess.TimeoutExpired(args, timeout)
+                    part = os.read(started.stdout.fileno(), min(16384, limit + 1 - len(data)))
+                    if not part:
+                        break
+                    data.extend(part)
+                    if len(data) > limit:
+                        raise ValueError("런타임 응답 한도를 초과했습니다.")
+                status = started.wait(max(0, deadline - time.monotonic()))
+                if status:
+                    raise subprocess.CalledProcessError(status, args)
+            except BaseException:
+                if started.poll() is None:
+                    started.kill()
+                raise
+        encoding = "utf-16-le" if b"\0" in data[:24] else "utf-8-sig"
+        return data.decode(encoding).lstrip("\ufeff").strip()
+
+
+def kube_credentials(path, context, namespace, expected=None):
+    """Compile one verified local context with self-contained credentials."""
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("읽을 수 있는 전용 kubeconfig를 지정하세요.")
+    with path.open("rb") as stream:
+        data = stream.read(65537)
+    if len(data) > 65536:
+        raise ValueError("전용 kubeconfig는 64KiB까지 지원합니다.")
+    digest = sha256(data).hexdigest()
+    if expected is not None and digest != expected:
+        raise ValueError("등록된 kubeconfig가 변경되었습니다.")
+    try:
+        config = yaml.safe_load(data)
+        selected = next(row["context"] for row in config["contexts"] if row["name"] == context)
+        cluster = next(
+            row["cluster"] for row in config["clusters"] if row["name"] == selected["cluster"]
+        )
+        user = next(row["user"] for row in config["users"] if row["name"] == selected["user"])
+        server = urlsplit(cluster["server"])
+    except (
+        AttributeError,
+        KeyError,
+        TypeError,
+        ValueError,
+        StopIteration,
+        RecursionError,
+        yaml.YAMLError,
+    ):
+        raise ValueError("전용 kubeconfig의 context·cluster·user 설정을 확인하세요.") from None
+    if (
+        server.scheme != "https"
+        or server.hostname not in {"localhost", "127.0.0.1", "::1"}
+        or server.username is not None
+        or server.path not in {"", "/"}
+        or server.query
+        or server.fragment
+        or set(cluster) - {"server", "certificate-authority-data", "tls-server-name"}
+    ):
+        raise ValueError("k3s에는 TLS를 검증하는 loopback HTTPS 클러스터를 지정하세요.")
+    if selected.get("namespace") != namespace:
+        raise ValueError("kubeconfig context의 namespace를 전용 namespace와 일치시키세요.")
+    fields = set(user)
+    if fields not in ({"token"}, {"client-certificate-data", "client-key-data"}) or not all(
+        isinstance(value, str) and value.strip() for value in user.values()
+    ):
+        raise ValueError(
+            "kubeconfig에는 인라인 토큰 또는 인라인 클라이언트 인증서와 키를 사용하세요."
+        )
+    # Hand kubectl only the parsed context, not the original file, references or runtime hooks.
+    minimal = {
+        "apiVersion": "v1",
+        "kind": "Config",
+        "current-context": context,
+        "contexts": [
+            {
+                "name": context,
+                "context": {
+                    "cluster": "workspace",
+                    "user": "workspace",
+                    "namespace": namespace,
+                },
+            }
+        ],
+        "clusters": [{"name": "workspace", "cluster": cluster}],
+        "users": [{"name": "workspace", "user": user}],
+    }
+    return digest, minimal
+
+
+def host_sample(directory, policy):
+    disks = [directory, *map(Path, policy["storage_paths"])]
+    linux_disk = min(shutil.disk_usage(path).free // MIB for path in disks)
+    wsl = "microsoft" in os.uname().release.lower() if hasattr(os, "uname") else False
+    memory = None
+    gpu = "unknown"
+    if Path("/proc/meminfo").is_file():
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                memory = int(line.split()[1]) // 1024
+                break
+    cpu = max(
+        0,
+        round(
+            ((os.cpu_count() or 1) - (os.getloadavg()[0] if hasattr(os, "getloadavg") else 0))
+            * 1000
+        ),
+    )
+    if wsl:
+        try:
+            if not policy["windows_drives"]:
+                raise ValueError("확인할 Windows 드라이브가 비어 있습니다.")
+            windows = json.loads(
+                run(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "$os=Get-CimInstance Win32_OperatingSystem;"
+                        "$p=Get-CimInstance Win32_Processor;"
+                        "@{memory_mib=[int]($os.FreePhysicalMemory/1024);"
+                        "cpu_millicores=[int](($p|ForEach-Object{"
+                        "$_.NumberOfLogicalProcessors*(100-$_.LoadPercentage)*10"
+                        "}|Measure-Object -Sum).Sum);"
+                        "disks=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' |"
+                        "ForEach-Object{@{id=$_.DeviceID;free_mib=[long]($_.FreeSpace/1MB)}})"
+                        "}|ConvertTo-Json -Depth 4 -Compress",
+                    ],
+                    timeout=8,
+                )
+            )
+            volumes = {d["id"]: d["free_mib"] for d in windows["disks"]}
+            linux_disk = min(linux_disk, *(volumes[d] for d in policy["windows_drives"]))
+            memory = (
+                min(memory, windows["memory_mib"]) if memory is not None else windows["memory_mib"]
+            )
+            cpu = min(cpu, windows["cpu_millicores"])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            return {
+                "sampled_at": time.time(),
+                "error": "windows_capacity_unknown",
+                "gpu": "unknown",
+            }
+        if policy["gpu_slots"]:
+            try:
+                busy = run(
+                    [
+                        "powershell.exe",
+                        "-NoProfile",
+                        "-NonInteractive",
+                        "-Command",
+                        "$e=@(Get-CimInstance "
+                        "Win32_PerfFormattedData_GPUPerformanceCounters_GPUEngine"
+                        " -ErrorAction Stop); if(-not $e){exit 1};"
+                        "$e|Group-Object { $_.Name -replace '^pid_[0-9]+_', '' } |"
+                        "ForEach-Object{($_.Group|Measure-Object UtilizationPercentage -Sum).Sum}|"
+                        "Measure-Object -Maximum|Select-Object -ExpandProperty Maximum",
+                    ],
+                    timeout=8,
+                )
+                gpu = max(0, min(100, int(float(busy))))
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+    elif memory is None and hasattr(os, "sysconf"):
+        try:
+            memory = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // MIB
+        except (OSError, ValueError):
+            pass
+    return {
+        "sampled_at": time.time(),
+        "cpu_millicores": cpu,
+        "memory_mib": memory,
+        "disk_mib": linux_disk,
+        "gpu": gpu,
+    }
+
+
+def compose_model(entry, check_source=True):
+    services = {}
+    volumes = {}
+    preset = entry["preset"]
+    for name, unit in preset["components"].items():
+        service = {
+            "image": unit["image"],
+            "pull_policy": "never",
+            "read_only": True,
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "cpus": unit["cpu_millicores"] / 1000,
+            "mem_limit": f"{unit['memory_mib']}m",
+            "memswap_limit": f"{unit['memory_mib']}m",
+            "pids_limit": 256,
+            "volumes": [],
+            "tmpfs": ["/tmp:size=64m"],
+            "logging": {"driver": "json-file", "options": {"max-size": "2m", "max-file": "2"}},
+            "labels": {LABEL: entry["id"]},
+        }
+        if unit.get("command"):
+            service["entrypoint"] = [value.replace("$", "$$") for value in unit["command"]]
+            service["command"] = []
+        if unit.get("environment"):
+            service["environment"] = {
+                key: value.replace("$", "$$") for key, value in unit["environment"].items()
+            }
+        if preset.get("gpu"):
+            service["gpus"] = "all"
+        if preset.get("network", "none" if preset["kind"] == "job" else "default") == "none":
+            service["network_mode"] = "none"
+        if unit.get("host_port"):
+            service["ports"] = [f"127.0.0.1:{unit['host_port']}:{unit['port']}"]
+        if unit.get("source"):
+            source = Path(entry["root"]) / unit["source"]
+            if check_source and (source.resolve() != source or not source.is_dir()):
+                raise ValueError("등록한 소스 경로가 변경되었습니다.")
+            service["volumes"].append(
+                {
+                    "type": "bind",
+                    "source": str(source).replace("$", "$$"),
+                    "target": "/workspace",
+                    "read_only": True,
+                    "bind": {"create_host_path": False},
+                }
+            )
+            service["working_dir"] = "/workspace"
+        if unit.get("data"):
+            if unit.get("data_scope") == "project":
+                local = volume_path(entry["root"], entry["profile"], entry["name"], name)
+                if hasattr(os, "getuid") and os.getuid() != 0:
+                    service["user"] = f"{os.getuid()}:{os.getgid()}"
+                service["volumes"].append(
+                    {
+                        "type": "bind",
+                        "source": str(local).replace("$", "$$"),
+                        "target": unit["data"],
+                        "bind": {"create_host_path": False},
+                    }
+                )
+            else:
+                key = entry["volume_prefix"] + "-" + name
+                volumes[name] = {"name": key}
+                service["volumes"].append(
+                    {"type": "volume", "source": name, "target": unit["data"]}
+                )
+        services[name] = service
+    return {"services": services, "volumes": volumes}
+
+
+def kubernetes_model(entry):
+    preset = entry["preset"]
+    objects = []
+    for name, unit in preset["components"].items():
+        identity = f"jh-{entry['id']}-{name}"
+        labels = {LABEL: entry["id"], "app.kubernetes.io/name": identity}
+        metadata = {"name": identity, "namespace": preset["namespace"], "labels": labels}
+        limits = {
+            "cpu": f"{unit['cpu_millicores']}m",
+            "memory": f"{unit['memory_mib']}Mi",
+            "ephemeral-storage": f"{preset['disk_mib']}Mi",
+        }
+        if preset.get("gpu"):
+            limits["nvidia.com/gpu"] = "1"
+        container = {
+            "name": name,
+            "image": unit["image"],
+            "imagePullPolicy": "IfNotPresent",
+            "resources": {"requests": limits, "limits": limits},
+            "securityContext": {
+                "allowPrivilegeEscalation": False,
+                "readOnlyRootFilesystem": True,
+                "capabilities": {"drop": ["ALL"]},
+                "runAsNonRoot": True,
+                "runAsUser": 1000,
+            },
+            "volumeMounts": [{"name": "scratch", "mountPath": "/tmp"}],
+        }
+        pod = {
+            "automountServiceAccountToken": False,
+            "enableServiceLinks": False,
+            "securityContext": {"seccompProfile": {"type": "RuntimeDefault"}},
+            "containers": [container],
+            "volumes": [{"name": "scratch", "emptyDir": {"sizeLimit": "64Mi"}}],
+        }
+        if unit.get("command"):
+            container["command"] = unit["command"]
+        if unit.get("environment"):
+            container["env"] = [
+                {"name": key, "value": value} for key, value in unit["environment"].items()
+            ]
+        if unit.get("data"):
+            container["volumeMounts"].append({"name": "data", "mountPath": unit["data"]})
+            pod["volumes"].append(
+                {"name": "data", "persistentVolumeClaim": {"claimName": unit["claim"]}}
+            )
+        if unit.get("port"):
+            port = unit["port"]
+            container["ports"] = [{"containerPort": port}]
+            if preset["kind"] == "service":
+                container["readinessProbe"] = {"tcpSocket": {"port": port}, "periodSeconds": 2}
+                objects.append(
+                    {
+                        "apiVersion": "v1",
+                        "kind": "Service",
+                        "metadata": metadata,
+                        "spec": {"selector": labels, "ports": [{"port": port, "targetPort": port}]},
+                    }
+                )
+        template = {"metadata": {"labels": labels}, "spec": pod}
+        if preset["kind"] == "job":
+            pod["restartPolicy"] = "Never"
+            objects.append(
+                {
+                    "apiVersion": "batch/v1",
+                    "kind": "Job",
+                    "metadata": metadata,
+                    "spec": {
+                        "template": template,
+                        "backoffLimit": 0,
+                        "activeDeadlineSeconds": preset["seconds"],
+                    },
+                }
+            )
+        else:
+            objects.append(
+                {
+                    "apiVersion": "apps/v1",
+                    "kind": "Deployment",
+                    "metadata": metadata,
+                    "spec": {
+                        "selector": {"matchLabels": labels},
+                        "template": template,
+                        "replicas": 1,
+                    },
+                }
+            )
+    return {"apiVersion": "v1", "kind": "List", "items": objects}
+
+
+class Runtime:
+    def __init__(self, command=run):
+        self.command = command
+
+    def docker(self, entry, *args):
+        preset = entry["preset"]
+        return self.command(
+            [
+                "docker",
+                "--host",
+                "unix://" + preset["docker_socket"],
+                "compose",
+                "--project-name",
+                "jh-" + entry["id"],
+                "--env-file",
+                os.devnull,
+                "--project-directory",
+                entry["root"] if Path(entry["root"]).is_dir() else str(Path(os.devnull).parent),
+                "--file",
+                "-",
+                *args,
+            ],
+            compose_model(entry, check_source=args[0] == "up"),
+        )
+
+    def kube(self, entry, *args, payload=None):
+        preset = entry["preset"]
+        _, config = kube_credentials(
+            Path(preset["kubeconfig"]),
+            preset["context"],
+            preset["namespace"],
+            preset["kubeconfig_hash"],
+        )
+        with tempfile.TemporaryDirectory(prefix="joongi-kube-") as directory:
+            compiled = Path(directory) / "config.json"
+            descriptor = os.open(compiled, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+                json.dump(config, stream)
+            return self.command(
+                [
+                    "kubectl",
+                    "--kubeconfig",
+                    str(compiled),
+                    "--context",
+                    preset["context"],
+                    "--namespace",
+                    preset["namespace"],
+                    "--request-timeout=12s",
+                    *args,
+                ],
+                payload,
+            )
+
+    def start(self, entry):
+        preset = entry["preset"]
+        for name, unit in preset["components"].items():
+            if unit.get("data_scope") == "project":
+                root = Path(entry["root"])
+                target = volume_path(root, entry["profile"], entry["name"], name)
+                checked_directory(root, target, create=preset["backend"] == "compose")
+                if preset["backend"] == "k3s":
+                    require_ignored(root, target)
+                    self.check_project_pvc(entry, unit["claim"], target)
+        if entry["preset"]["backend"] == "compose":
+            self.docker(entry, "up", "--detach", "--no-build", "--pull", "never")
+        else:
+            self.kube(entry, "create", "-f", "-", payload=kubernetes_model(entry))
+
+    def check_project_pvc(self, entry, claim, target):
+        if not target.is_dir():
+            raise ValueError("로컬 PV 경로를 프로젝트에 먼저 준비하세요.")
+        pvc = json.loads(self.kube(entry, "get", "pvc", claim, "-o", "json"))
+        metadata, spec = pvc["metadata"], pvc["spec"]
+        volume_name = spec.get("volumeName", "")
+        if (
+            pvc["status"]["phase"] != "Bound"
+            or not isinstance(volume_name, str)
+            or not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", volume_name)
+            or metadata.get("deletionTimestamp")
+            or spec.get("volumeMode", "Filesystem") != "Filesystem"
+        ):
+            raise ValueError("프로젝트의 Filesystem PVC가 Bound 상태여야 합니다.")
+        pv = json.loads(self.kube(entry, "get", "pv", volume_name, "-o", "json"))
+        volume = pv["spec"]
+        reference = volume.get("claimRef", {})
+        if (
+            reference.get("namespace") != entry["preset"]["namespace"]
+            or reference.get("name") != claim
+            or reference.get("uid") != metadata["uid"]
+            or volume.get("local", {}).get("path") != str(target)
+            or volume.get("persistentVolumeReclaimPolicy") != "Retain"
+            or pv["metadata"].get("deletionTimestamp")
+        ):
+            raise ValueError("PVC는 이 프로젝트 경로의 Retain 로컬 PV에 연결해야 합니다.")
+
+    def state(self, entry):
+        preset = entry["preset"]
+        if preset["backend"] == "compose":
+            output = self.docker(entry, "ps", "--all", "--format", "json")
+            if not output:
+                return "missing"
+            items = (
+                json.loads(output)
+                if output.startswith("[")
+                else [json.loads(line) for line in output.splitlines()]
+            )
+            if not items:
+                return "missing"
+            if preset["kind"] == "job" and items[0]["State"] in {"exited", "dead"}:
+                return "succeeded" if items[0].get("ExitCode") == 0 else "failed"
+            if any(
+                i.get("State") in {"dead", "exited"} or i.get("Health") == "unhealthy"
+                for i in items
+            ):
+                return "failed"
+            if len(items) == len(preset["components"]) and all(
+                i.get("State") == "running" and i.get("Health") in {None, "", "healthy"}
+                for i in items
+            ):
+                return "running"
+            return "starting"
+        kind = "job" if preset["kind"] == "job" else "deployment"
+        found = json.loads(
+            self.kube(entry, "get", kind, "-l", f"{LABEL}={entry['id']}", "-o", "json")
+        )["items"]
+        if not found:
+            return "missing"
+        if kind == "job":
+            for condition in found[0].get("status", {}).get("conditions", []):
+                if condition["status"] == "True" and condition["type"] in {"Complete", "Failed"}:
+                    return "succeeded" if condition["type"] == "Complete" else "failed"
+            return "running" if found[0].get("status", {}).get("active") else "starting"
+        ready = len(found) == len(preset["components"]) and all(
+            obj.get("status", {}).get("availableReplicas", 0) == 1 for obj in found
+        )
+        return "running" if ready else "starting"
+
+    def stop(self, entry):
+        if entry["preset"]["backend"] == "compose":
+            self.docker(entry, "down", "--timeout", "5")
+        else:
+            self.kube(
+                entry,
+                "delete",
+                "deployment,job,service",
+                "-l",
+                f"{LABEL}={entry['id']}",
+                "--ignore-not-found",
+                "--timeout=10s",
+            )
+
+    def logs(self, entry):
+        if entry["preset"]["backend"] == "compose":
+            return self.docker(entry, "logs", "--no-color", "--tail", "80")
+        return self.kube(
+            entry, "logs", "-l", f"{LABEL}={entry['id']}", "--tail=40", "--limit-bytes=4096"
+        )
+
+    def clean(self, config, protected):
+        docker = ["docker", "--host", "unix://" + config["docker_socket"]]
+        if builder := config.get("builder"):
+            info = self.command([*docker, "buildx", "inspect", builder])
+            if not any(
+                line.split() == ["Driver:", "docker-container"] for line in info.splitlines()
+            ):
+                raise ValueError("전용 docker-container BuildKit 빌더를 확인하세요.")
+            self.command(
+                [
+                    *docker,
+                    "buildx",
+                    "--builder",
+                    builder,
+                    "prune",
+                    "--force",
+                    "--max-used-space",
+                    f"{config.get('cache_mib', 8192)}MiB",
+                ],
+                timeout=45,
+            )
+        if not config.get("images_after_days"):
+            return 0
+        images = self.command(
+            [
+                *docker,
+                "image",
+                "ls",
+                "--quiet",
+                "--no-trunc",
+                "--filter",
+                "dangling=true",
+                "--filter",
+                f"label={LABEL}.prunable=true",
+            ]
+        ).splitlines()
+        removed = 0
+        cutoff = time.time() - config["images_after_days"] * 86400
+        for identity in sorted(set(images))[:32]:
+            detail = json.loads(self.command([*docker, "image", "inspect", identity]))[0]
+            labels = detail.get("Config", {}).get("Labels") or {}
+            if (
+                labels.get(LABEL + ".prunable") != "true"
+                or detail.get("RepoTags")
+                or detail.get("RepoDigests")
+            ):
+                continue
+            if identity in protected or identity.removeprefix("sha256:") in protected:
+                continue
+            created = datetime.fromisoformat(detail["Created"][:19]).replace(tzinfo=timezone.utc)
+            if created.timestamp() < cutoff:
+                try:
+                    self.command([*docker, "image", "rm", identity])
+                except subprocess.CalledProcessError:
+                    # The daemon rejects deletion if another workload began using the image.
+                    continue
+                removed += 1
+        return removed
