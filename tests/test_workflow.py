@@ -63,9 +63,54 @@ class WorkflowCatalogTest(unittest.TestCase):
                         "params": {"name": "hub_search", "arguments": {"query": query}},
                     }
                     for identity, query in enumerate(
-                        ("장기 기억", "기존 작업 이어서", "왜 이렇게 설계했지"), start=4
+                        (
+                            "장기 기억",
+                            "기존 작업 이어서",
+                            "왜 이렇게 설계했지",
+                            "로봇 알고리즘 도구",
+                            "Godot 2D 게임 스프라이트",
+                            "MLflow 모델 평가",
+                            "robotics sensor calibration",
+                            "Maya Houdini",
+                            "Unreal Unity",
+                            "Gazebo Altium",
+                        ),
+                        start=4,
                     )
                 ],
+                {
+                    "id": 14,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "hub_read_skill",
+                        "arguments": {
+                            "name": "development-workflows",
+                            "path": "references/toolkits-robotics.md",
+                        },
+                    },
+                },
+                *[
+                    {
+                        "id": identity,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "hub_read_skill",
+                            "arguments": {
+                                "name": "development-workflows",
+                                "path": f"references/toolkits{suffix}.md",
+                            },
+                        },
+                    }
+                    for identity, suffix in enumerate(("", "-visual", "-software"), start=16)
+                ],
+                {
+                    "id": 15,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "hub_search",
+                        "arguments": {"query": "절차형 3D 오브젝트"},
+                    },
+                },
             ]
             result = subprocess.run(
                 [
@@ -91,15 +136,23 @@ class WorkflowCatalogTest(unittest.TestCase):
         responses = {
             message["id"]: message for message in map(json.loads, result.stdout.splitlines())
         }
-        for identity in range(1, 7):
+        for identity in range(1, 19):
             self.assertIn("result", responses[identity], responses[identity])
             self.assertFalse(responses[identity]["result"].get("isError"), responses[identity])
         self.assertIn("development-workflows", json.dumps(responses[2]))
         self.assertIn("workflow context", json.dumps(responses[3]))
         self.assertIn("workflow instructions", json.dumps(responses[3]))
-        for identity in (2, 4, 5, 6):
+        for identity in (2, *range(4, 14)):
             hits = json.loads(responses[identity]["result"]["content"][0]["text"])
             self.assertEqual(hits[0]["name"], "development-workflows")
+        contents = json.loads(responses[14]["result"]["content"][0]["text"])
+        self.assertIn("MuJoCo", contents["content"])
+        self.assertIn("Altium Designer", contents["content"])
+        for identity, expected in enumerate(("hub_list_servers", "Maya", "DuckDB"), start=16):
+            body = json.loads(responses[identity]["result"]["content"][0]["text"])
+            self.assertIn(expected, body["content"])
+        existing = json.loads(responses[15]["result"]["content"][0]["text"])
+        self.assertEqual(existing[0]["name"], "building-procedural-3d")
 
 
 @unittest.skipUnless(shutil.which("git"), "git required")

@@ -1,6 +1,6 @@
 ---
 name: development-workflows
-description: 개발 방식 선택과 세션 재개에 사용한다. Joongi 개발 가이드, BMAD의 PRD·기획, Superpowers의 TDD·리뷰·병렬 worktree를 비교한다. 프로젝트 위키에서 설계 근거를 찾거나 세션 메모를 이어받을 때 사용한다.
+description: 개발 방식 선택과 세션 재개에 사용한다. Joongi 개발 가이드, BMAD의 PRD·기획, Superpowers의 TDD·리뷰·병렬 worktree를 비교한다. 프로젝트 위키에서 설계 근거를 찾거나 세션 메모를 이어받을 때 사용한다. 게임·웹·AI·로봇 작업에 필요한 도구 조합과 위임 기준도 찾을 수 있다.
 ---
 
 # 개발 방식 선택과 작업 재개
@@ -10,6 +10,13 @@ description: 개발 방식 선택과 세션 재개에 사용한다. Joongi 개�
 | 기존 코드 수정, 프로젝트 위키 전략·출처·세션 인계·Git worktree·지침 제안 | `references/joongi.md` |
 | 요구사항 합의, PRD·UX·아키텍처 | `references/bmad.md` |
 | 브레인스토밍, TDD·리뷰, 서브에이전트 | `references/superpowers.md` |
+| 직군별 도구 찾기, 작업에 필요한 MCP·CLI·스킬 선택, 도구를 포함한 작업 위임 | `references/toolkits.md` |
+| 3D 모델링, 2D·3D 게임, UI 개발과 UX 검수 | `references/toolkits-visual.md` |
+| 백엔드·AI·데이터·QA·운영·기술 문서 작업 | `references/toolkits-software.md` |
+| 로봇 하드웨어·알고리즘, 시뮬레이션과 센서 보정 | `references/toolkits-robotics.md` |
+
+도구를 찾을 때는 사용자가 지정한 도구와 프로젝트 원본·빌드 설정을 먼저 확인한다. 해당 분야의
+참조만 읽고, 기존에 쓸 수 있는 도구와 별도 설치·연결이 필요한 후보를 구분한다.
 
 기존 프로젝트 지침과 사용자가 선택한 개발 방식을 우선한다. 여러 방법의 절차를 한 작업에
 일괄 적용하지 않는다. 구현 중 기술 판단은 필요한 경우 `engineering-playbook`의 해당 주제를 확인한다.

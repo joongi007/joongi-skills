@@ -60,7 +60,7 @@ Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설
 
 | 스킬 | 사용할 때 |
 |---|---|
-| [development-workflows](skills/development-workflows/SKILL.md) | 개발 방식 선택, 프로젝트 위키 검색, 이전 작업 이어받기 |
+| [development-workflows](skills/development-workflows/SKILL.md) | [작업별 도구 선택](skills/development-workflows/references/toolkits.md), 개발 방식 선택, 프로젝트 위키 검색, 이전 작업 이어받기 |
 | [engineering-playbook](skills/engineering-playbook/SKILL.md) | 개발 전반의 판단 기준과 Codex Security CLI 검수 절차 |
 | [usual-korean](skills/usual-korean/SKILL.md) | 자연스러운 한국어와 기술 용어 선택 |
 | [applying-design-systems](skills/applying-design-systems/SKILL.md) | 기존 토큰 활용·디자인 명세 선택·UX 검토 |
