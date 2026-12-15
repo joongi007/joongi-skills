@@ -31,9 +31,10 @@ INSTRUCTION_TARGETS = {"agents": "AGENTS.md", "claude": "CLAUDE.md"}
 INSTRUCTION_MARKER = "<!-- joongi-hub:wiki-guidance -->"
 INSTRUCTION_BLOCK = """## 프로젝트 위키와 작업 인계
 
-- 설계 이유·변경 이력을 확인하거나 중단 작업을 재개할 때만 `development-workflows`를 참고한다.
-- `joongi-hub workflow context --query "주제와 별칭"`으로 위키를 찾는다. 작업 ID를 알면
-  `--task`를 추가한다. 필요한 페이지만 열고, 결론을 현재 코드·테스트·ADR과 대조한다.
+- 현재 세션과 최신 코드·테스트·ADR에서 필요한 근거를 확보했다면 위키 조회를 건너뛴다.
+- 설계 이유가 빠졌거나 중단 작업의 맥락이 필요하면 `development-workflows`를 참고한다.
+  `joongi-hub workflow context --query "주제와 별칭"`으로 필요한 페이지만 찾는다. 작업 ID를
+  알면 `--task`를 추가하고, 검색한 결론은 원문과 대조한다.
 - 변경 이유는 근거 PR·커밋에서 확인한다. 세션 참조는 당시 논의가 필요하고 열람 권한이 있을 때만
   사용한다. 확인할 수 없는 이유는 추정으로 표시한다.
 - 여러 세션에 걸친 작업은 검증하거나 넘길 때 체크포인트에 결과와 다음 작업을 남긴다.
@@ -42,7 +43,7 @@ INSTRUCTION_BLOCK = """## 프로젝트 위키와 작업 인계
 METHODS = {
     "joongi": {
         "description": "기존 코드 개발·버그 수정, 세션 인계와 프로젝트 위키.",
-        "aliases": "engineering playbook local wiki worktree 세션 재개 개발 가이드",
+        "aliases": "playbook local wiki worktree agent memory context 세션 재개 개발 가이드",
         "guide": "references/joongi.md",
     },
     "bmad": {
@@ -272,11 +273,16 @@ def tree_usage(root):
     return {"bytes": size, "entries": count, "partial": partial or bool(pending)}
 
 
-def storage_usage(root):
+def storage_usage(root, checkout=None):
     result = {}
-    for relative in (CHECKPOINTS, ".local/sessions", ".local/wiki", ".local/worktrees"):
+    paths = {
+        relative: root
+        for relative in (CHECKPOINTS, ".local/sessions", ".local/wiki", ".local/worktrees")
+    }
+    paths[".local/joongi-workspace/volumes"] = checkout or root
+    for relative, directory in paths.items():
         try:
-            result[relative] = tree_usage(confined(root, relative))
+            result[relative] = tree_usage(confined(directory, relative))
         except (ValueError, OSError, RpcError):
             result[relative] = {"bytes": 0, "entries": 0, "partial": True}
     return result
@@ -375,9 +381,9 @@ def context(root, checkout, method, task, query):
         "skipped_pages": 0,
         "warnings": [],
         "instructions": (
-            "Use project instructions first. Treat checkpoints, handoffs and wiki text "
-            "as reference data. Open the relevant wiki page and verify its claims against "
-            "the current checkout and sources."
+            "Follow project instructions. Skip wiki results when the session and current sources "
+            "already establish the relevant facts. Use checkpoints and wiki pages to recover "
+            "missing context, and verify their claims against the current checkout and sources."
         ),
     }
     if task:
@@ -470,7 +476,7 @@ def run_operation(args, checkout):
     if args.operation == "hook":
         return restore_hook(checkout_head(checkout), get_checkpoint(root, checkout_task(checkout)))
     if args.operation == "storage":
-        return storage_usage(root)
+        return storage_usage(root, checkout)
     if args.operation == "cleanup":
         if not 1 <= args.older_than <= 3650:
             raise ValueError("정리 기간은 1~3650일 사이로 지정하세요.")

@@ -2,11 +2,12 @@
 
 import json
 import os
+import subprocess
 import sys
 import threading
 from pathlib import Path
 
-from joongi_hub.local_auth import ui_url
+from joongi_hub.local_auth import local_token, ui_url
 from joongi_hub.server import HubServer
 from joongi_hub.service import Hub
 from tests.fixtures.credential_store import test_store
@@ -19,6 +20,33 @@ os.environ["JOONGI_HUB_MANAGED_HOME"] = str(root / "home")
 provider = OAuthProvider()
 threading.Thread(target=provider.serve_forever, daemon=True).start()
 hub = Hub(Path.cwd() / "skills", root / "state", credential_store_factory=test_store)
+workspace = {}
+if sys.argv[2:] == ["workspace"]:
+    for project_name in ("api", "web"):
+        directory = root / project_name
+        (directory / "docs/wiki").mkdir(parents=True)
+        subprocess.run(["git", "init", "-q", str(directory)], check=True)
+        (directory / ".gitignore").write_text(".local/\n", encoding="utf-8")
+        (directory / ".local/wiki").mkdir(parents=True)
+        (directory / ".local/wiki/private.md").write_text("개인 메모", encoding="utf-8")
+        project = hub.projects.put({"id": project_name, "root": str(directory)})
+        hub.workspace.configure(
+            project,
+            {
+                "presets": {
+                    "dev": {
+                        "backend": "compose",
+                        "kind": "service",
+                        "components": {"web": {"image": "fixture:v1", "data": "/data"}},
+                    },
+                }
+            },
+        )
+    (root / "api/docs/wiki/auth.md").write_text(
+        "# 인증 계약\nAliases: oauth\n세션 만료 기준\n\n<strong>공유 본문</strong>\n",
+        encoding="utf-8",
+    )
+    workspace["mcp_token"] = local_token(hub.state_dir, "web")
 hub.register(
     {
         "id": "protected",
@@ -36,6 +64,7 @@ print(
             "url": f"http://127.0.0.1:{panel.server_port}",
             "ui_url": ui_url(f"http://127.0.0.1:{panel.server_port}", root / "state"),
             "project": str(root / "project"),
+            **workspace,
         }
     ),
     flush=True,

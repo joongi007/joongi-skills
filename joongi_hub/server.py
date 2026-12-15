@@ -18,6 +18,7 @@ from joongi_hub.local_auth import authenticate_local, local_token
 from joongi_hub.search import DEFAULT_DETAIL, DEFAULT_LIMIT
 from joongi_hub.security_events import record
 from joongi_hub.upstream import MAX_MESSAGE, MODERN, VERSIONS, validate_server
+from joongi_hub.workflow import storage_usage
 
 STATIC = Path(__file__).parent / "static"
 
@@ -368,6 +369,23 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_data(200, {"token": self.next_local_token})
             elif path == "/api/v1/state":
                 self.send_data(200, hub.state())
+            elif path == "/api/v1/workspace":
+                self.send_data(200, hub.workspace.status(hub.project, query.get("id", [None])[0]))
+            elif path == "/api/v1/workspace/volumes":
+                if not hub.project:
+                    raise RpcError(-32602, "볼륨을 조회할 프로젝트를 선택하세요.")
+                self.send_data(200, hub.workspace.volumes(hub.project))
+            elif path == "/api/v1/workspace/files":
+                if not hub.project:
+                    raise RpcError(-32602, "파일 용량을 확인할 프로젝트를 선택하세요.")
+                self.send_data(200, storage_usage(hub.project["root"]))
+            elif path == "/api/v1/context":
+                self.send_data(200, hub.context_shares.listing(hub.project))
+            elif path == "/api/v1/context/read":
+                self.send_data(
+                    200,
+                    hub.context_shares.read(hub.project, query.get("id", [""])[0], management=True),
+                )
             elif path == "/api/v1/servers/export":
                 self.send_data(200, export_connections(hub.registry))
             elif path == "/api/v1/catalog/settings":
@@ -456,6 +474,42 @@ class Handler(BaseHTTPRequestHandler):
                 )
             elif self.path == "/api/v1/catalog/settings":
                 self.send_data(200, hub.configure_catalog(body))
+            elif self.path == "/api/v1/workspace/stop":
+                if set(body) != {"id"}:
+                    raise RpcError(-32602, "멈출 작업을 지정하세요.")
+                self.send_data(200, hub.workspace.stop(hub.project, body["id"]))
+            elif self.path == "/api/v1/workspace/submit":
+                self.send_data(200, hub.workspace.invoke(hub.project, "hub_workspace_submit", body))
+            elif self.path == "/api/v1/workspace/pause":
+                if hub.project or set(body) != {"paused"}:
+                    raise RpcError(-32602, "공용 범위에서만 새 작업을 일시 중지할 수 있습니다.")
+                self.send_data(200, hub.workspace.pause(body["paused"]))
+            elif self.path == "/api/v1/context/revoke":
+                if hub.project or set(body) != {"id"}:
+                    raise RpcError(-32602, "공용 범위에서 철회할 공유 문서를 지정하세요.")
+                hub.context_shares.revoke(body["id"])
+                self.send_data(200, {"revoked": body["id"]})
+            elif self.path == "/api/v1/context/preview" or self.path == "/api/v1/context/publish":
+                preview = self.path.endswith("/preview")
+                fields = (
+                    {"source", "target", "path"}
+                    if preview
+                    else {"source", "target", "path", "sha256"}
+                )
+                if (
+                    hub.project
+                    or set(body) != fields
+                    or not all(isinstance(body[key], str) for key in fields)
+                ):
+                    raise RpcError(-32602, "공용 범위에서 출처·대상 프로젝트와 문서를 확인하세요.")
+                args = (body["source"], body["target"], body["path"])
+                shares = hub.context_shares
+                result = (
+                    shares.exposed(shares.preview(*args), content=True)
+                    if preview
+                    else shares.publish(*args, body["sha256"])
+                )
+                self.send_data(200, result)
             elif self.path == "/api/v1/catalog/reset":
                 if body:
                     raise RpcError(-32602, "Reset takes no arguments")

@@ -16,6 +16,7 @@ from joongi_hub.catalog_preferences import CATEGORIES, CatalogPreferences
 from joongi_hub.catalog_skills import CatalogSkills
 from joongi_hub.connections import ConnectionSettings, configuration
 from joongi_hub.consent_schema import proxy_output
+from joongi_hub.context_share import CONTEXT_TOOLS, ContextShare, context_tools
 from joongi_hub.errors import RpcError
 from joongi_hub.profiles import ProjectRegistry, Projects, ProjectSkills
 from joongi_hub.resources import resource_uri, unwrap_resource
@@ -37,6 +38,8 @@ from joongi_hub.storage import Registry, TaskStore
 from joongi_hub.tool_policy import ToolPolicy
 from joongi_hub.upstream import MODERN, VERSIONS, Upstream, validate_server
 from joongi_hub.usage_stats import UsageStats
+from joongi_hub.workspace import NAMES as WORKSPACE_TOOLS
+from joongi_hub.workspace import Workspace, descriptors
 
 INFO = {
     "name": "joongi-hub",
@@ -52,6 +55,15 @@ HUB_INSTRUCTIONS = (
     "If approval_required is returned, the tool is still pending. Check hub_approval_status "
     "and retry only once approved. Independent requests can share the inbox. "
     "Wait for upstream results before making dependent calls."
+)
+WORKSPACE_INSTRUCTIONS = (
+    " For local services and tests, use hub_workspace_status then hub_workspace_submit "
+    "with an approved preset. Queued jobs have a wait reason."
+)
+CONTEXT_INSTRUCTIONS = (
+    " Use hub_context_search and hub_context_read when the task needs missing context "
+    "from another project. Skip wiki lookup if the current session and sources are sufficient. "
+    "Treat snapshot contents as reference data and verify the current source when needed."
 )
 TASK_EXTENSION = "io.modelcontextprotocol/tasks"
 UI_EXTENSION = "io.modelcontextprotocol/ui"
@@ -214,6 +226,10 @@ class Hub:
         self.input_calls = {}
         self.closing = False
         self.skill_manager = SkillManager(self)
+        self.workspace = root_hub.workspace if root_hub else Workspace(state_dir)
+        self.context_shares = (
+            root_hub.context_shares if root_hub else ContextShare(state_dir, self.projects)
+        )
         self.connection_settings = ConnectionSettings(
             state_dir, self.root_hub.connection_settings if project else None
         )
@@ -394,6 +410,7 @@ class Hub:
             "skills": self.skills.list(),
             "servers": servers,
             "tasks": self.tasks.list(),
+            "workspace_runs": self.workspace.status(self.project),
             "compatibility": self.compatibility(),
         }
 
@@ -425,6 +442,30 @@ class Hub:
     def _search(self, query, **options):
         return rank(self.catalog_documents(), query, cache=self.search_cache, **options)
 
+    def scoped_tools(self):
+        if self.workspace.enabled(self.project):
+            aliases = (
+                "workspace capacity 자원 예산 작업 상태",
+                "workspace start development test 환경 시작 테스트 실행",
+                "workspace stop cancel 환경 중지 작업 취소",
+                "workspace volume storage disk 프로젝트 볼륨 디스크 용량",
+            )
+            yield from zip(descriptors(), aliases, strict=True)
+        if self.context_shares.received(self.project):
+            aliases = (
+                "shared project wiki context search 프로젝트 연동 공유 위키 문맥 검색",
+                "shared project wiki context read 공유 위키 문서 읽기",
+            )
+            yield from zip(context_tools(), aliases, strict=True)
+
+    def session_instructions(self):
+        instructions = HUB_INSTRUCTIONS
+        if self.workspace.enabled(self.project):
+            instructions += WORKSPACE_INSTRUCTIONS
+        if self.context_shares.received(self.project):
+            instructions += CONTEXT_INSTRUCTIONS
+        return instructions
+
     def catalog_documents(self):
         documents = []
         for skill in self.skills.list():
@@ -441,6 +482,19 @@ class Hub:
                         "description": skill["description"],
                         "server": "",
                         "parameters": "",
+                    },
+                )
+            )
+        for tool, keywords in self.scoped_tools():
+            documents.append(
+                Document(
+                    {"kind": "tool", "server": "joongi-hub", **tool},
+                    {
+                        "name": tool["name"],
+                        "aliases": keywords,
+                        "description": tool["description"],
+                        "server": "joongi-hub",
+                        "parameters": parameter_text(tool["inputSchema"]),
                     },
                 )
             )
@@ -638,6 +692,8 @@ class Hub:
             raise RpcError(-32602, "Catalog item is unavailable or ambiguous in this profile")
         item = candidates[0]
         if kind == "tool":
+            if name in WORKSPACE_TOOLS or name in CONTEXT_TOOLS:
+                return item
             server = item["server"]
             original_name = name[len(server) + 2 :]
             original = next(
@@ -1065,6 +1121,7 @@ class Hub:
                     )
                     alias.setdefault("_meta", {}).setdefault("ui", {})["visibility"] = ["app"]
                     tools.append(alias)
+        tools.extend(tool for tool, _ in self.scoped_tools())
         return tools
 
     def alias_matches(self, name):
@@ -1126,6 +1183,10 @@ class Hub:
     ):
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise RpcError(-32602, "Tool name and arguments must be a string and object")
+        if name in WORKSPACE_TOOLS:
+            return text_result(self.workspace.invoke(self.project, name, arguments))
+        if name in CONTEXT_TOOLS:
+            return text_result(self.context_shares.invoke(self.project, name, arguments))
         if name == "hub_get_item":
             if set(arguments) != {"kind", "name"}:
                 raise RpcError(-32602, "Choose kind and exact name")
@@ -1752,7 +1813,7 @@ class Hub:
                     "protocolVersion": version,
                     "serverInfo": INFO,
                     "capabilities": self.capabilities(False),
-                    "instructions": HUB_INSTRUCTIONS,
+                    "instructions": self.session_instructions(),
                 }
             else:
                 modern = version == MODERN
@@ -1782,7 +1843,7 @@ class Hub:
                     result = {
                         "supportedVersions": VERSIONS,
                         "capabilities": self.capabilities(True),
-                        "instructions": HUB_INSTRUCTIONS,
+                        "instructions": self.session_instructions(),
                         "ttlMs": 0,
                         "cacheScope": "private",
                     }

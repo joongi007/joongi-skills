@@ -1,0 +1,1093 @@
+"""Opt-in, project-scoped execution with a host-wide persistent queue."""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import time
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
+from pathlib import Path
+
+from joongi_hub.catalog_preferences import safe_path
+from joongi_hub.credential_lock import CredentialLock
+from joongi_hub.errors import RpcError
+from joongi_hub.profiles import Projects
+from joongi_hub.workspace_runtime import Runtime, host_sample, kube_credentials
+from joongi_hub.workspace_volumes import (
+    checked_directory,
+    existing_volumes,
+    measure,
+    require_ignored,
+    volume_path,
+)
+
+ACTIVE = ("queued", "starting", "running", "cleaning")
+RESERVED = ACTIVE[1:]
+KEYS = ("cpu_millicores", "memory_mib", "disk_mib")
+NAME = r"[a-z][a-z0-9-]{0,23}"
+ITEM = r"[0-9a-f]{20}"
+RUNTIME_ERRORS = (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError)
+DEFAULTS = {
+    "cpu_millicores": 4000,
+    "memory_mib": 4096,
+    "disk_mib": 20480,
+    "cpu_reserve": 1000,
+    "memory_reserve": 2048,
+    "disk_reserve": 10240,
+    "parallel": 4,
+    "per_project": 2,
+    "queue_seconds": 14400,
+    "gpu_slots": 0,
+    "gpu_max_busy_percent": 35,
+    "storage_paths": [],
+    "windows_drives": [],
+    "maintenance": None,
+    "pause_new": False,
+    "auto_worker": False,
+}
+NAMES = (
+    "hub_workspace_status",
+    "hub_workspace_submit",
+    "hub_workspace_stop",
+    "hub_workspace_volumes",
+)
+
+
+def fail(message):
+    raise RpcError(-32602, message)
+
+
+def shape(value, fields, required=()):
+    if not isinstance(value, dict) or set(value) - set(fields) or set(required) - set(value):
+        fail("지원하는 필드와 필수 값을 확인하세요.")
+    return value
+
+
+def integer(value, low, high):
+    if type(value) is not int or not low <= value <= high:
+        fail(f"{low}~{high} 사이의 정수를 지정하세요.")
+    return value
+
+
+def identifier(value, pattern=NAME):
+    if not isinstance(value, str) or not re.fullmatch(pattern, value):
+        fail("지원하는 이름 형식을 확인하세요.")
+    return value
+
+
+def absolute(value):
+    if not isinstance(value, str) or not Path(value).is_absolute():
+        fail("절대 경로를 지정하세요.")
+    return Path(value)
+
+
+def load_small(path):
+    with path.open("rb") as stream:
+        data = stream.read(65537)
+    if len(data) > 65536:
+        fail("설정 파일은 64KiB까지 지원합니다.")
+    return data
+
+
+def get_policy(value):
+    policy = {**DEFAULTS, **shape(value, DEFAULTS)}
+    for key in (*KEYS, "cpu_reserve", "memory_reserve", "disk_reserve"):
+        integer(policy[key], 0 if key.endswith("_reserve") else 1, 2**24)
+    for key in ("parallel", "per_project"):
+        integer(policy[key], 1, 16)
+    integer(policy["queue_seconds"], 60, 86400)
+    integer(policy["gpu_slots"], 0, 1)
+    integer(policy["gpu_max_busy_percent"], 0, 95)
+    if any(type(policy[key]) is not bool for key in ("pause_new", "auto_worker")):
+        fail("pause_new와 auto_worker는 true 또는 false로 지정하세요.")
+    for key in ("storage_paths", "windows_drives"):
+        if not isinstance(policy[key], list) or len(policy[key]) > 8:
+            fail("저장 위치나 Windows 드라이브를 최대 8개 지정하세요.")
+    for directory in policy["storage_paths"]:
+        if not absolute(directory).is_dir():
+            fail("존재하는 저장 디렉터리를 지정하세요.")
+    for drive in policy["windows_drives"]:
+        identifier(drive, r"[A-Z]:")
+    if policy["maintenance"] is not None:
+        cleanup = shape(
+            policy["maintenance"],
+            (
+                "docker_socket",
+                "builder",
+                "cache_mib",
+                "images_after_days",
+            ),
+            ("docker_socket",),
+        )
+        absolute(cleanup["docker_socket"])
+        if "builder" in cleanup:
+            identifier(cleanup["builder"], r"joongi-[a-z0-9][a-z0-9-]{0,39}")
+            integer(cleanup.get("cache_mib", 8192), 512, 2**20)
+        if "images_after_days" in cleanup:
+            integer(cleanup["images_after_days"], 1, 365)
+    return policy
+
+
+def configure_kube(preset, raw):
+    namespace = identifier(raw.get("namespace"), r"joongi-[a-z][a-z0-9-]{0,39}")
+    path = absolute(raw.get("kubeconfig"))
+    context = identifier(raw.get("context"), r"[a-zA-Z0-9_.-]{1,80}")
+    try:
+        digest, _ = kube_credentials(path, context, namespace)
+    except ValueError as exc:
+        raise RpcError(-32602, str(exc)) from exc
+    preset.update(
+        kubeconfig=str(path),
+        kubeconfig_hash=digest,
+        context=context,
+        namespace=namespace,
+    )
+
+
+def get_preset(value, root):
+    raw = shape(
+        value,
+        (
+            "backend",
+            "kind",
+            "components",
+            "seconds",
+            "disk_mib",
+            "level",
+            "docker_socket",
+            "kubeconfig",
+            "context",
+            "namespace",
+            "gpu",
+            "network",
+        ),
+        ("backend", "kind", "components"),
+    )
+    backend, kind = raw["backend"], raw["kind"]
+    if backend not in ("compose", "k3s") or kind not in ("service", "job"):
+        fail("compose 또는 k3s와 service 또는 job을 선택하세요.")
+    level = raw.get("level", "quick")
+    if level not in ("quick", "affected", "full"):
+        fail("검사 범위는 quick, affected, full 중에서 선택하세요.")
+    if type(raw.get("gpu", False)) is not bool:
+        fail("gpu는 true 또는 false로 지정하세요.")
+    preset = {
+        "backend": backend,
+        "kind": kind,
+        "level": level,
+        "disk_mib": integer(raw.get("disk_mib", 512), 128, 2**20),
+        "seconds": integer(raw.get("seconds", 3600 if kind == "service" else 600), 15, 86400),
+        "components": {},
+        "gpu": int(raw.get("gpu", False)),
+    }
+    if backend == "compose":
+        socket = absolute(raw.get("docker_socket", "/var/run/docker.sock"))
+        preset["docker_socket"] = str(socket)
+        network = raw.get("network", "none" if kind == "job" else "default")
+        if network not in ("default", "none"):
+            fail("Compose network는 default 또는 none으로 지정하세요.")
+        preset["network"] = network
+    else:
+        if "network" in raw:
+            fail("k3s 네트워크는 namespace의 NetworkPolicy에서 설정하세요.")
+        configure_kube(preset, raw)
+    components = raw["components"]
+    if not isinstance(components, dict) or not 1 <= len(components) <= (1 if kind == "job" else 8):
+        fail("일회성 작업은 구성요소 하나, 환경은 최대 8개를 지원합니다.")
+    if preset["gpu"] and len(components) != 1:
+        fail("GPU 실행 구성은 구성요소 하나를 지정하세요.")
+    for name, spec in components.items():
+        identifier(name, r"[a-z][a-z0-9-]{0,15}")
+        unit = dict(
+            shape(
+                spec,
+                (
+                    "image",
+                    "command",
+                    "environment",
+                    "cpu_millicores",
+                    "memory_mib",
+                    "port",
+                    "host_port",
+                    "source",
+                    "data",
+                    "claim",
+                ),
+                ("image",),
+            )
+        )
+        unit["image"] = identifier(unit["image"], r"[a-zA-Z0-9][a-zA-Z0-9./:@_-]{0,199}")
+        unit["cpu_millicores"] = integer(unit.get("cpu_millicores", 500), 100, 64000)
+        unit["memory_mib"] = integer(unit.get("memory_mib", 512), 64, 262144)
+        command = unit.get("command", [])
+        if (
+            not isinstance(command, list)
+            or len(command) > 64
+            or any(not isinstance(part, str) or len(part) > 512 or "\0" in part for part in command)
+        ):
+            fail("등록할 명령은 길이가 제한된 문자열 배열이어야 합니다.")
+        environment = unit.get("environment", {})
+        if not isinstance(environment, dict) or len(environment) > 32:
+            fail("환경변수는 32개까지 등록합니다.")
+        for key, content in environment.items():
+            identifier(key, r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+            if not isinstance(content, str) or len(content) > 512 or "\0" in content:
+                fail("환경변수 값을 확인하세요.")
+        if "port" in unit:
+            integer(unit["port"], 1, 65535)
+        if "host_port" in unit:
+            integer(unit["host_port"], 1024, 65535)
+            if (
+                backend != "compose"
+                or kind != "service"
+                or "port" not in unit
+                or preset["network"] == "none"
+            ):
+                fail("로컬 host_port는 Compose 서비스에서만 사용할 수 있습니다.")
+        if "source" in unit:
+            relative = Path(unit["source"])
+            source = root / relative
+            if (
+                backend != "compose"
+                or relative.is_absolute()
+                or ".." in relative.parts
+                or not relative.parts
+                or any(
+                    part
+                    in {
+                        ".git",
+                        ".local",
+                        ".ssh",
+                        ".aws",
+                        ".kube",
+                        ".codex",
+                        ".claude",
+                        ".docker",
+                        ".gnupg",
+                    }
+                    for part in relative.parts
+                )
+                or source.resolve() != source
+                or not source.is_dir()
+            ):
+                fail("소스 mount는 Compose에서 프로젝트 내부의 일반 하위 디렉터리로 지정하세요.")
+        if "data" in unit:
+            identifier(unit["data"], r"/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_-]+")
+            if kind != "service" or unit["data"] in {"/tmp", "/workspace"}:
+                fail("영속 볼륨은 서비스에 별도 경로로 지정하세요.")
+            if backend == "k3s":
+                identifier(unit.get("claim"), r"[a-z0-9][a-z0-9-]{0,62}")
+            unit["data_scope"] = "project"
+        preset["components"][name] = unit
+    ports = [unit["host_port"] for unit in preset["components"].values() if "host_port" in unit]
+    if len(ports) != len(set(ports)):
+        fail("실행 구성의 구성요소는 서로 다른 host_port를 사용해야 합니다.")
+    return preset
+
+
+def resources(preset):
+    return {
+        "cpu_millicores": sum(unit["cpu_millicores"] for unit in preset["components"].values()),
+        "memory_mib": sum(unit["memory_mib"] for unit in preset["components"].values()),
+        "disk_mib": preset["disk_mib"] * len(preset["components"]),
+        "gpu_slots": preset.get("gpu", 0),
+    }
+
+
+def descriptors():
+    fields = [
+        (
+            "Read workspace presets, resource policy, measured headroom, jobs and wait reasons.",
+            {"id": {"type": "string"}},
+            [],
+        ),
+        (
+            "Start or reuse an approved development environment, or queue a test/render job. "
+            "Use a preset name. Full jobs need a reason.",
+            {
+                "preset": {"type": "string"},
+                "reason": {"type": "string"},
+                "request_id": {"type": "string"},
+            },
+            ["preset"],
+        ),
+        (
+            "Cancel a job or stop a managed development environment. Persistent data is retained.",
+            {"id": {"type": "string"}},
+            ["id"],
+        ),
+        ("Show this project's workspace storage, including inactive persistent volumes.", {}, []),
+    ]
+    return [
+        {
+            "name": name,
+            "description": description,
+            "annotations": {"readOnlyHint": index in (0, 3)},
+            "inputSchema": {
+                "type": "object",
+                "properties": props,
+                "required": required,
+                "additionalProperties": False,
+            },
+        }
+        for index, (name, (description, props, required)) in enumerate(
+            zip(NAMES, fields, strict=True)
+        )
+    ]
+
+
+class Workspace:
+    def __init__(self, directory):
+        self.directory = Path(directory) / "workspace"
+        self.path = self.directory / "jobs.sqlite3"
+
+    @contextmanager
+    def db(self, *, write=True):
+        safe_path(self.path)
+        if write:
+            self.directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        db = sqlite3.connect(
+            self.path if write else self.path.absolute().as_uri() + "?mode=ro",
+            uri=not write,
+            timeout=10,
+        )
+        db.row_factory = sqlite3.Row
+        try:
+            if not write:
+                try:
+                    db.execute("BEGIN")
+                    yield db
+                finally:
+                    db.rollback()
+                return
+            os.chmod(self.path, 0o600)
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS setting (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS presets (profile TEXT NOT NULL, root TEXT NOT NULL,
+                    name TEXT NOT NULL, config TEXT NOT NULL, PRIMARY KEY(profile, name));
+                CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, profile TEXT NOT NULL,
+                    root TEXT NOT NULL, name TEXT NOT NULL, config TEXT NOT NULL, request TEXT,
+                    why TEXT, state TEXT NOT NULL, note TEXT NOT NULL, created REAL NOT NULL,
+                    started REAL, finished REAL, log TEXT, target TEXT);
+            """)
+            db.execute("BEGIN IMMEDIATE")
+            with db:
+                yield db
+        finally:
+            db.close()
+
+    def enabled(self, project):
+        if not project or not self.path.is_file():
+            return False
+        with self.db(write=False) as db:
+            return bool(
+                db.execute(
+                    "SELECT 1 FROM presets WHERE profile=? AND root=?",
+                    (project["id"], project["root"]),
+                ).fetchone()
+            )
+
+    @staticmethod
+    def setting(db, key, default=None):
+        row = db.execute("SELECT value FROM setting WHERE key=?", (key,)).fetchone()
+        return json.loads(row["value"]) if row else default
+
+    @staticmethod
+    def save(db, key, value):
+        db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (key, json.dumps(value)))
+
+    def configure(self, project, value):
+        presets = shape(value, ("policy", "presets"), ("presets",))["presets"]
+        if not isinstance(presets, dict) or not 1 <= len(presets) <= 24:
+            fail("프로젝트마다 1~24개의 실행 구성을 등록하세요.")
+        configs = {
+            identifier(name): get_preset(raw, Path(project["root"]))
+            for name, raw in presets.items()
+        }
+        with self.db() as db:
+            if "policy" in value:
+                self.save(db, "policy", get_policy(value["policy"]))
+            previous = db.execute(
+                "SELECT name,config FROM presets WHERE profile=? AND root=?",
+                (project["id"], project["root"]),
+            ).fetchall()
+            for row in previous:
+                new = configs.get(row["name"])
+                old = json.loads(row["config"])
+                if new and old["backend"] == new["backend"]:
+                    for name, unit in new["components"].items():
+                        existing = old["components"].get(name, {})
+                        if existing.get("data") and not existing.get("data_scope"):
+                            unit.pop("data_scope", None)
+            root = Path(project["root"])
+            for preset_name, preset in configs.items():
+                for component, unit in preset["components"].items():
+                    if unit.get("data_scope") == "project":
+                        target = volume_path(root, project["id"], preset_name, component)
+                        try:
+                            checked_directory(root, target)
+                            require_ignored(root, target)
+                        except ValueError as exc:
+                            raise RpcError(-32602, str(exc)) from exc
+            db.execute("DELETE FROM presets WHERE profile=?", (project["id"],))
+            db.executemany(
+                "INSERT INTO presets VALUES (?, ?, ?, ?)",
+                [
+                    (project["id"], project["root"], name, json.dumps(config))
+                    for name, config in configs.items()
+                ],
+            )
+        return self.status(project)
+
+    def volumes(self, project):
+        root = Path(project["root"])
+        profile = project["id"]
+        scope = (profile, str(root))
+        with self.db() as db:
+            presets = db.execute(
+                "SELECT name,config FROM presets WHERE profile=? AND root=?", scope
+            ).fetchall()
+            jobs = db.execute(
+                "SELECT name,config,state FROM jobs WHERE profile=? AND root=? "
+                "ORDER BY created DESC LIMIT 128",
+                scope,
+            ).fetchall()
+        records = {}
+        held = set()
+        for row in [*presets, *jobs]:
+            preset = json.loads(row["config"])
+            for component, unit in preset["components"].items():
+                if not unit.get("data"):
+                    continue
+                storage = (
+                    "project"
+                    if unit.get("data_scope") == "project"
+                    else "legacy-pvc"
+                    if preset["backend"] == "k3s"
+                    else "legacy-docker"
+                )
+                key = (row["name"], component, storage)
+                records.setdefault(key, unit["data"])
+                if "state" in row.keys() and row["state"] in RESERVED:
+                    held.add(key)
+        try:
+            for preset_name, component in existing_volumes(root, profile):
+                records.setdefault((preset_name, component, "project"), None)
+            scan_error = None
+        except (OSError, ValueError):
+            scan_error = "project_volume_paths_unavailable"
+        deadline = time.monotonic() + 0.75
+        result = []
+        for (preset_name, component, storage), mount in sorted(records.items())[:128]:
+            item = {
+                "preset": preset_name,
+                "component": component,
+                "storage": storage,
+                "mount": mount,
+                "workspace_active": (preset_name, component, storage) in held,
+            }
+            if storage == "project":
+                directory = volume_path(root, profile, preset_name, component)
+                item.update(measure(root, directory, deadline))
+                item["path"] = directory.relative_to(root).as_posix()
+            else:
+                item.update(status="engine_managed", bytes=None)
+            result.append(item)
+        return {
+            "profile": profile,
+            "volumes": result,
+            "error": scan_error,
+            "partial": len(records) > 128 or any(item["status"] == "partial" for item in result),
+        }
+
+    def apply_policy(self, value):
+        with self.db() as db:
+            self.save(db, "policy", get_policy(value))
+        return self.status()
+
+    @staticmethod
+    def public(row, details=False):
+        item = {
+            key: row[key]
+            for key in ("id", "name", "state", "note", "created", "started", "finished")
+        }
+        config = json.loads(row["config"])
+        item.update(
+            profile=row["profile"],
+            backend=config["backend"],
+            kind=config["kind"],
+            level=config["level"],
+            allocation=resources(config),
+        )
+        if config["kind"] == "service" and row["state"] == "running":
+            item["endpoints"] = (
+                [
+                    f"http://127.0.0.1:{unit['host_port']}"
+                    for unit in config["components"].values()
+                    if "host_port" in unit
+                ]
+                if config["backend"] == "compose"
+                else [
+                    f"jh-{row['id']}-{name}.{config['namespace']}.svc:{unit['port']}"
+                    for name, unit in config["components"].items()
+                    if "port" in unit
+                ]
+            )
+        if details:
+            item["log"] = row["log"]
+        return item
+
+    def status(self, project=None, identity=None):
+        if not self.path.is_file():
+            if identity is not None:
+                fail("이 범위에서 해당 실행 작업을 찾을 수 없습니다.")
+            return {"enabled": False}
+        with self.db(write=False) as db:
+            if identity is not None:
+                row = self.find(db, project, identity)
+                return self.public(row, True)
+            scope = (project["id"], project["root"]) if project else ()
+            condition = "WHERE profile=? AND root=?" if project else ""
+            presets = db.execute(
+                "SELECT * FROM presets " + condition + " ORDER BY profile,name", scope
+            )
+            choices = [
+                {
+                    "name": row["name"],
+                    "profile": row["profile"],
+                    **{key: spec[key] for key in ("backend", "kind", "level", "seconds")},
+                    "resources": resources(spec),
+                }
+                for row in presets
+                for spec in [json.loads(row["config"])]
+            ]
+            jobs = db.execute(
+                "SELECT * FROM jobs "
+                + condition
+                + " ORDER BY finished IS NULL DESC, created DESC LIMIT 120",
+                scope,
+            )
+            policy = self.setting(db, "policy", DEFAULTS)
+            sample = self.setting(db, "capacity")
+            if sample and time.time() - sample["sampled_at"] > 45:
+                sample = {
+                    "sampled_at": sample["sampled_at"],
+                    "error": "worker_sample_stale",
+                    "gpu": "unknown",
+                }
+            if sample and not sample.get("error"):
+                reservations = [
+                    resources(json.loads(row["config"]))
+                    for row in db.execute(
+                        "SELECT config FROM jobs WHERE started IS NOT NULL AND finished IS NULL"
+                    )
+                ]
+                sample["available"] = {
+                    key: headroom(policy, sample, reservations, key) for key in KEYS
+                }
+            return {
+                "enabled": bool(choices),
+                "presets": choices,
+                "policy": {
+                    key: value
+                    for key, value in policy.items()
+                    if key not in {"storage_paths", "windows_drives", "maintenance"}
+                },
+                "capacity": sample,
+                "maintenance": self.setting(db, "maintenance"),
+                "jobs": [self.public(row) for row in jobs],
+            }
+
+    def pause(self, paused):
+        if type(paused) is not bool or not self.path.is_file():
+            fail("작업 관리 설정과 일시 중지 여부를 확인하세요.")
+        with self.db() as db:
+            policy = self.setting(db, "policy", DEFAULTS)
+            self.save(db, "policy", {**policy, "pause_new": paused})
+        if not paused:
+            self.wake()
+        return {"paused": paused}
+
+    @staticmethod
+    def find(db, project, identity):
+        identifier(identity, ITEM)
+        if project:
+            row = db.execute(
+                "SELECT * FROM jobs WHERE id=? AND profile=? AND root=?",
+                (identity, project["id"], project["root"]),
+            ).fetchone()
+        else:
+            row = db.execute("SELECT * FROM jobs WHERE id=?", (identity,)).fetchone()
+        if not row:
+            fail("이 범위에서 해당 실행 작업을 찾을 수 없습니다.")
+        return row
+
+    def submit(self, project, preset, reason="", request_id=None):
+        identifier(preset)
+        if request_id is not None:
+            identifier(request_id, r"[a-zA-Z0-9_.-]{1,80}")
+        if not isinstance(reason, str) or len(reason) > 240:
+            fail("사유는 240자까지 지정할 수 있습니다.")
+        scope = (project["id"], project["root"])
+        with self.db() as db:
+            spec = db.execute(
+                "SELECT config FROM presets WHERE profile=? AND root=? AND name=?", (*scope, preset)
+            ).fetchone()
+            if not spec:
+                fail("이 프로젝트에 등록된 실행 구성을 선택하세요.")
+            config = json.loads(spec["config"])
+            if config["level"] == "full" and len(reason.strip()) < 8:
+                fail("전수 검사에는 실행이 필요한 이유를 8자 이상 적어 주세요.")
+            if request_id:
+                previous = db.execute(
+                    "SELECT * FROM jobs WHERE profile=? AND root=? AND request=?",
+                    (*scope, request_id),
+                ).fetchone()
+                if previous:
+                    if previous["name"] != preset or previous["why"] != reason:
+                        fail("같은 요청 ID의 실행 구성이나 사유가 다릅니다.")
+                    return self.public(previous)
+            if config["kind"] == "service":
+                previous = db.execute(
+                    "SELECT * FROM jobs WHERE profile=? AND root=? AND name=? AND finished IS NULL",
+                    (*scope, preset),
+                ).fetchone()
+                if previous:
+                    if previous["config"] != spec["config"] or previous["target"]:
+                        fail("환경 구성이 변경됐거나 중지 중입니다. 정리가 끝난 뒤 시작하세요.")
+                    return self.public(previous)
+            policy = self.setting(db, "policy", DEFAULTS)
+            if any(amount > policy[key] for key, amount in resources(config).items()):
+                fail("이 구성의 최소 요구량이 호스트에서 설정한 상한을 넘습니다.")
+            if db.execute("SELECT count(*) FROM jobs WHERE finished IS NULL").fetchone()[0] >= 96:
+                fail("대기열이 가득 찼습니다.")
+            identity = uuid.uuid4().hex[:20]
+            db.execute(
+                "INSERT INTO jobs(id,profile,root,name,config,request,why,state,note,created) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?)",
+                (
+                    identity,
+                    *scope,
+                    preset,
+                    spec["config"],
+                    request_id,
+                    reason,
+                    "queued",
+                    "awaiting_worker",
+                    time.time(),
+                ),
+            )
+            return self.public(self.find(db, project, identity))
+
+    def stop(self, project, identity):
+        with self.db() as db:
+            row = self.find(db, project, identity)
+            if row["state"] == "queued":
+                db.execute(
+                    "UPDATE jobs SET state='cancelled',finished=? WHERE id=?",
+                    (time.time(), identity),
+                )
+            elif row["state"] in RESERVED and not row["target"]:
+                target = (
+                    "stopped" if json.loads(row["config"])["kind"] == "service" else "cancelled"
+                )
+                db.execute(
+                    "UPDATE jobs SET target=?,state='cleaning',note='stop_requested' WHERE id=?",
+                    (target, identity),
+                )
+            result = self.public(self.find(db, project, identity))
+        if result["state"] == "cleaning":
+            self.wake()
+        return result
+
+    def invoke(self, project, tool, arguments):
+        if not self.enabled(project):
+            fail("이 프로젝트의 로컬 작업 관리가 설정되지 않았습니다.")
+        if tool == NAMES[0]:
+            return self.status(project, shape(arguments, ("id",)).get("id"))
+        if tool == NAMES[1]:
+            job = self.submit(
+                project, **shape(arguments, ("preset", "reason", "request_id"), ("preset",))
+            )
+            if job["state"] == "queued":
+                self.wake()
+            return job
+        if tool == NAMES[3]:
+            shape(arguments, ())
+            return self.volumes(project)
+        return self.stop(project, shape(arguments, ("id",), ("id",))["id"])
+
+    def wake(self):
+        with self.db() as db:
+            if not self.setting(db, "policy", DEFAULTS)["auto_worker"]:
+                return
+            now = time.time()
+            if now - self.setting(db, "worker_seen", 0) < 90:
+                return
+            try:
+                subprocess.Popen(
+                    [
+                        sys.executable,
+                        "-B",
+                        "-m",
+                        "joongi_hub",
+                        "workspace",
+                        "--state-dir",
+                        str(self.directory.parent),
+                        "worker",
+                        "--idle-exit",
+                    ],
+                    cwd=Path(__file__).resolve().parent.parent,
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+            except OSError:
+                return
+            self.save(db, "worker_seen", now)
+
+
+def entry(row):
+    prefix = hashlib.sha256(f"{row['profile']}:{row['root']}:{row['name']}".encode()).hexdigest()[
+        :20
+    ]
+    return {**dict(row), "preset": json.loads(row["config"]), "volume_prefix": "jh-" + prefix}
+
+
+def headroom(policy, sample, reservations, key):
+    reserves = {
+        "cpu_millicores": "cpu_reserve",
+        "memory_mib": "memory_reserve",
+        "disk_mib": "disk_reserve",
+    }
+    available = sample.get(key)
+    if available is None:
+        return None
+    reserved = sum(resource[key] for resource in reservations)
+    return max(0, min(policy[key], available - policy[reserves[key]]) - reserved)
+
+
+def project_disk_available(root, active, totals, reserve):
+    device = Path(root).stat().st_dev
+    available = shutil.disk_usage(root).free // 1024**2 - reserve
+    for row, allocation in zip(active, totals, strict=True):
+        try:
+            if Path(row["root"]).stat().st_dev != device:
+                continue
+        except OSError:
+            pass
+        available -= allocation["disk_mib"]
+    return available
+
+
+def candidate(db, policy, sample, projects):
+    rows = db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY created,id").fetchall()
+    active = db.execute(
+        "SELECT * FROM jobs WHERE state IN ('starting','running','cleaning')"
+    ).fetchall()
+    active_presets = [json.loads(row["config"]) for row in active]
+    totals = [resources(preset) for preset in active_presets]
+    active_ports = {
+        unit["host_port"]
+        for preset in active_presets
+        for unit in preset["components"].values()
+        if "host_port" in unit
+    }
+    # Let projects with fewer running jobs go first without blocking small jobs behind a large one.
+    rows = sorted(rows, key=lambda row: sum(a["profile"] == row["profile"] for a in active))
+    for row in rows:
+        approved = db.execute(
+            "SELECT config FROM presets WHERE profile=? AND root=? AND name=?",
+            (row["profile"], row["root"], row["name"]),
+        ).fetchone()
+        if (
+            projects.get(row["profile"]) != row["root"]
+            or not approved
+            or approved["config"] != row["config"]
+        ):
+            db.execute(
+                "UPDATE jobs SET state='cancelled',note='registration_changed',finished=? "
+                "WHERE id=?",
+                (time.time(), row["id"]),
+            )
+            continue
+        preset = json.loads(row["config"])
+        needs = resources(preset)
+        reason = "paused_by_owner" if policy["pause_new"] else sample.get("error")
+        if not reason and time.time() - sample["sampled_at"] > 45:
+            reason = "worker_sample_stale"
+        if (
+            len(active) >= policy["parallel"]
+            or sum(a["profile"] == row["profile"] for a in active) >= policy["per_project"]
+        ):
+            reason = "concurrency_limit"
+        if not reason and any(
+            unit.get("host_port") in active_ports for unit in preset["components"].values()
+        ):
+            reason = "host_port_reserved"
+        if not reason and needs["gpu_slots"]:
+            if sample.get("gpu") == "unknown" or sample.get("gpu") is None:
+                reason = "gpu_capacity_unknown"
+            elif (
+                sample["gpu"] > policy["gpu_max_busy_percent"]
+                or sum(r["gpu_slots"] for r in totals) + needs["gpu_slots"] > policy["gpu_slots"]
+            ):
+                reason = "gpu_budget"
+        if not reason:
+            for key in KEYS:
+                available = headroom(policy, sample, totals, key)
+                if available is None:
+                    reason = "capacity_unknown"
+                    break
+                if needs[key] > available:
+                    reason = key + "_budget"
+                    break
+        if not reason and any(
+            unit.get("data_scope") == "project" for unit in preset["components"].values()
+        ):
+            try:
+                available = project_disk_available(
+                    row["root"], active, totals, policy["disk_reserve"]
+                )
+                if needs["disk_mib"] > available:
+                    reason = "project_disk_budget"
+            except OSError:
+                reason = "project_disk_unknown"
+        if reason:
+            db.execute("UPDATE jobs SET note=? WHERE id=?", (reason, row["id"]))
+            continue
+        db.execute(
+            "UPDATE jobs SET state='starting', started=?, note='launching' WHERE id=?",
+            (time.time(), row["id"]),
+        )
+        return entry(row)
+    return None
+
+
+def reconcile(workspace, runtime, row):
+    job = entry(row)
+    identity = job["id"]
+    target = job["target"]
+    try:
+        if target:
+            runtime.stop(job)
+            with workspace.db() as db:
+                db.execute(
+                    "UPDATE jobs SET state=?,finished=?,"
+                    "note=CASE WHEN note='stop_requested' THEN '' ELSE note END WHERE id=?",
+                    (target, time.time(), identity),
+                )
+            return
+        current = runtime.state(job)
+        if current == "missing" or time.time() - job["started"] >= job["preset"]["seconds"]:
+            current = (
+                "stopped"
+                if job["preset"]["kind"] == "service" and job["state"] == "running"
+                else "failed"
+            )
+            note = "lease_expired_or_runtime_missing"
+        else:
+            note = ""
+        if current in {"succeeded", "failed", "stopped"}:
+            log = None
+            with suppress(*RUNTIME_ERRORS):
+                log = runtime.logs(job)[-8192:]
+            with workspace.db() as db:
+                db.execute(
+                    "UPDATE jobs SET state='cleaning',target=COALESCE(target,?),note=?,log=? "
+                    "WHERE id=?",
+                    (current, note, log, identity),
+                )
+        else:
+            with workspace.db() as db:
+                db.execute(
+                    "UPDATE jobs SET state=?,note=? WHERE id=? AND target IS NULL",
+                    (current, "waiting_for_readiness" if current == "starting" else "", identity),
+                )
+    except RUNTIME_ERRORS:
+        with workspace.db() as db:
+            db.execute(
+                "UPDATE jobs SET note=? WHERE id=?",
+                ("cleanup_retry" if target else "runtime_unavailable", identity),
+            )
+
+
+def tick(workspace, runtime, sample):
+    with workspace.db() as db:
+        workspace.save(db, "capacity", sample)
+        db.execute(
+            "UPDATE jobs SET state='failed',note='queue_expired',finished=? "
+            "WHERE state='queued' AND created<?",
+            (time.time(), time.time() - workspace.setting(db, "policy", DEFAULTS)["queue_seconds"]),
+        )
+        db.execute("DELETE FROM jobs WHERE finished < ?", (time.time() - 7 * 86400,))
+        db.execute(
+            "DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE finished IS NOT NULL "
+            "ORDER BY finished DESC LIMIT -1 OFFSET 512)"
+        )
+        rows = db.execute(
+            "SELECT * FROM jobs WHERE state IN ('starting','running','cleaning')"
+        ).fetchall()
+    projects = {
+        project["id"]: project["root"] for project in Projects(workspace.directory.parent).list()
+    }
+    # Health checks and launches use separate bounded executors. An unreachable runtime
+    # cannot hold up admission while another project still fits the reserved host budget.
+    with (
+        ThreadPoolExecutor(max_workers=4) as health,
+        ThreadPoolExecutor(max_workers=2) as launches,
+    ):
+        checks = [health.submit(reconcile, workspace, runtime, row) for row in rows]
+        work = reserve_launches(workspace, sample, projects, 2)
+        running = [launches.submit(launch, workspace, runtime, job) for job in work]
+        for check in checks:
+            check.result()
+        if len(work) < 2:
+            for job in reserve_launches(workspace, sample, projects, 2 - len(work)):
+                running.append(launches.submit(launch, workspace, runtime, job))
+        for start in running:
+            start.result()
+
+
+def reserve_launches(workspace, sample, projects, limit):
+    ready = []
+    with workspace.db() as db:
+        policy = workspace.setting(db, "policy", DEFAULTS)
+        for _ in range(limit):
+            job = candidate(db, policy, sample, projects)
+            if not job:
+                break
+            ready.append(job)
+    return ready
+
+
+def launch(workspace, runtime, work):
+    with workspace.db() as db:
+        row = db.execute("SELECT state,target FROM jobs WHERE id=?", (work["id"],)).fetchone()
+        if not row or row["state"] != "starting" or row["target"]:
+            return
+    try:
+        runtime.start(work)
+    except RUNTIME_ERRORS:
+        with workspace.db() as db:
+            db.execute(
+                "UPDATE jobs SET state='cleaning',target=COALESCE(target,'failed'),"
+                "note='launch_failed' WHERE id=?",
+                (work["id"],),
+            )
+
+
+def worker(workspace, once=False, idle_exit=False):
+    if not sys.platform.startswith("linux"):
+        fail("로컬 작업 관리자는 Linux 또는 WSL에서 실행하세요.")
+    runtime = Runtime()
+    with CredentialLock(workspace.directory / "worker.lock"):
+        while True:
+            with workspace.db() as db:
+                policy = workspace.setting(db, "policy", DEFAULTS)
+                has_jobs = bool(
+                    db.execute("SELECT 1 FROM jobs WHERE finished IS NULL LIMIT 1").fetchone()
+                )
+                last = workspace.setting(db, "maintenance", {}).get("checked_at", 0)
+                maintenance = policy["maintenance"] and time.time() - last > 3600
+                if idle_exit and not has_jobs and not maintenance:
+                    workspace.save(db, "worker_seen", 0)
+                    return
+                workspace.save(db, "worker_seen", time.time())
+            if has_jobs or once:
+                try:
+                    sample = host_sample(workspace.directory, policy)
+                except RUNTIME_ERRORS:
+                    sample = {
+                        "sampled_at": time.time(),
+                        "error": "capacity_unknown",
+                        "gpu": "unknown",
+                    }
+                tick(workspace, runtime, sample)
+            if maintenance:
+                maintain(workspace, runtime, policy["maintenance"])
+            if once:
+                return
+            time.sleep(5 if has_jobs else 10)
+
+
+def maintain(workspace, runtime, configuration):
+    with workspace.db() as db:
+        if db.execute(
+            "SELECT 1 FROM jobs WHERE started IS NOT NULL AND finished IS NULL"
+        ).fetchone():
+            return
+        protected = {
+            unit["image"]
+            for row in db.execute(
+                "SELECT config FROM presets UNION SELECT config FROM jobs WHERE finished IS NULL"
+            )
+            for unit in json.loads(row["config"])["components"].values()
+        }
+    try:
+        removed = runtime.clean(configuration, protected)
+        report = {"checked_at": time.time(), "removed_images": removed, "state": "completed"}
+    except RUNTIME_ERRORS:
+        report = {"checked_at": time.time(), "state": "failed"}
+    with workspace.db() as db:
+        workspace.save(db, "maintenance", report)
+
+
+def register(subparsers, state_dir):
+    parser = subparsers.add_parser(
+        "workspace", help="Manage approved local development environments and jobs"
+    )
+    parser.add_argument("--state-dir", type=Path, default=state_dir)
+    operations = parser.add_subparsers(dest="operation", required=True)
+    configure = operations.add_parser("configure")
+    configure.add_argument("project")
+    configure.add_argument("file", type=Path)
+    operations.add_parser("policy").add_argument("file", type=Path)
+    status = operations.add_parser("status")
+    status.add_argument("--project")
+    status.add_argument("--id")
+    operations.add_parser("volumes").add_argument("--project", required=True)
+    operations.add_parser("stop").add_argument("id")
+    work = operations.add_parser("worker")
+    work.add_argument("--once", action="store_true")
+    work.add_argument("--idle-exit", action="store_true", help=argparse.SUPPRESS)
+
+
+def cli(args):
+    state_dir = args.state_dir.expanduser().resolve()
+    workspace, projects = Workspace(state_dir), Projects(state_dir)
+    try:
+        if args.operation == "worker":
+            worker(workspace, args.once, args.idle_exit)
+            return 0
+        if args.operation == "configure":
+            response = workspace.configure(
+                projects.get(args.project), json.loads(load_small(args.file))
+            )
+        elif args.operation == "policy":
+            response = workspace.apply_policy(json.loads(load_small(args.file)))
+        elif args.operation == "stop":
+            response = workspace.stop(None, args.id)
+        elif args.operation == "volumes":
+            response = workspace.volumes(projects.get(args.project))
+        else:
+            response = workspace.status(
+                projects.get(args.project) if args.project else None, args.id
+            )
+        print(json.dumps(response, ensure_ascii=False))
+        return 0
+    except KeyboardInterrupt:
+        return 130
+    except RpcError as exc:
+        print(exc, file=sys.stderr)
+    except (*RUNTIME_ERRORS, sqlite3.Error):
+        print("로컬 작업 설정 또는 실행 상태를 읽을 수 없습니다.", file=sys.stderr)
+    return 1

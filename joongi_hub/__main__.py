@@ -182,9 +182,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Local skills and MCP hub")
     parser.add_argument("--version", action="version", version=__version__)
     subparsers = parser.add_subparsers(dest="command")
-    from joongi_hub import workflow
+    from joongi_hub import context_share, workflow, workspace
 
     workflow.register(subparsers)
+    workspace.register(subparsers, default_directory())
+    context_share.register(subparsers, default_directory())
     for name in (
         "serve",
         "stdio",
@@ -312,6 +314,10 @@ def main(argv=None):
         return 0
     if args.command == "workflow":
         return workflow.run(args)
+    if args.command == "workspace":
+        return workspace.cli(args)
+    if args.command == "context":
+        return context_share.cli(args)
     args.state_dir = args.state_dir.expanduser().resolve()
     args.skills_dir = args.skills_dir.expanduser().resolve()
     if args.command == "edge-browser":

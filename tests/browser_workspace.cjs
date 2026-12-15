@@ -1,0 +1,131 @@
+'use strict';
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const { mkdtempSync, rmSync } = require('node:fs');
+const { tmpdir } = require('node:os');
+const { join, resolve } = require('node:path');
+const { chromium } = require('playwright');
+
+const directory = mkdtempSync(join(tmpdir(), 'joongi-workspace-panel-'));
+const child = spawn(
+  process.env.PYTHON || 'python3',
+  ['-B', '-m', 'tests.fixtures.managed_hub', directory, 'workspace'],
+  { cwd: resolve(__dirname, '..'), stdio: ['ignore', 'pipe', 'inherit'] },
+);
+let browser;
+
+async function main() {
+  const fixture = await new Promise((accept, reject) => {
+    const timer = setTimeout(() => reject(Error('Workspace fixture startup timeout')), 15000);
+    child.stdout.once('data', (data) => {
+      clearTimeout(timer);
+      accept(JSON.parse(String(data)));
+    });
+    child.once('error', reject);
+  });
+  const mcp = async (name, args) => {
+    const response = await fetch(fixture.url + '/mcp/projects/web', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + fixture.mcp_token,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: {
+          name,
+          arguments: args,
+          _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' },
+        },
+      }),
+    });
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    if (data.error) return data.error;
+    return JSON.parse(data.result.content[0].text);
+  };
+  browser = await chromium.launch({
+    headless: true,
+    ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}),
+    args: ['--no-sandbox'],
+  });
+  const page = await browser.newPage({
+    viewport: { width: 1336, height: 1000 },
+  });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(fixture.ui_url);
+  await page.getByRole('button', { name: '프로젝트 자료', exact: true }).click();
+  const path = page.getByLabel('위키 문서 경로');
+  await path.fill('.local/wiki/private.md');
+  await page.getByRole('button', { name: '공유 미리보기' }).click();
+  await page.getByRole('alert').getByText('출처 프로젝트의 docs/wiki', { exact: false }).waitFor();
+  await path.fill('docs/wiki/auth.md');
+  await page.getByRole('button', { name: '공유 미리보기' }).click();
+  await page.locator('pre').getByText('<strong>공유 본문</strong>', { exact: false }).waitFor();
+  assert.equal(await page.locator('pre strong').count(), 0);
+  await page.getByRole('button', { name: '이 사본 공유' }).click();
+  await page.getByRole('button', { name: '공유 철회' }).waitFor();
+  const identity = (await mcp('hub_context_search', { query: 'oauth' }))[0].id;
+  assert((await mcp('hub_context_read', { id: identity })).content.includes('공유 본문'));
+  await page.getByRole('button', { name: '공유 철회' }).click();
+  await page.getByText('공유된 문서가 없습니다.', { exact: true }).waitFor();
+  assert.equal((await mcp('hub_context_read', { id: identity })).code, -32602);
+
+  await page.getByLabel('작업 범위').selectOption('web');
+  await page.getByRole('button', { name: '파일 용량 확인' }).click();
+  await page.getByText('개인 위키 ·', { exact: false }).waitFor();
+  await page.getByRole('button', { name: '실행 작업', exact: true }).click();
+  await page.getByText('프로젝트 볼륨', { exact: true }).click();
+  await page.getByText('dev / web', { exact: true }).waitFor();
+  await page.getByRole('button', { name: '실행 요청' }).click();
+  const jobs = page.locator('[data-job]');
+  await jobs.getByText('대기 중', { exact: true }).waitFor();
+  const queued = (await mcp('hub_workspace_status', {})).jobs[0];
+  await mcp('hub_workspace_stop', { id: queued.id });
+  await jobs.getByText('취소됨', { exact: true }).waitFor();
+  assert(await page.locator('details[open]').getByText('프로젝트 볼륨').isVisible());
+
+  const submitted = await mcp('hub_workspace_submit', { preset: 'dev' });
+  await page.getByLabel('작업 범위').selectOption('global');
+  await page.getByRole('button', { name: '새 작업 일시 중지' }).click();
+  await page.getByText('새 작업 일시 중지 중', { exact: true }).waitFor();
+  assert.equal((await mcp('hub_workspace_status', {})).policy.pause_new, true);
+  await page.getByRole('button', { name: '새 작업 받기' }).click();
+  await page
+    .locator(`[data-job="${submitted.id}"]`)
+    .getByRole('button', { name: '작업 취소' })
+    .click();
+  await page.locator(`[data-job="${submitted.id}"]`).getByText('취소됨', { exact: true }).waitFor();
+  assert.equal((await mcp('hub_workspace_status', { id: submitted.id })).state, 'cancelled');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: '프로젝트 자료', exact: true }).click();
+  await page.getByLabel('보내는 프로젝트').waitFor();
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  if (process.env.JOONGI_WORKSPACE_CAPTURE) {
+    await page.screenshot({
+      path: process.env.JOONGI_WORKSPACE_CAPTURE,
+      fullPage: true,
+    });
+  }
+  assert.deepEqual(errors, []);
+  console.log('Workspace panel and project-scoped MCP controls passed.');
+}
+
+main()
+  .catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await browser?.close();
+    if (child.exitCode === null) {
+      child.kill();
+      await once(child, 'exit');
+    }
+    rmSync(directory, { recursive: true, force: true });
+  });

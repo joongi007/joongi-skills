@@ -73,6 +73,7 @@ Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설
 더 필요한 작업은 해당 안내에서 선택하세요.
 
 - [개발 방식과 작업 재개](site/docs/skills.md#개발-방식과-작업-재개)에서 새 프로젝트를 시작하거나 이전 세션을 이어받는 방법을 확인하세요.
+- [로컬 개발 환경 실행과 정리](docs/operations/18-local-workspaces.md)에서 선택한 프로젝트의 개발 서비스와 테스트를 같은 자원 예산으로 실행할 수 있습니다.
 - [보안 검수](docs/operations/15-codex-security.md): 플레이북으로 Codex Security의 사용 절차를 안내합니다. 공식 CLI·로그인·서비스 권한은 별도입니다.
 - [브라우저 조작](docs/operations/16-browser-automation.md): 격리 Playwright를 선택 설치합니다. 기본 설치에는 브라우저 이미지나 MCP 등록을 포함하지 않습니다.
 

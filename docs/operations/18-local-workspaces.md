@@ -1,0 +1,196 @@
+# 로컬 개발 환경 실행과 정리
+
+프로젝트에 등록한 개발 서비스와 일회성 테스트를 Hub의 같은 대기열에서 실행합니다.
+기본 설치에서는 꺼져 있습니다. Linux·WSL의 Docker Compose 또는 같은 컴퓨터에 준비한 단일 노드 k3s를 사용합니다.
+Hub 웹을 켜 두지 않아도 됩니다.
+
+## 준비하기
+
+1. Hub 관리 화면의 **프로젝트 범위**에서 프로젝트를 추가하고 에이전트에 그 프로젝트 범위의 MCP 연결을 등록합니다.
+2. 실행할 이미지와 명령을 검토하고 아래와 같은 JSON 파일을 준비합니다. 이미지와 명령은 사용자 설정에 기록되며 에이전트는 구성 이름으로 요청합니다.
+3. 터미널에서 등록합니다. 기존 사용자 설정 파일은 그대로 두고 로컬 실행 구성만 Hub 상태에 복사합니다.
+
+```bash
+joongi-hub workspace configure my-project /path/to/workspace.json
+```
+
+소스 checkout에서 실행하려면 저장소 루트에서 `python3 -m joongi_hub workspace`를 사용하세요.
+
+파일에 이미 준비된 이미지와 실제 서비스 시작 명령을 지정하세요. 다음 예에서는
+Docker에 있는 `example-app:dev`를 사용합니다. 표시된 명령과 포트를 프로젝트에 맞게 바꾸세요.
+
+```json
+{
+  "policy": {
+    "auto_worker": true,
+    "windows_drives": ["D:"],
+    "cpu_millicores": 4000,
+    "memory_mib": 4096,
+    "disk_mib": 20480
+  },
+  "presets": {
+    "dev": {
+      "backend": "compose",
+      "kind": "service",
+      "seconds": 7200,
+      "components": {
+        "api": {
+          "image": "example-app:dev",
+          "command": ["/app/server"],
+          "port": 8080,
+          "host_port": 18080
+        }
+      }
+    },
+    "affected": {
+      "backend": "compose",
+      "kind": "job",
+      "level": "affected",
+      "components": {
+        "test": {
+          "image": "example-app:dev",
+          "command": ["/app/test", "affected"]
+        }
+      }
+    }
+  }
+}
+```
+
+`policy`는 해당 Hub를 공유하는 모든 프로젝트에 적용합니다. 두 번째 프로젝트에서 같은 정책을 유지하려면
+`policy` 필드를 생략하세요. Windows 드라이브는 VHDX, Docker Desktop 저장소, 작업 산출물이 실제로 놓이는
+볼륨에 맞춰 지정합니다. Linux 쪽 런타임 저장소가 Hub 상태 폴더와 다른 파일시스템에 있다면
+`storage_paths`에 그 절대 경로도 지정하세요. 정책만 바꿀 때는 전체 정책을 담은 JSON을
+`joongi-hub workspace policy /path/to/policy.json`으로 적용합니다.
+
+`auto_worker: true`이면 웹이나 MCP에서 작업을 접수할 때 로컬 작업 관리자도 시작합니다. 할 일이 없으면 자동으로
+종료됩니다. 직접 실행하려면 `joongi-hub workspace worker`를 별도 터미널에서 사용하세요.
+
+## 웹에서 시작·중지하기
+
+`joongi-hub open`으로 관리 화면을 열고, 상단에서 프로젝트를 고른 뒤 **실행 작업**으로 이동합니다.
+등록한 실행 구성을 선택하면 시작 전에 필요한 자원을 확인할 수 있습니다. 작업을 요청한 뒤에는 같은
+화면에서 대기 이유·실행 상태·접속 주소·결과 로그를 확인하고, 필요할 때 작업을 취소하거나 환경을 중지합니다.
+
+상단 범위를 **공용**으로 바꾸면 프로젝트 전체 작업과 남은 공용 자원 예산을 볼 수 있습니다.
+**새 작업 일시 중지**는 다음 작업들의 시작을 보류합니다. 실행 중인 환경은 계속 동작하고,
+**새 작업 받기**를 누르면 대기열을 다시 처리합니다. 이미지·명령·자원 한도를 등록하는 작업은 터미널에서 합니다.
+
+## 에이전트에 요청하기
+
+- “이 프로젝트의 `dev` 환경을 켜고, 접속 주소를 알려줘.”
+- “`affected` 테스트를 실행하고 실패가 있으면 알려줘.”
+- “`dev`를 중지해 줘. 데이터 볼륨은 보관해.”
+
+등록한 프로젝트의 MCP 연결에서 `hub_workspace_status`, `hub_workspace_submit`, `hub_workspace_stop`을
+쓸 수 있습니다. STDIO와 HTTP는 같은 실행 상태를 사용합니다. 최초 등록 후에는 에이전트에서 연결을 다시
+열어 도구 목록을 갱신하세요. 각 도구의 실행 범위는 에이전트가 연결한 프로젝트입니다. 구성 이름과 배정량,
+작업 ID, 대기 이유는 **실행 작업** 화면에도 표시됩니다. 터미널에서는
+`joongi-hub workspace status --project my-project`로 확인할 수 있습니다.
+
+같은 개발 환경을 다시 요청하면 기존 환경을 재사용합니다. `seconds`가 지나면 환경이 자동으로 중지됩니다.
+이 시간은 서비스 기본 1시간, 일회성 작업 기본 10분이며 구성에서 바꿀 수 있습니다. 에이전트가 텍스트로
+임의 셸 명령이나 Docker 실행 옵션을 제출할 수는 없습니다. 전수 검사 구성에는 `"level": "full"`을 지정하고
+실행 요청에 사유를 함께 보냅니다. 사용자가 `pause_new`를 켜면 새 요청은 대기하고 이미 켠 환경은 유지됩니다.
+
+프로젝트별 동시 실행 한도와 전체 자원 예산을 함께 적용합니다. 여러 프로젝트가 대기하면 현재 실행
+건수가 적은 프로젝트부터 확인합니다. 먼저 접수된 큰 작업이 당장 들어갈 수 없으면 실행 가능한 작업을
+뒤에서 찾습니다. 다른 Hub 작업이 같은 호스트 포트를 예약했다면 그 서비스를 대기시킵니다. 작업 관리자는
+자원을 먼저 예약하고 한 차례에 최대 두 작업을 시작합니다. 실행 중인
+작업의 상태 확인도 제한된 개수로 병행하므로, 한 런타임이 늦게 응답해도 다른 프로젝트에 남은
+예산으로 작업을 시작할 수 있습니다. 같은 디스크에 놓인 프로젝트 볼륨은 예약량을 공유합니다.
+
+### CPU와 메모리 요청
+
+등록 파일의 각 `components` 항목에 `cpu_millicores`와 `memory_mib`를 지정합니다.
+예를 들어 `cpu_millicores: 2000`과 `memory_mib: 4096`은 CPU 두 개 분량과 4GiB입니다.
+생략하면 구성요소당 CPU 0.5개 분량과 512MiB를 사용합니다. CPU 값은 실행 시간 한도이며
+특정 물리 코어를 지정하지 않습니다. 환경에 API와 DB를 함께 넣으면 각 구성요소의 요구량을 합산합니다.
+
+예산이 다른 `test-light`와 `test-full`을 각각 등록하면 에이전트가 현재 여유에 맞는 구성을 선택할 수
+있습니다. `hub_workspace_submit`은 구성 이름을 받습니다. 작업별 한도를 바꾸려면 등록 파일에서 수정한
+뒤 다시 등록하세요. 사용 가능한 예산이 부족하면 작업이 대기하고, 실행할 때 Compose 컨테이너에는
+CPU·메모리 한도, k3s Pod에는 리소스 요청값과 한도를 적용합니다.
+[Docker 컨테이너 자원 제한](https://docs.docker.com/engine/containers/resource_constraints/) ·
+[Kubernetes 리소스 관리](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/)
+
+## 실행 대상과 저장 공간
+
+- **Compose**는 로컬 Unix 소켓에서 실행합니다. 사전 빌드한 로컬 이미지를 사용하며, 공개 포트는
+  loopback에만 엽니다. 포트와 별도 health check가 없는 성공 상태는 컨테이너 실행 상태를 뜻합니다.
+  일회성 작업은 기본으로 네트워크가 꺼집니다. 외부 연결이 필요한 테스트를 검토한 뒤 구성에
+  `"network": "default"`를 넣으세요. 개발 서비스는 Compose 네트워크를 기본 사용합니다.
+  `source`로 프로젝트의 소스 하위 폴더를 읽기 전용으로 `/workspace`에 연결할 수 있습니다.
+  이미지에는 그 폴더의 파일을 읽을 권한이 있으므로 필요한 파일만 담긴 폴더를 선택하세요.
+  `environment`는 비밀이 아닌 설정값에 사용하세요.
+- **k3s**는 사용자가 준비한 loopback HTTPS 클러스터와 `joongi-`로 시작하는 전용 namespace를
+  사용합니다. 구성에 `kubeconfig`, `context`, `namespace`를 추가하세요. 해당 context에 같은
+  기본 namespace가 지정되어 있어야 합니다. namespace 전용 권한의 인라인 토큰 또는 인라인 클라이언트
+  인증서와 키가 필요합니다. 실행형 인증 플러그인, 외부 자격증명 파일 참조, TLS 검증 해제는 등록에서
+  차단됩니다. 클러스터의 네트워크 접근은 관리자가 준비한 namespace의 NetworkPolicy로 제한합니다.
+  Hub는 비루트 Pod,
+  Job과 Deployment, ClusterIP 서비스를 생성합니다. `data`를 쓰는 서비스는 기존 PVC 이름을
+  `claim`으로 지정합니다. 브라우저로 열 때는 사용자가 해당 서비스에 포트 포워딩을 설정합니다.
+- **WSL**에서는 Windows 드라이브의 실제 여유도 확인합니다. 저장 공간을 확인할 수 없으면 새 작업을
+  대기시킵니다. GPU는 기본 0슬롯입니다. `gpu_slots`를 1로 설정하고 단일 구성요소의 `gpu`를 켜면,
+  Windows GPU 카운터의 상태를 확인해 배정합니다. 수치가 없으면 GPU 작업을 대기시키며
+  WSL의 GPU 명령이나 NVML을 실행하지 않습니다. Docker GPU 작업은 NVIDIA GPU 사용 환경,
+  k3s에서는 NVIDIA device plugin이 필요합니다. Compose는 Docker가 노출하는 GPU를 작업에
+  전달하므로 단일 GPU 환경에서 사용하세요. 슬롯은 Hub에서 동시에 실행할 작업 수를 제한합니다.
+
+완료한 작업의 로그 끝부분을 보관하고 작업 리소스를 정리합니다. 파일 산출물 수집은 백로그에 있습니다.
+결과는 최대 7일·512건이고,
+DB 볼륨과 PVC는 중지·정리 때 보존합니다. 공유 Docker 캐시는 기본 정리 범위에서 제외합니다.
+자동 캐시 정리를 원하면 전용 Docker 소켓과 `joongi-`가 앞에 붙은 `docker-container` BuildKit
+빌더를 `policy.maintenance.docker_socket`과 `builder`에 지정합니다. `cache_mib`로 캐시 목표량을
+정하고, `images_after_days`를 설정하면 Hub에서 사용하지 않는 오래된 dangling 이미지 중
+`io.joongi.workspace.prunable=true` 라벨을 붙인 것만 정리합니다. 정리는 작업 관리자 실행 중,
+활성 작업이 없는 시간에 수행합니다. k3s 노드 이미지 캐시는 kubelet의 정책을 따릅니다.
+
+디스크 배정은 작업을 받아들일지 판단하는 예산입니다. Compose 영속 볼륨의 실제 쓰기 용량은
+저장소 자체의 quota를 적용해야 합니다. VHDX 압축이나 WSL 종료는 별도 유지보수입니다.
+수동으로 먼저 실행한 컨테이너의 영향은 호스트 여유에 반영되며 직접 조회하거나 중지하려면
+실행에 사용한 도구에서 관리하세요.
+
+## 볼륨 요청과 보관
+
+사용자가 등록할 서비스 구성요소에 `"data": "/data"`를 넣으면 에이전트는 그 구성을 시작할 때
+볼륨을 함께 연결합니다. `data`는 컨테이너 안에서 쓸 경로입니다. 에이전트가 호스트 경로를 지정하거나
+새 영속 볼륨을 임의로 추가하는 권한은 없습니다. Compose에서는 Hub가 다음 고정 경로를 생성해 연결합니다.
+
+```text
+<프로젝트 폴더>/.local/joongi-workspace/volumes/<프로젝트 ID>/<실행 구성>/<구성요소>
+```
+
+프로젝트와 같은 파일시스템의 일반 디렉터리를 쓰며 symlink를 통한 이동은 거절합니다. Git 저장소에서는
+이 경로가 Git에서 제외돼 있어야 합니다. 새 Compose 서비스는 Hub를 실행한 일반 사용자의 UID/GID로
+데이터 폴더에 접근하므로 해당 권한으로 동작하는 이미지를 사용하세요.
+
+k3s에서는 해당 고정 경로와 일치하는 로컬 PV를 관리자가 먼저 준비합니다. PV의 보존 정책을
+`Retain`으로 설정하고 그 PV를 참조하는 PVC를 `claim`에 적으세요. 시작 전에 Hub가 선택한 PVC가
+`Bound`인지, PV가 같은 PVC와 프로젝트 경로를 가리키는지 확인합니다. 이 검사에는 대상 PVC와
+PV의 읽기 권한이 필요합니다. Hub와 노드가 같은 로컬 파일시스템을 쓰는 구성을 지원합니다.
+
+관리 화면에서 프로젝트를 선택한 뒤 **실행 작업 → 프로젝트 볼륨**을 열어 보세요. 에이전트는
+`hub_workspace_volumes`, 터미널에서는 `joongi-hub workspace volumes --project my-project`로
+조회합니다. 현재 Hub 작업이 없는 프로젝트 폴더도 찾으며, 예상 점유량은 한도 내에서 읽습니다.
+기존 Docker named volume과 PVC를 사용하던 구성은 저장 방식을 유지하며, 기존 런타임의 용량은
+별도로 확인합니다. 기존 데이터를 프로젝트 폴더로 옮기려면 DB별 백업과 복원 절차를 사용하세요.
+
+미연결 볼륨도 이미 쓴 저장 공간을 계속 차지합니다. 프로젝트가 WSL의 Linux 파일시스템에 있으면
+프로젝트 로컬 볼륨도 그 VHDX에 들어가고, `/mnt/d`의 프로젝트 볼륨은 Windows의 D 드라이브에
+저장됩니다. 환경 중지와 이미지 정리가 볼륨 데이터를 삭제하지는 않습니다.
+
+개인 위키·인계 메모·워크트리와 프로젝트 볼륨의 크기는 관리 화면의 **프로젝트 자료 → 파일 용량 확인**이나
+프로젝트 폴더의 `joongi-hub workflow storage`로 확인할 수 있습니다. 화면에서는 등록한 프로젝트 폴더를
+측정하며, 터미널 명령을 Git worktree에서 실행하면 개인 기록은 기본 checkout, 볼륨은 현재 checkout에서
+확인합니다. 다른 프로젝트에 제공할 설계 문서는
+별도로 검토해 선택합니다. [프로젝트 간 위키 공유](../development/08-workflow-context.md#다른-프로젝트에-설계-근거-공유하기)
+
+[Compose 운영 문서](https://docs.docker.com/reference/cli/docker/compose/up/) ·
+[Docker bind mount](https://docs.docker.com/engine/storage/bind-mounts/) ·
+[Kubernetes 로컬 볼륨](https://kubernetes.io/docs/concepts/storage/volumes/#local) ·
+[WSL 가상 디스크](https://learn.microsoft.com/en-us/windows/wsl/disk-space) ·
+[kubeconfig 신뢰 경계](https://kubernetes.io/docs/concepts/configuration/organize-cluster-access-kubeconfig/) ·
+[Kubernetes 자원 요청과 제한](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) ·
+[WSL에서 GPU 관측하기](../../skills/engineering-playbook/references/wsl-development.md#wsl에서-gpu-관측하기)

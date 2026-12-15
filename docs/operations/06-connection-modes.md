@@ -3,7 +3,8 @@
 문서 ID: OPS-CONNECTION-MODES · 요구사항: REQ-REGISTRY, REQ-PROTOCOL, REQ-INSTALL, REQ-UI
 
 기본값은 순수 stdio다. 에이전트가 MCP 연결 시 Hub를 실행하므로 사용자가 먼저 서버를 켤 필요는 없다.
-웹 UI는 연결·인증·스킬을 관리할 때 선택적으로 실행한다. 현재 Docker·Compose·k3s 배포는 제공하지 않는다.
+웹 UI는 연결·인증·스킬을 관리할 때 선택적으로 실행한다. Hub 본체는 로컬에 설치한다.
+Hub에서 Compose·k3s로 개발 서비스를 실행하려면 [로컬 개발 환경 실행과 정리](18-local-workspaces.md)를 참고한다.
 
 ## 필요할 때만 설정 창 열기
 

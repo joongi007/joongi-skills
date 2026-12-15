@@ -12,6 +12,7 @@
 다언어 코드 분석의 선택 통합은 [Code Review Graph 연결](04-code-review-graph.md)을 본다.
 
 인증·프로젝트별 분리·MCP 스킬 설치는 [인증과 스킬 관리](05-auth-project-skills.md)를 본다.
+개발 서비스와 테스트를 공유 대기열에서 실행하려면 [로컬 개발 환경 실행과 정리](18-local-workspaces.md)를 본다.
 
 ## clone에서 실행
 
