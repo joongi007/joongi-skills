@@ -74,11 +74,13 @@ class WorkspaceTests(unittest.TestCase):
         presets = {
             "dev": {
                 "backend": "compose",
+                "docker_socket": str(self.root / "fixture.sock"),
                 "kind": "service",
                 "components": {"web": {"image": "fixture:v1", "port": 80, "host_port": 19090}},
             },
             "test": {
                 "backend": "compose",
+                "docker_socket": str(self.root / "fixture.sock"),
                 "kind": "job",
                 "level": "full",
                 "components": {"test": {"image": "fixture:v1"}},
@@ -556,6 +558,7 @@ class WorkspaceHttpSecurity(unittest.TestCase):
             "presets": {
                 "verify": {
                     "backend": "compose",
+                    "docker_socket": str(self.directory / "fixture.sock"),
                     "kind": "job",
                     "components": {"test": {"image": "fixture:v1"}},
                 }

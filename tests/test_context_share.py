@@ -25,7 +25,7 @@ class ContextShareTests(unittest.TestCase):
             self.hub.projects.put({"id": name, "root": str(project)})
         self.page = self.root / "api/docs/wiki/auth.md"
         self.body = "# 인증 계약\nAliases: oauth, token\n세션 만료 기준입니다.\n\n보호된 공유 본문"
-        self.page.write_text(self.body, encoding="utf-8")
+        self.page.write_bytes(self.body.encode("utf-8"))
         self.shares = self.hub.context_shares
 
     def publish(self):
