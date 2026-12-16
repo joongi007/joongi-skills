@@ -43,7 +43,9 @@ async function main() {
           ? 'text/html'
           : file.endsWith('.svg')
             ? 'image/svg+xml'
-            : 'application/octet-stream';
+            : file.endsWith('.png')
+              ? 'image/png'
+              : 'application/octet-stream';
       return route.fulfill({ contentType: type, body: readFileSync(file) });
     } catch {
       return route.fulfill({ status: 404, body: '' });
@@ -51,6 +53,16 @@ async function main() {
   });
   const page = await context.newPage();
   await page.setViewportSize({ width: 1440, height: 1000 });
+  for (const path of ['index', 'docs/start', 'docs/mcp', 'docs/toolkits']) {
+    await page.goto('https://pages.example/joongi-skills/' + path + '.html');
+    const shot = page.locator('img[src*="screens/"]');
+    assert.equal(await shot.count(), 1, path);
+    assert(await shot.evaluate((img) => img.complete && img.naturalWidth > 0 && !!img.alt));
+    for (const width of [320, 768, 1440]) {
+      await page.setViewportSize({ width, height: 1000 });
+      assert(await shot.evaluate((img) => img.getBoundingClientRect().right <= innerWidth));
+    }
+  }
   await page.goto('https://pages.example/joongi-skills/docs/start.html');
   await page.getByRole('heading', { name: 'Joongi Hub 시작하기', exact: true }).waitFor();
   await page.goto('https://pages.example/joongi-skills/docs/reference.html');
@@ -141,6 +153,9 @@ async function main() {
     .click();
   await page.getByRole('heading', { name: 'Joongi Hub 문서', exact: true }).waitFor();
   const guide = page.locator('#guide-content');
+  await guide.getByRole('link', { name: '분야별 도구 검색', exact: true }).click();
+  await page.getByRole('heading', { name: '분야별 도구 검색', exact: true }).waitFor();
+  await page.goto('https://pages.example/joongi-skills/guide.html');
   await guide.getByRole('link', { name: '처음 사용하기', exact: true }).click();
   await page.getByRole('heading', { name: 'Joongi Hub 시작하기', exact: true }).waitFor();
   await page

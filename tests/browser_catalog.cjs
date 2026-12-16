@@ -59,6 +59,10 @@ async function main() {
   await search.getByLabel('통합 검색 종류').selectOption('all');
   await page.getByRole('button', { name: '스킬 라이브러리', exact: true }).click();
   assert(await input.isVisible());
+  await find('로봇 알고리즘 도구');
+  await search.getByRole('button', { name: '상세', exact: true }).first().click();
+  await search.getByRole('button', { name: '지침 읽기 →' }).waitFor();
+  assert(!/^null$/m.test(await search.innerText()));
   await find('sleeping');
   await search.getByRole('button', { name: '상세', exact: true }).click();
   await search.getByRole('button', { name: '연결 관리 →' }).click();

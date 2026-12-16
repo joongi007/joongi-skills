@@ -22,6 +22,10 @@
 
 에이전트에게 “Hub 설정 화면 열어줘”라고 요청합니다. 로컬 stdio 연결에서는 임시 창에서 등록한 MCP, 로그인 상태, 검색 설정을 관리할 수 있습니다.
 
+[![로컬 관리 화면 상단의 공용 범위 선택 메뉴와 통합 검색 결과](../screens/workspace.png)](../screens/workspace.png)
+
+검색창에는 작업이나 도구 이름을 입력하세요. [분야별 도구 검색](toolkits.md)에서 3D·게임·AI·로봇 등 분야별 요청 예시를 볼 수 있습니다.
+
 터미널에서 `joongi-hub open`으로 연 웹은 탭을 닫아도 실행됩니다. 사용을 마쳤다면 `joongi-hub stop`으로 종료합니다. 실행 파일이 PATH에 없으면 [운영체제별 실행 경로](install.md#관리-명령)를 사용하세요.
 
 Linux나 WSL에서 개발 서버와 테스트를 함께 관리하려면 프로젝트별 실행 구성을 등록하세요. 에이전트에게 **“이 프로젝트의 dev 환경을 켜줘”**라고 요청하거나, 관리 화면의 **실행 작업**에서 직접 실행하고 중지할 수 있습니다. 공용 범위에서는 전체 작업과 남은 자원을 한눈에 봅니다. [로컬 개발 환경 설정](https://github.com/joongi007/joongi-skills/blob/main/docs/operations/18-local-workspaces.md)

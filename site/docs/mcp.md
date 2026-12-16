@@ -16,6 +16,8 @@
 
 **MCP 연결 → 추천 MCP**에서 Notion 또는 GitHub를 고르면 공식 주소가 등록 폼에 채워집니다. 주소를 검토한 뒤 저장하세요. Notion은 OAuth로 로그인하고 GitHub는 **인증**에서 Bearer 토큰을 설정합니다. 마지막으로 **연결 확인**을 눌러 도구를 불러옵니다. [Notion 공식 안내](https://developers.notion.com/guides/mcp/build-mcp-client) · [GitHub 공식 안내](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md)
 
+[![추천 MCP를 펼치면 Notion과 GitHub 옆에 등록 준비 버튼이 나타납니다.](../screens/servers.png)](../screens/servers.png)
+
 ## MCP 설정 옮기기
 
 **MCP 연결 → MCP 설정 옮기기 → 설정 내보내기**로 현재 공용 또는 프로젝트 범위의 원격 HTTPS 등록 정보를 JSON으로 받습니다. 파일에는 이름, ID, 주소, 인증 방식, 프로토콜 버전만 담깁니다. 토큰·헤더·환경변수·호출 허용 규칙·로컬 실행 명령은 빠집니다. 다른 범위에서 상속한 연결은 원래 범위에서 내보내세요. 주소에 비밀이 포함된 사내 URL은 공유 전에 확인하세요.
