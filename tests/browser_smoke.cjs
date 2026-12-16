@@ -215,12 +215,14 @@ async function main() {
   // Fulfil the actual static files at a project Pages path without network access.
   for (const origin of ['https://pages.example', 'http://preview.local']) {
     await page.route(`${origin}/joongi-skills/**`, async (route) => {
-      const name = new URL(route.request().url()).pathname.split('/').pop() || 'index.html';
+      const name =
+        new URL(route.request().url()).pathname.slice('/joongi-skills/'.length) || 'index.html';
       const allowed = {
         'index.html': 'text/html',
         'tokens.css': 'text/css',
         'style.css': 'text/css',
         'install.js': 'application/javascript',
+        'screens/search.png': 'image/png',
       };
       if (!Object.hasOwn(allowed, name)) return route.fulfill({ status: 404, body: '' });
       return route.fulfill({

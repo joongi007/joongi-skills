@@ -15,8 +15,9 @@ async function main() {
       'style.css': 'text/css',
       'tokens.css': 'text/css',
       'install.js': 'application/javascript',
+      'screens/search.png': 'image/png',
     };
-    const name = url.pathname.split('/').pop() || 'index.html';
+    const name = url.pathname.slice('/joongi-skills/'.length) || 'index.html';
     if (!['pages.example', 'preview.local'].includes(url.hostname) || !Object.hasOwn(allowed, name))
       return route.abort();
     await route.fulfill({
