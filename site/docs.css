@@ -287,6 +287,13 @@ footer {
 .mermaid-diagram {
   margin: 24px 0;
 }
+img[src^='../screens/'] {
+  display: block;
+  width: 100%;
+  padding: clamp(8px, 2vw, 20px);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
 .mermaid-diagram img {
   display: block;
   max-width: 100%;

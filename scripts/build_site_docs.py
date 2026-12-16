@@ -16,7 +16,7 @@ else:
     from site_analytics import TAG, document_csp
 
 SOURCE_URL = "https://github.com/joongi007/joongi-skills/blob/main/"
-DOC_ORDER = ("start", "install", "tools", "mcp", "skills", "browser", "reference")
+DOC_ORDER = ("start", "install", "toolkits", "tools", "mcp", "skills", "browser", "reference")
 LEGACY_DOCS = {
     "read/docs/00-index.html": "docs/start.html",
     "read/docs/getting-started/00-index.html": "docs/start.html",
@@ -161,6 +161,8 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
             return urlunsplit(
                 ("", "", relative(destination(path), destination(source)), url.query, fragment)
             )
+        if re.fullmatch(r"site/screens/[a-z0-9-]+\.png", normalized):
+            return relative(normalized.removeprefix("site/"), destination(source))
         if path == Path("site/index.html"):
             return target
         if path.is_relative_to("site/docs"):
@@ -193,6 +195,16 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
                         normalized = posixpath.normpath(
                             (source.parent / unquote(target)).as_posix()
                         )
+                        if re.fullmatch(r"site/screens/[a-z0-9-]+\.png", normalized):
+                            asset = root / normalized
+                            if (
+                                not asset.is_file()
+                                or asset.is_symlink()
+                                or asset.parent.is_symlink()
+                            ):
+                                raise ValueError(f"Missing screenshot: {target}")
+                            child.attrSet("src", link(target, source))
+                            continue
                         child.attrSet(
                             "src",
                             SOURCE_URL.replace("github.com/", "raw.githubusercontent.com/").replace(

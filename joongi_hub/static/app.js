@@ -45,6 +45,10 @@ let skillCounter = 0;
 const expandedServers = new Set();
 const toolQueries = new Map();
 const skillPresentation = {
+  'development-workflows': {
+    label: '분야별 도구와 개발 방식',
+    summary: '작업에 맞는 도구 선택과 프로젝트 인계',
+  },
   'engineering-playbook': { label: '엔지니어링', summary: '개발·인프라·보안·테스트 규칙' },
   'applying-design-systems': { label: '디자인·UX', summary: '디자인 시스템과 제품 UX 원칙' },
   'usual-korean': { label: '자연스러운 한국어', summary: '문장 교정과 기술 용어 선택' },
@@ -680,14 +684,16 @@ function hubSearch() {
               ? '연결 관리로 이동한 뒤 직접 연결할 수 있습니다.'
               : '필요한 지침과 참조 파일을 선택해 읽으세요.',
         ),
-        item.kind === 'tool'
-          ? el(
-              'details',
-              { class: 'catalog-schema', open: '' },
-              el('summary', {}, '원본 입력 스키마'),
-              el('pre', {}, JSON.stringify(selected.inputSchema || {}, null, 2)),
-            )
-          : null,
+        ...(item.kind === 'tool'
+          ? [
+              el(
+                'details',
+                { class: 'catalog-schema', open: '' },
+                el('summary', {}, '원본 입력 스키마'),
+                el('pre', {}, JSON.stringify(selected.inputSchema || {}, null, 2)),
+              ),
+            ]
+          : []),
         el(
           'details',
           { class: 'catalog-definition' },
