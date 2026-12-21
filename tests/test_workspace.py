@@ -103,6 +103,69 @@ class WorkspaceTests(unittest.TestCase):
     def run_tick(self, **capacity):
         tick(self.workspace, self.runtime, sample(**capacity))
 
+    def test_owner_review_is_scoped_expiring_and_cannot_be_self_approved(self):
+        from joongi_hub import workspace_settings as settings
+
+        a = self.hub.scoped("alpha")
+
+        def call(args):
+            return json.loads(
+                a.invoke("hub_call", {"name": settings.TOOL, "arguments": args})["content"][0][
+                    "text"
+                ]
+            )
+
+        self.assertIn(settings.TOOL, [t["name"] for t in a.tools()])
+        self.assertEqual(call({})["presets"], [])
+        proposal = call({"change": self.config})
+        self.assertEqual(proposal["status"], "pending")
+        self.assertFalse(self.workspace.enabled(self.a))
+        review = settings.owner(self.workspace, self.a)
+        self.assertIsNone(settings.owner(self.workspace, self.b)["pending"])
+        decision = {
+            "revision": review["revision"],
+            "id": proposal["proposal_id"],
+            "decision": "accept",
+        }
+        for invalid in (decision, {"change": {"policy": {"parallel": 5}}}):
+            with self.assertRaises(RpcError):
+                call(invalid)
+        with self.assertRaises(RpcError):
+            settings.owner(self.workspace, self.b, decision)
+        self.assertFalse(self.workspace.enabled(self.a))
+        settings.owner(self.workspace, self.a, decision)
+        self.assertTrue(self.workspace.enabled(self.a))
+        self.assertEqual(call({"proposal_id": proposal["proposal_id"]})["status"], "accepted")
+        self.assertNotIn("docker_socket", str(call({})))
+        with self.assertRaises(RpcError):
+            settings.owner(self.workspace, self.a, decision)
+        new = call({"change": self.config})
+        with patch("joongi_hub.workspace_settings.time.time", return_value=time.time() + 901):
+            self.assertEqual(call({"proposal_id": new["proposal_id"]})["status"], "expired")
+        self.assertEqual(self.workspace.status(self.a)["jobs"], [])
+
+    def test_global_proposal_stale_and_partial_update(self):
+        from joongi_hub import workspace_settings as settings
+
+        data = {"change": {"policy": {"parallel": 3}}}
+        proposal = settings.request(self.workspace, None, data)
+        review = settings.owner(self.workspace, None)
+        self.workspace.pause(True)
+        decision = {
+            "revision": review["revision"],
+            "id": proposal["proposal_id"],
+            "decision": "accept",
+        }
+        with self.assertRaises(RpcError):
+            settings.owner(self.workspace, None, decision)
+        data.update(revision=settings.owner(self.workspace, None)["revision"], decision="save")
+        settings.owner(self.workspace, None, data)
+        policy = self.workspace.status()["policy"]
+        self.assertEqual(policy["parallel"], 3)
+        self.assertTrue(policy["pause_new"])
+        with self.assertRaises(RpcError):
+            settings.request(self.workspace, None, {"change": self.config})
+
     def test_opt_in_mcp_scoping_and_shared_capacity(self):
         a = self.hub.scoped("alpha")
         b = self.hub.scoped("beta")
@@ -573,6 +636,14 @@ class WorkspaceHttpSecurity(unittest.TestCase):
         job = self.hub.workspace.submit(alpha, "verify")
         token = local_token(self.hub.state_dir, "beta")
         body = {"id": job["id"]}
+        for method in ("GET", "POST"):
+            status, _, _ = self.request(
+                method,
+                "/api/v1/workspace/settings",
+                body if method == "POST" else None,
+                {"X-Hub-Token": token},
+            )
+            self.assertEqual(status, 403)
         status, _, _ = self.request("POST", "/api/v1/workspace/stop", body, {"X-Hub-Token": token})
         self.assertEqual(status, 403)
         status, _, _ = self.request(

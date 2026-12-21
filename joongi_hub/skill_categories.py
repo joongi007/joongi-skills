@@ -13,6 +13,8 @@ BUILTIN_SEARCH_ALIASES = {
     "development-workflows": (
         "LLM Wiki provenance session history long-term memory resume handoff "
         "위키 전략 세션 출처 장기 기억 기존 작업 이어서 재개 설계 이유 배경 설계했지 "
+        "media 미디어 영상 동영상 음향 효과음 편집 자막 전사 video audio sound subtitles "
+        "Agent-Reach yt-dlp claude-video earshot OpenMontage "
         "professional toolkits delegation 툴킷 직군 하위 작업자 "
         "Blender 블렌더 블랜더 Maya 마야 Houdini 후디니 3ds Max modeling glTF 모델링 "
         "게임 스프라이트 Aseprite Pixelorama Godot PlayCanvas Unreal 언리얼 Unity 유니티 GameMaker "

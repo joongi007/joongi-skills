@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-from joongi_hub import __version__
+from joongi_hub import __version__, workspace_settings
 from joongi_hub.agent_connections import AgentConnections
 from joongi_hub.apps import app_resource_uri, wrap_app_html
 from joongi_hub.auth import AuthManager, fingerprint
@@ -50,7 +50,8 @@ HUB_INSTRUCTIONS = (
     "Use hub_search to find skills, registered MCP servers, and connected tools in this profile. "
     "Read skills by resource URI or hub_read_skill. Use hub_connect when a server is needed, "
     "hub_get_item for its tool schema, and hub_call to run the tool. "
-    "For workflow, session handoff, or LLM Wiki guidance, search for development-workflows. "
+    "For media, workflow, session handoff or LLM Wiki guidance, search for development-workflows. "
+    "Propose workspace setup with hub_workspace_configure. Only the user can apply it. "
     "Ask before changing project instructions. Open hub_open_settings when requested. "
     "If approval_required is returned, the tool is still pending. Check hub_approval_status "
     "and retry only once approved. Independent requests can share the inbox. "
@@ -440,9 +441,26 @@ class Hub:
             self.record_usage("search", "hub_search", outcome, (time.monotonic() - started) * 1000)
 
     def _search(self, query, **options):
-        return rank(self.catalog_documents(), query, cache=self.search_cache, **options)
+        documents = self.catalog_documents()
+        # A known scoped identifier must not fall back to an unrelated tool in another scope.
+        if options.get("mode", "keyword") == "keyword" and query in (
+            *WORKSPACE_TOOLS,
+            *CONTEXT_TOOLS,
+            workspace_settings.TOOL,
+        ):
+            documents = [
+                doc
+                for doc in documents
+                if doc.value.get("server") == "joongi-hub" and doc.value["name"] == query
+            ]
+        return rank(documents, query, cache=self.search_cache, **options)
 
     def scoped_tools(self):
+        yield (
+            workspace_settings.descriptor(self.project),
+            "workspace configure 실행 구성 등록 자원 한도 정책 일시 중지",
+        )
+
         if self.workspace.enabled(self.project):
             aliases = (
                 "workspace capacity 자원 예산 작업 상태",
@@ -692,7 +710,7 @@ class Hub:
             raise RpcError(-32602, "Catalog item is unavailable or ambiguous in this profile")
         item = candidates[0]
         if kind == "tool":
-            if name in WORKSPACE_TOOLS or name in CONTEXT_TOOLS:
+            if name in WORKSPACE_TOOLS or name in CONTEXT_TOOLS or name == workspace_settings.TOOL:
                 return item
             server = item["server"]
             original_name = name[len(server) + 2 :]
@@ -1183,6 +1201,8 @@ class Hub:
     ):
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise RpcError(-32602, "Tool name and arguments must be a string and object")
+        if name == workspace_settings.TOOL:
+            return text_result(workspace_settings.request(self.workspace, self.project, arguments))
         if name in WORKSPACE_TOOLS:
             return text_result(self.workspace.invoke(self.project, name, arguments))
         if name in CONTEXT_TOOLS:

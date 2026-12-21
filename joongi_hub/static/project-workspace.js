@@ -138,7 +138,210 @@ window.createProjectViews = ({
         ? el('p', {}, `최근 정리에서 이미지 ${work.maintenance.removed_images}개를 제거했습니다.`)
         : null,
       rows.length ? el('div', {}, rows) : el('p', {}, '표시할 로컬 작업이 없습니다.'),
-    ];
+    ].filter(Boolean);
+  }
+
+  function settingsPanel() {
+    const scope = getProfile();
+    const global = scope === 'global';
+    const body = el('div', { class: 'workspace-editor' });
+    const panel = el('details', { class: 'task-details' }, el('summary', {}, '설정과 제안'), body);
+    const endpoint = '/api/v1/workspace/settings';
+    const pretty = (value) => JSON.stringify(value, null, 2);
+    let generation = 0;
+    async function read() {
+      const id = ++generation;
+      const { revision, current, pending } = await api(endpoint);
+      if (id !== generation || scope !== getProfile()) return;
+      const apply = async (decision, change) => {
+        if (scope !== getProfile()) return;
+        await api(endpoint, {
+          method: 'POST',
+          body: JSON.stringify({
+            revision,
+            decision,
+            ...(decision === 'save' ? { change } : { id: pending.id }),
+          }),
+        });
+        if (scope !== getProfile()) return;
+        await load();
+        showNotice(decision === 'reject' ? '제안을 거절했습니다.' : '설정을 저장했습니다.');
+      };
+      body.replaceChildren(
+        el(
+          'p',
+          {},
+          global
+            ? '공용 정책은 모든 프로젝트에 적용됩니다. 자동 실행을 켜면 접수한 작업을 처리할 수 있습니다.'
+            : '이 프로젝트에서 사용할 실행 구성을 등록합니다. 같은 이름을 저장하면 해당 구성만 교체됩니다.',
+        ),
+      );
+      if (pending) {
+        const accept = button(
+          '제안 승인 및 저장',
+          () => run(() => apply('accept'), accept),
+          'primary',
+        );
+        const review = el('input', { type: 'checkbox' });
+        review.addEventListener('change', () => {
+          accept.disabled = !review.checked;
+        });
+        accept.disabled = true;
+        const changed = global ? pending.change.policy : pending.change.presets;
+        const original = global ? current.policy : current.presets;
+        const before = Object.fromEntries(
+          Object.keys(changed).map((k) => [k, Object.hasOwn(original, k) ? original[k] : null]),
+        );
+        body.append(
+          el(
+            'section',
+            { class: 'workspace-review' },
+            el('h3', {}, 'MCP 설정 제안 · ' + scope),
+            el(
+              'p',
+              {},
+              '승인 후에는 에이전트가 등록된 구성을 실행할 수 있습니다. 이미지, 명령, 네트워크, 파일 접근과 공용 정책을 확인하세요.',
+            ),
+            el('strong', {}, '변경 전'),
+            el('pre', {}, pretty(before)),
+            el('strong', {}, '제안 내용'),
+            el(
+              'pre',
+              {},
+              pretty(changed).replace(
+                /[\u202a-\u202e\u2066-\u2069]/gu,
+                (c) => '\\u' + c.charCodeAt(0).toString(16),
+              ),
+            ),
+            el('label', {}, review, ' 변경 범위와 실행 권한을 확인했습니다.'),
+            el(
+              'div',
+              { class: 'form-actions' },
+              accept,
+              button('제안 거절', () => run(() => apply('reject'))),
+            ),
+          ),
+        );
+      }
+      const field = (label, value, type = 'text') => {
+        const input = el('input', { type, 'aria-label': label, value: String(value) });
+        grid.append(el('label', {}, label, input));
+        return input;
+      };
+      const grid = el('div', { class: 'workspace-fields' });
+      const json = el('textarea', { 'aria-label': '설정 JSON', rows: 12, spellcheck: 'false' });
+      const advanced = el('details', {}, el('summary', {}, '설정 JSON 직접 편집'), json);
+      const save = button(
+        '설정 저장',
+        () =>
+          run(async () => {
+            const change = JSON.parse(json.value);
+            await apply('save', change);
+          }, save),
+        'primary',
+      );
+      if (global) {
+        const policy = current.policy;
+        const fields = [
+          ['cpu_millicores', 'CPU (1000m = 1 CPU)'],
+          ['memory_mib', '메모리 (MiB)'],
+          ['disk_mib', '디스크 (MiB)'],
+          ['parallel', '전체 동시 작업'],
+          ['per_project', '프로젝트별 동시 작업'],
+          ['gpu_slots', 'GPU 슬롯 (0 또는 1)'],
+        ];
+        const inputs = fields.map(([key, label]) => [key, field(label, policy[key], 'number')]);
+        const auto = el('input', { type: 'checkbox' });
+        auto.checked = policy.auto_worker;
+        grid.append(el('label', {}, auto, ' 작업 접수 시 관리자 자동 시작'));
+        const update = () => {
+          for (const [key, input] of inputs) policy[key] = Number(input.value);
+          policy.auto_worker = auto.checked;
+          json.value = pretty({ policy });
+        };
+        grid.addEventListener('input', update);
+        update();
+      } else {
+        const presets = current.presets;
+        const choose = el(
+          'select',
+          { 'aria-label': '편집할 구성' },
+          el('option', { value: '' }, '새 구성'),
+          Object.keys(presets).map((name) => el('option', { value: name }, name)),
+        );
+        body.append(choose);
+        const name = field('구성 이름', Object.keys(presets).length ? '' : 'dev');
+        const image = field('로컬 이미지', '');
+        image.placeholder = 'my-app:dev';
+        const kind = el(
+          'select',
+          { 'aria-label': '실행 유형' },
+          el('option', { value: 'service' }, '개발 서비스'),
+          el('option', { value: 'job' }, '일회성 테스트'),
+        );
+        grid.append(el('label', {}, '실행 유형', kind));
+        const cpu = field('CPU (1000m = 1 CPU)', 500, 'number');
+        const memory = field('메모리 (MiB)', 512, 'number');
+        const command = field('명령 배열 (비우면 이미지 기본 명령)', '');
+        command.placeholder = '["/app/server"]';
+        function update() {
+          const unit = {
+            image: image.value.trim(),
+            cpu_millicores: Number(cpu.value),
+            memory_mib: Number(memory.value),
+          };
+          if (command.value.trim()) {
+            try {
+              unit.command = JSON.parse(command.value);
+            } catch {
+              json.value = '';
+              return;
+            }
+          }
+          json.value = pretty({
+            presets: {
+              [name.value.trim()]: {
+                backend: 'compose',
+                kind: kind.value,
+                components: { app: unit },
+              },
+            },
+          });
+        }
+        grid.addEventListener('input', update);
+        choose.addEventListener('change', () => {
+          grid.hidden = !!choose.value;
+          advanced.open = !!choose.value;
+          if (choose.value)
+            json.value = pretty({ presets: { [choose.value]: presets[choose.value] } });
+          else update();
+        });
+        update();
+      }
+      json.addEventListener('input', () => {
+        grid.hidden = true;
+      });
+      body.append(
+        grid,
+        el(
+          'p',
+          { class: 'hint' },
+          global
+            ? '고급 설정에서 WSL 드라이브와 디스크 정책을 지정할 수 있습니다.'
+            : '간편 입력은 Docker Compose를 사용합니다. 포트·볼륨·k3s는 JSON에서 지정하세요. 비밀번호와 토큰은 입력하지 마세요.',
+        ),
+        advanced,
+        save,
+      );
+    }
+    panel.addEventListener('toggle', () => {
+      if (panel.open) run(read);
+      else {
+        generation++;
+        body.replaceChildren();
+      }
+    });
+    return panel;
   }
 
   function workspaceRuns(work = {}) {
@@ -215,8 +418,9 @@ window.createProjectViews = ({
     });
     return el(
       'section',
-      { class: 'section' },
+      { class: 'section workspace-panel' },
       el('h2', {}, '로컬 개발 환경과 작업'),
+      settingsPanel(),
       scope !== 'global' && names.length
         ? el('div', { class: 'form-actions' }, preset, reason, submit)
         : null,
@@ -225,7 +429,7 @@ window.createProjectViews = ({
         ? el(
             'p',
             {},
-            '등록한 실행 구성이 없습니다. 터미널에서 joongi-hub workspace configure로 등록하세요.',
+            '등록한 실행 구성이 없습니다. 상단에서 프로젝트를 선택하고 설정과 제안을 여세요.',
           )
         : scope === 'global'
           ? el(

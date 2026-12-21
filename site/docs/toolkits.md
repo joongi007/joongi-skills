@@ -12,6 +12,22 @@
 
 [![통합 검색에서 로봇 알고리즘 도구를 찾고 development-workflows 상세를 연 화면. 아래에 지침 읽기 버튼이 있습니다.](../screens/workflow.png)](../screens/workflow.png)
 
+## 영상·음향
+
+> media에서 인터뷰 영상의 자막과 장면을 시간순으로 정리할 방법을 찾아줘. 로컬에서 처리할 수 있는 후보부터 보여줘.
+
+`media`를 통합 검색하면 미디어 도구를 안내하는 기본 스킬을 찾을 수 있습니다. 아래 프로젝트들은 별도 설치나 연결이 필요한 후보입니다.
+
+| 하고 싶은 일 | 후보 |
+|---|---|
+| 사이트별 글과 영상 출처 찾기 | [Agent Reach](https://github.com/Panniantong/Agent-Reach) |
+| 이용 권한이 있는 영상의 메타데이터와 자막 가져오기 | [yt-dlp](https://github.com/yt-dlp/yt-dlp) |
+| 영상 프레임과 대사를 같은 시간대에 맞춰 분석하기 | [claude-video의 /watch](https://github.com/bradautomates/claude-video) |
+| 게임이나 UI에 넣을 효과음 만들기 | [earshot](https://github.com/Leonxlnx/earshot) |
+| 여러 장면을 편집하고 영상 시안 만들기 | [OpenMontage](https://github.com/OpenMontageInc/OpenMontage) |
+
+기존 자막이나 로컬 파일이 있다면 먼저 활용하세요. 외부 전사나 렌더링 서비스에 원본을 보낼 때는 전송 범위와 비용을 확인하세요.
+
 ## 3D·게임·디자인
 
 | 에이전트에게 이렇게 요청해 보세요 | 살펴볼 도구 |

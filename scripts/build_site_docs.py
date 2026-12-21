@@ -16,7 +16,17 @@ else:
     from site_analytics import TAG, document_csp
 
 SOURCE_URL = "https://github.com/joongi007/joongi-skills/blob/main/"
-DOC_ORDER = ("start", "install", "toolkits", "tools", "mcp", "skills", "browser", "reference")
+DOC_ORDER = (
+    "start",
+    "install",
+    "toolkits",
+    "workspace",
+    "tools",
+    "mcp",
+    "skills",
+    "browser",
+    "reference",
+)
 LEGACY_DOCS = {
     "read/docs/00-index.html": "docs/start.html",
     "read/docs/getting-started/00-index.html": "docs/start.html",
@@ -90,7 +100,7 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
         guide_html = guide_html.replace(
             "@DOCUMENT_CSP@", html.escape(document_csp(analytics), quote=True)
         ).replace("@ANALYTICS@", TAG if analytics else "")
-        (output / "guide.html").write_text(guide_html, encoding="utf-8")
+
     try:
         from markdown_it import MarkdownIt
     except ImportError as error:
@@ -183,6 +193,37 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
             path.name,
         ),
     )
+
+    def menus(current):
+        navigation = (
+            "<ul>"
+            + "".join(
+                f'<li><a href="{html.escape(relative(destination(s), current), quote=True)}"'
+                + (' aria-current="page"' if destination(s) == current else "")
+                + f">{html.escape(pages[s]['title'])}</a></li>"
+                for s in nav_sources
+            )
+            + "</ul>"
+        )
+        template = Path(__file__).with_name("templates") / "docs-navigation.html"
+        home = relative("index.html", current)
+        return (
+            template.read_text(encoding="utf-8")
+            .format(
+                navigation=navigation,
+                home=home,
+                tools=relative("docs/tools.html", current),
+                doc_home=relative("guide.html", current) if has_guide else home,
+            )
+            .split("@LAYOUT@", 1)
+        )
+
+    if has_guide:
+        header, sidebar = menus("guide.html")
+        (output / "guide.html").write_text(
+            guide_html.replace("@DOC_HEADER@", header).replace("@DOC_NAV@", sidebar),
+            encoding="utf-8",
+        )
     for source, page in pages.items():
         current = destination(source)
         for token in page["tokens"]:
@@ -212,16 +253,6 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
                             )
                             + quote(normalized, safe="/.-_"),
                         )
-        navigation = (
-            "<ul>"
-            + "".join(
-                f'<li><a href="{html.escape(relative(destination(s), current), quote=True)}"'
-                + (' aria-current="page"' if s == source else "")
-                + f">{html.escape(pages[s]['title'])}</a></li>"
-                for s in nav_sources
-            )
-            + "</ul>"
-        )
         toc = "".join(
             f'<li class="toc-{tag}"><a href="#{html.escape(identifier)}">'
             f"{html.escape(label)}</a></li>"
@@ -252,6 +283,7 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
         home = relative("index.html", current)
         doc_home = relative("guide.html", current) if has_guide else home
         template = Path(__file__).with_name("templates") / "document.html"
+        header, sidebar = menus(current)
         rendered = template.read_text(encoding="utf-8").format(
             analytics=TAG if analytics else "",
             csp=html.escape(document_csp(analytics), quote=True),
@@ -260,7 +292,8 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
             stylesheet=relative("docs.css", current),
             home=home,
             doc_home=doc_home,
-            navigation=navigation,
+            header=header,
+            sidebar=sidebar,
             toc=toc,
             intro=intro,
             body=body,

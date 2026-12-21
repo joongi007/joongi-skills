@@ -28,7 +28,7 @@
 
 터미널에서 `joongi-hub open`으로 연 웹은 탭을 닫아도 실행됩니다. 사용을 마쳤다면 `joongi-hub stop`으로 종료합니다. 실행 파일이 PATH에 없으면 [운영체제별 실행 경로](install.md#관리-명령)를 사용하세요.
 
-Linux나 WSL에서 개발 서버와 테스트를 함께 관리하려면 프로젝트별 실행 구성을 등록하세요. 에이전트에게 **“이 프로젝트의 dev 환경을 켜줘”**라고 요청하거나, 관리 화면의 **실행 작업**에서 직접 실행하고 중지할 수 있습니다. 공용 범위에서는 전체 작업과 남은 자원을 한눈에 봅니다. [로컬 개발 환경 설정](https://github.com/joongi007/joongi-skills/blob/main/docs/operations/18-local-workspaces.md)
+Linux·WSL에서 프로젝트의 개발 서버와 테스트를 관리하려면 [실행 작업과 자원 관리](workspace.md)를 참고하세요. 웹에서 실행 환경을 등록하거나 에이전트에게 설정을 제안받을 수 있습니다.
 
 설계 문서를 다른 프로젝트에서도 참고하고 싶다면 **프로젝트 자료**에서 받을 프로젝트를 고르고 공유할 사본을 미리 확인하세요. 프로젝트별 개인 위키·세션 메모·볼륨의 크기도 이 화면에서 확인할 수 있습니다. [프로젝트 간 위키 공유](https://github.com/joongi007/joongi-skills/blob/main/docs/development/08-workflow-context.md#다른-프로젝트에-설계-근거-공유하기)
 

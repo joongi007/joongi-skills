@@ -80,11 +80,44 @@ async function main() {
   await page.getByRole('button', { name: '파일 용량 확인' }).click();
   await page.getByText('개인 위키 ·', { exact: false }).waitFor();
   await page.getByRole('button', { name: '실행 작업', exact: true }).click();
+  const settings = page.getByText('설정과 제안', { exact: true });
+  await settings.click();
+  await page.getByLabel('구성 이름').fill('example');
+  await page.getByLabel('로컬 이미지').fill('example:dev');
+  await page.getByRole('button', { name: '설정 저장' }).click();
+  await page.getByText('설정을 저장했습니다.', { exact: true }).waitFor();
+  assert((await mcp('hub_workspace_status', {})).presets.some((p) => p.name === 'example'));
+  const proposal = await mcp('hub_workspace_configure', {
+    change: {
+      presets: {
+        inspect: {
+          kind: 'job',
+          backend: 'compose',
+          components: { test: { image: 'example:dev' } },
+        },
+      },
+    },
+  });
+  assert.equal(proposal.status, 'pending');
+  await settings.click();
+  const accept = page.getByRole('button', { name: '제안 승인 및 저장' });
+  await accept.waitFor();
+  assert(await accept.isDisabled());
+  await page.getByLabel('변경 범위와 실행 권한을 확인했습니다.').check();
+  await accept.click();
+  await accept.waitFor({ state: 'detached' });
+  assert.equal(
+    (await mcp('hub_workspace_configure', { proposal_id: proposal.proposal_id })).status,
+    'accepted',
+  );
+  assert.equal((await mcp('hub_workspace_status', {})).presets.length, 3);
+  await page.getByLabel('실행 구성', { exact: true }).selectOption('dev');
   await page.getByText('프로젝트 볼륨', { exact: true }).click();
   await page.getByText('dev / web', { exact: true }).waitFor();
   await page.getByRole('button', { name: '실행 요청' }).click();
   const jobs = page.locator('[data-job]');
   await jobs.getByText('대기 중', { exact: true }).waitFor();
+  assert(!(await page.locator('#workspace-live').innerText()).includes('null'));
   const queued = (await mcp('hub_workspace_status', {})).jobs[0];
   await mcp('hub_workspace_stop', { id: queued.id });
   await jobs.getByText('취소됨', { exact: true }).waitFor();
