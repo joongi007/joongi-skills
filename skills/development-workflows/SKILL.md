@@ -1,6 +1,6 @@
 ---
 name: development-workflows
-description: 분야별 도구와 개발 방식을 고르고 이전 작업을 이어갈 때 사용한다. Joongi 개발 가이드, BMAD의 PRD·기획, Superpowers의 TDD·리뷰·병렬 worktree를 비교한다. 프로젝트 위키에서 설계 근거를 찾거나 세션 메모를 이어받을 때 사용한다. 게임·웹·AI·로봇 작업에 필요한 도구 조합과 위임 기준도 찾을 수 있다.
+description: 분야별 도구와 개발 방식을 고르고 이전 작업을 이어갈 때 사용한다. Joongi 개발 가이드, BMAD의 PRD·기획, Superpowers의 TDD·리뷰·병렬 worktree를 비교한다. 프로젝트 위키에서 설계 근거를 찾거나 세션 메모를 이어받을 때 사용한다. 영상·음향·게임·웹·AI·로봇 작업에 필요한 도구 조합과 위임 기준도 찾을 수 있다.
 ---
 
 # 개발 방식 선택과 작업 재개
@@ -11,6 +11,7 @@ description: 분야별 도구와 개발 방식을 고르고 이전 작업을 이
 | 요구사항 합의, PRD·UX·아키텍처 | `references/bmad.md` |
 | 브레인스토밍, TDD·리뷰, 서브에이전트 | `references/superpowers.md` |
 | 직군별 도구 찾기, 작업에 필요한 MCP·CLI·스킬 선택, 도구를 포함한 작업 위임 | `references/toolkits.md` |
+| media · 영상 자료 검색·자막·장면 분석·편집·효과음 | `references/toolkits-media.md` |
 | 3D 모델링, 2D·3D 게임, UI 개발과 UX 검수 | `references/toolkits-visual.md` |
 | 백엔드·AI·데이터·QA·운영·기술 문서 작업 | `references/toolkits-software.md` |
 | 로봇 하드웨어·알고리즘, 시뮬레이션과 센서 보정 | `references/toolkits-robotics.md` |

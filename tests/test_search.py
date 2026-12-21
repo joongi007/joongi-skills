@@ -80,6 +80,21 @@ class CatalogSearchTests(unittest.TestCase):
                 )
         self.assertEqual([server["id"] for server in self.hub.registry.list()], ["docs"])
 
+    def test_media_candidates_are_searchable_as_guidance_only(self):
+        for query in (
+            "media",
+            "Agent-Reach",
+            "yt-dlp",
+            "claude-video",
+            "earshot",
+            "OpenMontage",
+            "효과음",
+        ):
+            with self.subTest(query=query):
+                hit = self.hub.search(query)[0]
+                self.assertEqual((hit["kind"], hit["name"]), ("skill", "development-workflows"))
+                self.assertFalse(self.hub.search(query, kind="server"))
+
     def test_exact_identifier_ranks_before_description_keyword_matches(self):
         result = self.hub.search("convert_to_markdown")
         self.assertEqual(result[0]["name"], "docs__convert_to_markdown")

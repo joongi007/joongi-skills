@@ -1,6 +1,6 @@
 # MCP 목록
 
-**Joongi Hub를 설치하면 `joongi-hub` MCP와 기본 도구 23개를 쓸 수 있습니다.** 코드 그래프와 브라우저는 필요할 때 준비하고, Notion 같은 외부 서비스는 직접 등록합니다.
+**Joongi Hub를 설치하면 `joongi-hub` MCP와 기본 도구 24개를 쓸 수 있습니다.** 코드 그래프와 브라우저는 필요할 때 준비하고, Notion 같은 외부 서비스는 직접 등록합니다.
 
 - [분야별 도구 검색과 추천 예시](toolkits.md)
 - [기본 Hub 도구](#설치하면-바로-쓰는-hub-도구)
@@ -76,6 +76,9 @@ python3 scripts/check_code_graph.py --target /path/to/project --print-config
 - **검색 설정과 사용 통계**\
   카테고리·출처 선택과 선택형 사용 통계를 관리합니다. 설정 변경과 초기화는 로컬 stdio 소유자 권한이 필요합니다.\
   `hub_catalog_status`, `hub_catalog_configure`, `hub_catalog_reset`, `hub_catalog_usage`, `hub_catalog_usage_reset`
+- **로컬 실행 설정**\
+  [실행 작업과 자원 관리](workspace.md)에서 프로젝트 구성과 공용 자원 정책을 검토합니다. 설정한 프로젝트에만 실행·조회 도구가 추가됩니다.\
+  `hub_workspace_configure`
 - **3D 작업 기록**\
   3D 제작의 단계별 검토 기록에서 빠진 항목을 확인합니다.\
   `hub_3d_review`

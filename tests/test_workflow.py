@@ -101,7 +101,9 @@ class WorkflowCatalogTest(unittest.TestCase):
                             },
                         },
                     }
-                    for identity, suffix in enumerate(("", "-visual", "-software"), start=16)
+                    for identity, suffix in enumerate(
+                        ("", "-visual", "-software", "-media"), start=16
+                    )
                 ],
                 {
                     "id": 15,
@@ -136,7 +138,7 @@ class WorkflowCatalogTest(unittest.TestCase):
         responses = {
             message["id"]: message for message in map(json.loads, result.stdout.splitlines())
         }
-        for identity in range(1, 19):
+        for identity in range(1, 20):
             self.assertIn("result", responses[identity], responses[identity])
             self.assertFalse(responses[identity]["result"].get("isError"), responses[identity])
         self.assertIn("development-workflows", json.dumps(responses[2]))
@@ -148,7 +150,9 @@ class WorkflowCatalogTest(unittest.TestCase):
         contents = json.loads(responses[14]["result"]["content"][0]["text"])
         self.assertIn("MuJoCo", contents["content"])
         self.assertIn("Altium Designer", contents["content"])
-        for identity, expected in enumerate(("hub_list_servers", "Maya", "DuckDB"), start=16):
+        for identity, expected in enumerate(
+            ("hub_list_servers", "Maya", "DuckDB", "earshot"), start=16
+        ):
             body = json.loads(responses[identity]["result"]["content"][0]["text"])
             self.assertIn(expected, body["content"])
         existing = json.loads(responses[15]["result"]["content"][0]["text"])

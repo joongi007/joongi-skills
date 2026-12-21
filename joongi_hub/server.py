@@ -10,6 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
+from joongi_hub import workspace_settings
 from joongi_hub.apps import AppSessions
 from joongi_hub.connection_transfer import export_connections, import_connections
 from joongi_hub.connections import agent_value, configuration, state_id
@@ -369,6 +370,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_data(200, {"token": self.next_local_token})
             elif path == "/api/v1/state":
                 self.send_data(200, hub.state())
+            elif path == "/api/v1/workspace/settings":
+                self.send_data(200, workspace_settings.owner(hub.workspace, hub.project))
             elif path == "/api/v1/workspace":
                 self.send_data(200, hub.workspace.status(hub.project, query.get("id", [None])[0]))
             elif path == "/api/v1/workspace/volumes":
@@ -474,6 +477,8 @@ class Handler(BaseHTTPRequestHandler):
                 )
             elif self.path == "/api/v1/catalog/settings":
                 self.send_data(200, hub.configure_catalog(body))
+            elif self.path == "/api/v1/workspace/settings":
+                self.send_data(200, workspace_settings.owner(hub.workspace, hub.project, body))
             elif self.path == "/api/v1/workspace/stop":
                 if set(body) != {"id"}:
                     raise RpcError(-32602, "멈출 작업을 지정하세요.")

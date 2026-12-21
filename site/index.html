@@ -31,8 +31,8 @@
         <div class="hero-copy">
           <h1 id="intro-title">AI 에이전트의 스킬과 MCP를 한 곳에서</h1>
           <p class="lead"
-            >Joongi Hub는 에이전트가 읽는 작업 지침(스킬)과 Notion·GitHub 같은 외부 도구 연결(MCP)을
-            내 컴퓨터에서 관리합니다.</p
+            >에이전트에게 필요한 스킬과 연결된 도구를 찾아 달라고 해 보세요. 내 컴퓨터에서 개발
+            서버를 켜고, 여러 프로젝트의 테스트가 자원을 나눠 쓰도록 관리할 수도 있습니다.</p
           >
           <div class="hero-actions">
             <a class="button primary" href="#install">설치 명령 보기</a>
@@ -82,6 +82,29 @@
         </dl>
       </section>
 
+      <section id="workspace" class="section local-work" aria-labelledby="work-title">
+        <div class="section-intro">
+          <h2 id="work-title">개발 서버와 테스트를 한눈에</h2>
+          <p>“개발 서버는 켜 두고, 여유가 생기면 테스트를 돌려 줘.”</p>
+          <p
+            >Linux·WSL에서 Docker Compose나 k3s로 실행할 작업을 등록하세요. Hub가 남은
+            CPU·메모리·디스크를 확인하고, 바로 실행할 수 없는 작업은 대기열에 넣습니다.</p
+          >
+          <p><a href="docs/workspace.html">실행 환경 등록과 자원 관리 →</a></p>
+        </div>
+        <figure class="usage-preview">
+          <a href="docs/workspace.html#section-작업-실행과-중지">
+            <img
+              src="screens/budget.png"
+              width="772"
+              height="436"
+              loading="lazy"
+              alt="공용 실행 작업 화면에서 남은 예산을 확인하고 작업을 취소하거나 대기열을 재개할 수 있습니다."
+            />
+          </a>
+          <figcaption>공용 화면 예시 · 새 작업만 잠시 멈춰 둔 상태입니다.</figcaption>
+        </figure>
+      </section>
       <section id="install" class="section install" aria-labelledby="install-title">
         <div class="section-intro">
           <h2 id="install-title">설치하고 시작하기</h2>

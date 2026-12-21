@@ -1438,3 +1438,48 @@ td small {
     flex-basis: 100%;
   }
 }
+
+.workspace-panel > .hint,
+.workspace-panel > details {
+  margin-block: 12px;
+}
+#workspace-live > .connection-head {
+  padding-block: 12px;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+#workspace-live [data-job] > p {
+  margin-block: 8px;
+}
+.workspace-editor,
+.workspace-review {
+  display: grid;
+  gap: 14px;
+  margin-block: 16px;
+  min-width: 0;
+}
+.workspace-editor > *,
+.workspace-fields label,
+.workspace-review > * {
+  min-width: 0;
+}
+.workspace-editor textarea {
+  width: 100%;
+  font-family: monospace;
+}
+.workspace-fields:not([hidden]) {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+}
+.workspace-fields label {
+  display: grid;
+  gap: 6px;
+}
+.workspace-editor button {
+  justify-self: start;
+}
+.workspace-review pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

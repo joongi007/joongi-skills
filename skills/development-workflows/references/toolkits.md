@@ -5,6 +5,7 @@
 
 | 작업 | 도구 묶음 |
 |---|---|
+| 영상·자막·효과음과 편집 | [미디어](toolkits-media.md) |
 | 3D 모델링·애셋 검수, 2D·3D 게임, UI 개발·UX 검수 | [시각 작업과 게임](toolkits-visual.md) |
 | 백엔드, AI 평가·데이터, QA, SRE, 기술 문서 | [소프트웨어와 데이터](toolkits-software.md) |
 | 로봇 하드웨어·PCB, 알고리즘·시뮬레이션, 센서·캘리브레이션 | [로봇과 센서](toolkits-robotics.md) |

@@ -53,14 +53,26 @@ async function main() {
   });
   const page = await context.newPage();
   await page.setViewportSize({ width: 1440, height: 1000 });
-  for (const path of ['index', 'docs/start', 'docs/mcp', 'docs/toolkits']) {
+  for (const path of ['index', 'docs/start', 'docs/mcp', 'docs/toolkits', 'docs/workspace']) {
     await page.goto('https://pages.example/joongi-skills/' + path + '.html');
     const shot = page.locator('img[src*="screens/"]');
-    assert.equal(await shot.count(), 1, path);
-    assert(await shot.evaluate((img) => img.complete && img.naturalWidth > 0 && !!img.alt));
+    assert.equal(
+      await shot.count(),
+      path === 'index' ? 2 : path === 'docs/workspace' ? 3 : 1,
+      path,
+    );
+    for (const img of await shot.all()) {
+      await img.scrollIntoViewIfNeeded();
+      await img.evaluate((node) => node.decode());
+      assert(await img.evaluate((node) => node.naturalWidth > 0 && !!node.alt));
+    }
     for (const width of [320, 768, 1440]) {
       await page.setViewportSize({ width, height: 1000 });
-      assert(await shot.evaluate((img) => img.getBoundingClientRect().right <= innerWidth));
+      assert(
+        await shot.evaluateAll((images) =>
+          images.every((img) => img.getBoundingClientRect().right <= innerWidth),
+        ),
+      );
     }
   }
   await page.goto('https://pages.example/joongi-skills/docs/start.html');
@@ -129,6 +141,7 @@ async function main() {
     .waitFor();
   assert.deepEqual(await page.locator('main h2').allTextContents(), [
     '기본으로 제공하는 것',
+    '개발 서버와 테스트를 한눈에',
     '설치하고 시작하기',
   ]);
   assert(
@@ -165,7 +178,7 @@ async function main() {
   await page.getByRole('heading', { name: 'MCP 목록', exact: true }).waitFor();
   assert.equal(
     await page.locator('.document-sections code').filter({ hasText: /^hub_/ }).count(),
-    23,
+    24,
   );
   await page.getByRole('link', { name: 'Code Review Graph', exact: true }).first().click();
   assert(page.url().endsWith('#section-code-review-graph'));

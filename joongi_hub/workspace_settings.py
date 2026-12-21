@@ -1,0 +1,169 @@
+"""Owner-reviewed workspace edits. MCP can propose, but never apply, a change."""
+
+import hashlib
+import json
+import time
+import uuid
+
+from joongi_hub.workspace import DEFAULTS, fail, get_policy, identifier, shape
+
+TOOL = "hub_workspace_configure"
+
+
+def descriptor(project):
+    field = "presets" if project else "policy"
+    hint = (
+        'Use {"presets":{"dev":{"backend":"compose","kind":"service",'
+        '"components":{"api":{"image":"app:dev"}}}}}. '
+        "Named presets replace only those names. Use local images and no secrets."
+        if project
+        else 'Use {"policy":{"pause_new":true}} or a partial policy with auto_worker, parallel, '
+        "per_project, cpu_millicores, memory_mib or disk_mib. Use projects for presets."
+    )
+    return {
+        "name": TOOL,
+        "description": "Inspect settings or propose a workspace change for review in 실행 작업. "
+        "Omit change to inspect. Poll with proposal_id. Requires owner approval. " + hint,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "change": {
+                    "type": "object",
+                    "properties": {field: {"type": "object"}},
+                    "required": [field],
+                    "additionalProperties": False,
+                },
+                "proposal_id": {"type": "string"},
+            },
+            "additionalProperties": False,
+        },
+    }
+
+
+def current(db, workspace, project):
+    if not project:
+        return {"policy": workspace.setting(db, "policy", DEFAULTS)}
+    rows = db.execute(
+        "SELECT name, config FROM presets WHERE profile=? AND root=? ORDER BY name",
+        (project["id"], project["root"]),
+    )
+    presets = {}
+    for row in rows:
+        config = json.loads(row["config"])
+        config.pop("kubeconfig_hash", None)
+        config["gpu"] = bool(config["gpu"])
+        for component in config["components"].values():
+            component.pop("data_scope", None)
+        presets[row["name"]] = config
+    return {"presets": presets}
+
+
+def validate_shape(project, change):
+    if len(json.dumps(change, allow_nan=False)) > 65536:
+        fail("설정 변경은 64 KiB까지 가능합니다.")
+    if project:
+        items = shape(change, ("presets",), ("presets",))["presets"]
+        if not isinstance(items, dict) or not 1 <= len(items) <= 24:
+            fail("추가하거나 교체할 실행 구성을 지정하세요.")
+        for name, preset in items.items():
+            identifier(name)
+            if not isinstance(preset, dict):
+                fail("실행 구성은 객체로 지정하세요.")
+    else:
+        policy = shape(change, ("policy",), ("policy",))["policy"]
+        if not policy:
+            fail("바꿀 공용 정책을 지정하세요.")
+        shape(policy, DEFAULTS)
+
+
+def state(workspace, db, project):
+    scope = [project["id"], project["root"]] if project else []
+    key = "workspace-review:" + (project["id"] if project else "@global")
+    config = current(db, workspace, project)
+    revision = hashlib.sha256(json.dumps([scope, config], sort_keys=True).encode()).hexdigest()
+    proposal = workspace.setting(db, key)
+    if proposal and proposal["scope"] != scope:
+        proposal = None
+    if proposal and proposal["status"] == "pending":
+        if proposal["expires"] <= time.time() or proposal["revision"] != revision:
+            proposal = {**proposal, "status": "expired"}
+    return key, config, revision, proposal
+
+
+def request(workspace, project, args):
+    shape(args, ("change", "proposal_id"))
+    if len(args) > 1:
+        fail("설정 제안과 결과 확인은 따로 요청하세요.")
+    if "change" in args:
+        validate_shape(project, args["change"])
+    if not args:
+        status = workspace.status(project)
+        policy = status.get("policy", DEFAULTS)
+        return {
+            "scope": project["id"] if project else "global",
+            "policy": {
+                k: v
+                for k, v in policy.items()
+                if k not in {"storage_paths", "windows_drives", "maintenance"}
+            },
+            "capacity": status.get("capacity"),
+            "presets": status.get("presets", []) if project else [],
+            "jobs": len(status.get("jobs", [])),
+        }
+    with workspace.db() as db:
+        key, _, revision, proposal = state(workspace, db, project)
+        if "proposal_id" in args:
+            if not proposal or proposal["id"] != args["proposal_id"]:
+                fail("이 범위에서 해당 제안을 찾을 수 없습니다.")
+        elif proposal and proposal["status"] == "pending":
+            if proposal["change"] != args["change"]:
+                fail("검토 중인 제안을 먼저 처리하세요.")
+        else:
+            proposal = {
+                "id": uuid.uuid4().hex,
+                "status": "pending",
+                "expires": time.time() + 900,
+                "scope": [project["id"], project["root"]] if project else [],
+                "change": args["change"],
+                "revision": revision,
+            }
+            workspace.save(db, key, proposal)
+        result = {"proposal_id": proposal["id"], "status": proposal["status"]}
+        if proposal["status"] == "pending":
+            result["review"] = (
+                "관리 화면에서 같은 범위의 실행 작업 → 설정과 제안을 여세요. 15분 안에 검토하세요."
+            )
+        return result
+
+
+def owner(workspace, project, body=None):
+    with workspace.db() as db:
+        key, config, revision, proposal = state(workspace, db, project)
+        pending = proposal if proposal and proposal["status"] == "pending" else None
+        if body is None:
+            return {"revision": revision, "current": config, "pending": pending}
+        shape(body, ("revision", "decision", "id", "change"), ("revision", "decision"))
+        if body["revision"] != revision:
+            fail("설정이 변경됐습니다. 다시 열어 확인하세요.")
+        decision = body["decision"]
+        if decision == "save":
+            shape(body, ("revision", "decision", "change"), ("change",))
+            change = body["change"]
+        else:
+            shape(body, ("revision", "decision", "id"), ("id",))
+            if decision not in ("accept", "reject") or not pending or pending["id"] != body["id"]:
+                fail("유효한 제안을 다시 확인하세요.")
+            change = pending["change"]
+            pending.pop("change")
+            pending["status"] = "accepted" if decision == "accept" else "rejected"
+            workspace.save(db, key, pending)
+        if decision == "reject":
+            return {"saved": False}
+        validate_shape(project, change)
+        if project:
+            workspace.save_config(db, project, change, merge=True)
+        else:
+            workspace.save(db, "policy", get_policy({**config["policy"], **change["policy"]}))
+    if not project and change["policy"].get("pause_new") is False:
+        workspace.wake()
+    return {"saved": True}

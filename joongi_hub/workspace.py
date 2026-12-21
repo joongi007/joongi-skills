@@ -404,6 +404,11 @@ class Workspace:
         db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (key, json.dumps(value)))
 
     def configure(self, project, value):
+        with self.db() as db:
+            self.save_config(db, project, value)
+        return self.status(project)
+
+    def save_config(self, db, project, value, *, merge=False):
         presets = shape(value, ("policy", "presets"), ("presets",))["presets"]
         if not isinstance(presets, dict) or not 1 <= len(presets) <= 24:
             fail("프로젝트마다 1~24개의 실행 구성을 등록하세요.")
@@ -411,40 +416,45 @@ class Workspace:
             identifier(name): get_preset(raw, Path(project["root"]))
             for name, raw in presets.items()
         }
-        with self.db() as db:
-            if "policy" in value:
-                self.save(db, "policy", get_policy(value["policy"]))
-            previous = db.execute(
-                "SELECT name,config FROM presets WHERE profile=? AND root=?",
-                (project["id"], project["root"]),
-            ).fetchall()
-            for row in previous:
-                new = configs.get(row["name"])
-                old = json.loads(row["config"])
-                if new and old["backend"] == new["backend"]:
-                    for name, unit in new["components"].items():
-                        existing = old["components"].get(name, {})
-                        if existing.get("data") and not existing.get("data_scope"):
-                            unit.pop("data_scope", None)
-            root = Path(project["root"])
-            for preset_name, preset in configs.items():
-                for component, unit in preset["components"].items():
-                    if unit.get("data_scope") == "project":
-                        target = volume_path(root, project["id"], preset_name, component)
-                        try:
-                            checked_directory(root, target)
-                            require_ignored(root, target)
-                        except ValueError as exc:
-                            raise RpcError(-32602, str(exc)) from exc
-            db.execute("DELETE FROM presets WHERE profile=?", (project["id"],))
-            db.executemany(
-                "INSERT INTO presets VALUES (?, ?, ?, ?)",
-                [
-                    (project["id"], project["root"], name, json.dumps(config))
-                    for name, config in configs.items()
-                ],
+        if "policy" in value:
+            self.save(db, "policy", get_policy(value["policy"]))
+        previous = db.execute(
+            "SELECT name,config FROM presets WHERE profile=? AND root=?",
+            (project["id"], project["root"]),
+        ).fetchall()
+        for row in previous:
+            new = configs.get(row["name"])
+            old = json.loads(row["config"])
+            if new and old["backend"] == new["backend"]:
+                for name, unit in new["components"].items():
+                    existing = old["components"].get(name, {})
+                    if existing.get("data") and not existing.get("data_scope"):
+                        unit.pop("data_scope", None)
+        root = Path(project["root"])
+        for preset_name, preset in configs.items():
+            for component, unit in preset["components"].items():
+                if unit.get("data_scope") == "project":
+                    target = volume_path(root, project["id"], preset_name, component)
+                    try:
+                        checked_directory(root, target)
+                        require_ignored(root, target)
+                    except ValueError as exc:
+                        raise RpcError(-32602, str(exc)) from exc
+        if merge:
+            if len({row["name"] for row in previous} | configs.keys()) > 24:
+                fail("프로젝트마다 최대 24개까지 등록할 수 있습니다.")
+            db.execute(
+                "DELETE FROM presets WHERE profile=? AND root<>?", (project["id"], project["root"])
             )
-        return self.status(project)
+        else:
+            db.execute("DELETE FROM presets WHERE profile=?", (project["id"],))
+        db.executemany(
+            "INSERT OR REPLACE INTO presets VALUES (?, ?, ?, ?)",
+            [
+                (project["id"], project["root"], name, json.dumps(config))
+                for name, config in configs.items()
+            ],
+        )
 
     def volumes(self, project):
         root = Path(project["root"])

@@ -1,11 +1,5 @@
-.guide {
-  max-width: 54rem;
-  margin: auto;
-  padding: 0 32px 32px;
-}
-
 .guide-intro {
-  padding: 52px 0 32px;
+  padding-bottom: 32px;
 }
 
 .guide h1,
@@ -100,14 +94,6 @@
 }
 
 @media (max-width: 600px) {
-  .guide {
-    padding: 0 20px 24px;
-  }
-
-  .guide-intro {
-    padding-top: 34px;
-  }
-
   .guide-links > div {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
