@@ -46,6 +46,23 @@ if sys.argv[2:] == ["workspace"]:
         "# 인증 계약\nAliases: oauth\n세션 만료 기준\n\n<strong>공유 본문</strong>\n",
         encoding="utf-8",
     )
+    if os.environ.get("JOONGI_MONITOR_CAPTURE"):
+        import time
+
+        demo = hub.workspace.submit(hub.projects.get("api"), "dev")
+        hub.workspace.stop(hub.projects.get("api"), demo["id"])
+        with hub.workspace.db() as db:
+            hub.workspace.save(
+                db,
+                "stats:" + demo["id"],
+                {
+                    "points": [
+                        {"cpu_millicores": 90 + i * 5, "memory_mib": 190 + i * 4} for i in range(20)
+                    ],
+                    "peak": 266,
+                    "last": {"time": time.time()},
+                },
+            )
     workspace["mcp_token"] = local_token(hub.state_dir, "web")
 hub.register(
     {

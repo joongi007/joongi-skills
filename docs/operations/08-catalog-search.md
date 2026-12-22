@@ -9,6 +9,11 @@
 그 서버의 도구와 원격 스킬은 `hub_connect`로 실제 연결한 뒤 검색할 수 있습니다.
 검색·상세 조회만으로 서버를 시작하거나 도구를 실행하지 않습니다.
 
+개발 지침이나 도구 추천을 묻는다면 `hub_search(query="보안 검수", kind="local_skill")`처럼
+현재 프로필의 로컬 스킬만 먼저 찾습니다. 결과의 `kind`는 그대로 `skill`입니다. `kind="skill"`은
+연결된 서버의 원격 스킬도 포함합니다. 등록 여부는 `hub_list_servers`로 확인합니다.
+사용자가 외부 자료를 원하지만 출처가 모호하면 연결·인증·승인 요청 전에 위치를 묻습니다.
+
 ## 1. 이름과 한 줄 설명으로 찾기
 
 에이전트의 `hub_search` 기본값은 `limit: 5`, `detail: "summary"`, `kind: "all"`입니다.
@@ -58,7 +63,7 @@ hub_read_skill(name="company__design-guide")
 | `match` | `any` | keyword에서 한 단어 이상 일치. `all`은 모든 단어 일치 |
 | `limit` | `5` | 1~100개. 더 많은 후보가 필요할 때 명시적으로 늘림 |
 | `detail` | `summary` | 한 줄 설명. 기존 전체 결과가 필요하면 `full`을 명시 |
-| `kind` | `all` | `skill`, `server`, `tool`로 제한 |
+| `kind` | `all` | `local_skill`, `skill`, `server`, `tool`로 제한 |
 | `server` | 없음 | 정확한 서버 ID로 제한 |
 
 빈 검색어는 현재 선택된 카탈로그에서 상위 항목을 반환하며 전체 목록을 뜻하지 않습니다.

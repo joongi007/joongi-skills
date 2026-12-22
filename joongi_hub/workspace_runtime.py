@@ -13,6 +13,7 @@ from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from joongi_hub import workspace_databases
 from joongi_hub._vendor import yaml
 from joongi_hub.workspace_volumes import checked_directory, require_ignored, volume_path
 
@@ -261,7 +262,8 @@ def compose_model(entry, check_source=True):
         if preset.get("network", "none" if preset["kind"] == "job" else "default") == "none":
             service["network_mode"] = "none"
         if unit.get("host_port"):
-            service["ports"] = [f"127.0.0.1:{unit['host_port']}:{unit['port']}"]
+            external = "" if unit["host_port"] == "auto" else unit["host_port"]
+            service["ports"] = [f"127.0.0.1:{external}:{unit['port']}"]
         if unit.get("source"):
             source = Path(entry["root"]) / unit["source"]
             if check_source and (source.resolve() != source or not source.is_dir()):
@@ -295,6 +297,8 @@ def compose_model(entry, check_source=True):
                 service["volumes"].append(
                     {"type": "volume", "source": name, "target": unit["data"]}
                 )
+        if preset.get("database"):
+            workspace_databases.configure(service, entry)
         services[name] = service
     return {"services": services, "volumes": volumes}
 
@@ -453,6 +457,8 @@ class Runtime:
                     require_ignored(root, target)
                     self.check_project_pvc(entry, unit["claim"], target)
         if entry["preset"]["backend"] == "compose":
+            if preset.get("database"):
+                workspace_databases.prepare(entry)
             self.docker(entry, "up", "--detach", "--no-build", "--pull", "never")
         else:
             self.kube(entry, "create", "-f", "-", payload=kubernetes_model(entry))
@@ -483,6 +489,19 @@ class Runtime:
             or pv["metadata"].get("deletionTimestamp")
         ):
             raise ValueError("PVC는 이 프로젝트 경로의 Retain 로컬 PV에 연결해야 합니다.")
+
+    def ports(self, entry):
+        ports = {}
+        for name, unit in entry["preset"]["components"].items():
+            if unit.get("host_port") == "auto":
+                match = re.fullmatch(
+                    r"127\.0\.0\.1:([0-9]{1,5})",
+                    self.docker(entry, "port", name, str(unit["port"])),
+                )
+                if not match or not 1 <= int(match[1]) <= 65535:
+                    raise ValueError("invalid port mapping")
+                ports[name] = int(match[1])
+        return ports
 
     def state(self, entry):
         preset = entry["preset"]

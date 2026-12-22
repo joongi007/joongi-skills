@@ -42,7 +42,7 @@ def descriptor(project):
 
 def current(db, workspace, project):
     if not project:
-        return {"policy": workspace.setting(db, "policy", DEFAULTS)}
+        return {"policy": {**DEFAULTS, **workspace.setting(db, "policy", DEFAULTS)}}
     rows = db.execute(
         "SELECT name, config FROM presets WHERE profile=? AND root=? ORDER BY name",
         (project["id"], project["root"]),
@@ -51,6 +51,7 @@ def current(db, workspace, project):
     for row in rows:
         config = json.loads(row["config"])
         config.pop("kubeconfig_hash", None)
+        config.pop("peers", None)
         config["gpu"] = bool(config["gpu"])
         for component in config["components"].values():
             component.pop("data_scope", None)
@@ -109,6 +110,7 @@ def request(workspace, project, args):
             "capacity": status.get("capacity"),
             "presets": status.get("presets", []) if project else [],
             "jobs": len(status.get("jobs", [])),
+            "hub_memory": status.get("hub_memory"),
         }
     with workspace.db() as db:
         key, _, revision, proposal = state(workspace, db, project)

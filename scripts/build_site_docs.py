@@ -21,6 +21,7 @@ DOC_ORDER = (
     "install",
     "toolkits",
     "workspace",
+    "modules",
     "tools",
     "mcp",
     "skills",

@@ -12,6 +12,25 @@
 
 [![통합 검색에서 로봇 알고리즘 도구를 찾고 development-workflows 상세를 연 화면. 아래에 지침 읽기 버튼이 있습니다.](../screens/workflow.png)](../screens/workflow.png)
 
+## 보안 도구 고르기
+
+> Git 이력에 API 키를 올린 적이 있는지 확인하고 싶어. 도구 하나만 추천해 줘. 아직 실행하지 마.
+
+이 경우에는 **Gitleaks**를 먼저 추천합니다. 과거 커밋에서 키로 보이는 문자열을 찾을 수 있습니다. 그 키가 지금도 유효한지, 누군가 사용했는지는 발급처에서 따로 확인해야 합니다.
+
+Hub에서 `보안 검수`를 검색하면 `engineering-playbook`에서 선택 기준을 볼 수 있습니다. 아래는 **추천 후보**입니다. 설치된 MCP 목록은 [관리 화면](start.md#관리-화면-열기)에서 확인하세요.
+
+| 확인하고 싶은 것 | 먼저 볼 도구나 자료 |
+|---|---|
+| Git 이력의 비밀값 노출 | [Gitleaks](https://github.com/gitleaks/gitleaks) |
+| 코드에서 팀의 보안 규칙을 어긴 부분 | [Semgrep](https://github.com/semgrep/semgrep) |
+| 컨테이너 이미지와 의존성의 알려진 취약점 | [Trivy](https://github.com/aquasecurity/trivy) |
+| 설계에서 놓친 신뢰 경계와 검토 범위 | [Cloudflare 보안 검토 스킬](https://github.com/cloudflare/security-audit-skill) |
+| 운영 로그에서 이상 징후를 찾는 규칙 | [Sigma](https://github.com/SigmaHQ/sigma) |
+| Kubernetes에서 실행 중인 컨테이너의 동작 | [NeuVector](https://github.com/neuvector/neuvector) |
+| 공개된 CVE의 원본 기록 | [cvelistV5](https://github.com/CVEProject/cvelistV5) |
+| Linux 서버 보안 설정 항목 | [Linux 서버 보안 가이드](https://github.com/imthenachoman/How-To-Secure-A-Linux-Server) |
+
 ## 영상·음향
 
 > media에서 인터뷰 영상의 자막과 장면을 시간순으로 정리할 방법을 찾아줘. 로컬에서 처리할 수 있는 후보부터 보여줘.

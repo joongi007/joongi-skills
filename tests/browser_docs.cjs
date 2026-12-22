@@ -53,7 +53,14 @@ async function main() {
   });
   const page = await context.newPage();
   await page.setViewportSize({ width: 1440, height: 1000 });
-  for (const path of ['index', 'docs/start', 'docs/mcp', 'docs/toolkits', 'docs/workspace']) {
+  for (const path of [
+    'index',
+    'docs/start',
+    'docs/mcp',
+    'docs/toolkits',
+    'docs/workspace',
+    'docs/modules',
+  ]) {
     await page.goto('https://pages.example/joongi-skills/' + path + '.html');
     const shot = page.locator('img[src*="screens/"]');
     assert.equal(
@@ -139,6 +146,10 @@ async function main() {
   await page
     .getByRole('heading', { name: 'AI 에이전트의 스킬과 MCP를 한 곳에서', exact: true })
     .waitFor();
+  await page.locator('label[for="review"]').click();
+  assert(await page.locator('.scene.review').isVisible());
+  await page.keyboard.press('ArrowRight');
+  assert(await page.locator('.scene.report').isVisible());
   assert.deepEqual(await page.locator('main h2').allTextContents(), [
     '기본으로 제공하는 것',
     '개발 서버와 테스트를 한눈에',
@@ -166,8 +177,16 @@ async function main() {
     .click();
   await page.getByRole('heading', { name: 'Joongi Hub 문서', exact: true }).waitFor();
   const guide = page.locator('#guide-content');
+  await guide.locator('label[for="see-monitor"]').click();
+  assert(await guide.locator('.show-monitor').isVisible());
+  assert(!(await guide.locator('.show-search').isVisible()));
   await guide.getByRole('link', { name: '분야별 도구 검색', exact: true }).click();
   await page.getByRole('heading', { name: '분야별 도구 검색', exact: true }).waitFor();
+  await page.goto('https://pages.example/joongi-skills/guide.html');
+  await guide.getByRole('link', { name: '보안 도구 고르기', exact: true }).click();
+  await page.getByRole('heading', { name: '보안 도구 고르기', exact: true }).waitFor();
+  assert.equal(await page.locator(':target').getAttribute('id'), 'section-보안-도구-고르기');
+  assert(await page.locator('a[href="https://github.com/gitleaks/gitleaks"]').isVisible());
   await page.goto('https://pages.example/joongi-skills/guide.html');
   await guide.getByRole('link', { name: '처음 사용하기', exact: true }).click();
   await page.getByRole('heading', { name: 'Joongi Hub 시작하기', exact: true }).waitFor();
@@ -178,7 +197,7 @@ async function main() {
   await page.getByRole('heading', { name: 'MCP 목록', exact: true }).waitFor();
   assert.equal(
     await page.locator('.document-sections code').filter({ hasText: /^hub_/ }).count(),
-    24,
+    26,
   );
   await page.getByRole('link', { name: 'Code Review Graph', exact: true }).first().click();
   assert(page.url().endsWith('#section-code-review-graph'));

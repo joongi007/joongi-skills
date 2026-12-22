@@ -8,7 +8,7 @@ import threading
 import time
 from pathlib import Path
 
-from joongi_hub import __version__, workspace_settings
+from joongi_hub import __version__, workspace_modules, workspace_settings
 from joongi_hub.agent_connections import AgentConnections
 from joongi_hub.apps import app_resource_uri, wrap_app_html
 from joongi_hub.auth import AuthManager, fingerprint
@@ -44,13 +44,37 @@ from joongi_hub.workspace import Workspace, descriptors
 INFO = {
     "name": "joongi-hub",
     "version": __version__,
-    "description": "A local hub for finding skills and using MCP tools in the current profile.",
+    "description": (
+        "Local skills, tool recommendations, MCP connections and "
+        "development resources for the current profile."
+    ),
 }
 HUB_INSTRUCTIONS = (
-    "Use hub_search to find skills, registered MCP servers, and connected tools in this profile. "
-    "Read skills by resource URI or hub_read_skill. Use hub_connect when a server is needed, "
+    "For 'check my Hub', docs or notes, search local skills first (kind=local_skill). "
+    "For docs vs notes, use hub_read_skill(name='engineering-playbook', "
+    "path='references/documentation-testing.md') when available. "
+    "Notes does not imply Notion. Docs, issues, schedules, mail, files, design, "
+    "graphs and tabs are topics, not permission to use any provider. "
+    "Use hub_list_servers to check registration. "
+    "For external data use the source specified by the user or clear context. "
+    "If the source is ambiguous, ask before connecting, "
+    "requesting approval or sending project terms to external services. "
+    "When asked what Hub can measure or enable, call hub_workspace_capacity before answering. "
+    "For tool recommendations, guides, and project workflows, start "
+    "with hub_search. For registered MCP servers and connection status "
+    "use hub_list_servers. For shared CPU and memory limits or capacity "
+    "call hub_workspace_capacity with {}. "
+    "Read guides with hub_read_skill. Use hub_connect when a server is needed, "
     "hub_get_item for its tool schema, and hub_call to run the tool. "
-    "For media, workflow, session handoff or LLM Wiki guidance, search for development-workflows. "
+    "For video or subtitles search media and read "
+    "development-workflows/references/toolkits-media.md. For session "
+    "handoff and design decisions search development-workflows. "
+    "For local ports, shared databases or resource monitoring, check hub_workspace_capacity first. "
+    "Compose telemetry measures aggregate containers, not JVM heap or "
+    "individual processes. Disabled modules are available by opt-in. "
+    "If disabled, explain the relevant module, cost, privacy and "
+    "alternatives. Ask whether the user wants it, then STOP. "
+    "Only after consent use hub_module_propose and wait for owner review. "
     "Propose workspace setup with hub_workspace_configure. Only the user can apply it. "
     "Ask before changing project instructions. Open hub_open_settings when requested. "
     "If approval_required is returned, the tool is still pending. Check hub_approval_status "
@@ -445,6 +469,7 @@ class Hub:
         # A known scoped identifier must not fall back to an unrelated tool in another scope.
         if options.get("mode", "keyword") == "keyword" and query in (
             *WORKSPACE_TOOLS,
+            *workspace_modules.TOOLS,
             *CONTEXT_TOOLS,
             workspace_settings.TOOL,
         ):
@@ -456,6 +481,7 @@ class Hub:
         return rank(documents, query, cache=self.search_cache, **options)
 
     def scoped_tools(self):
+        yield from workspace_modules.catalog(self.workspace, self.project)
         yield (
             workspace_settings.descriptor(self.project),
             "workspace configure 실행 구성 등록 자원 한도 정책 일시 중지",
@@ -710,7 +736,12 @@ class Hub:
             raise RpcError(-32602, "Catalog item is unavailable or ambiguous in this profile")
         item = candidates[0]
         if kind == "tool":
-            if name in WORKSPACE_TOOLS or name in CONTEXT_TOOLS or name == workspace_settings.TOOL:
+            if (
+                name in workspace_modules.TOOLS
+                or name in WORKSPACE_TOOLS
+                or name in CONTEXT_TOOLS
+                or name == workspace_settings.TOOL
+            ):
                 return item
             server = item["server"]
             original_name = name[len(server) + 2 :]
@@ -747,11 +778,17 @@ class Hub:
                 "name": "hub_search",
                 "annotations": {"readOnlyHint": True},
                 "description": (
-                    "Search this profile's skill, server, and connected tool catalog by short "
+                    "For guidance start with kind=local_skill, including docs and notes. "
+                    "Ask before inferring an external source. For docs vs notes read "
+                    "engineering-playbook references/documentation-testing.md. "
+                    "Find guides and recommended tools (video, subtitles, 3D, design "
+                    "decisions, session handoff) or search this profile's skill, "
+                    "server, and connected tool catalog by short "
                     "keywords or identifiers. Search never starts servers. Use hub_connect for "
-                    "disconnected servers. Read skills by resource URI or hub_read_skill. "
+                    "disconnected servers. Read guides with hub_read_skill. "
                     "Inspect tool schemas with hub_get_item, then use hub_call. "
-                    "Try development-workflows for session handoff or LLM Wiki guidance. "
+                    "Use media for video and subtitles, development-workflows for "
+                    "design decisions, session handoff or LLM Wiki guidance. "
                     "Try another term or its English equivalent if needed. "
                     "mode=literal uses fixed strings; mode=regex requires ripgrep (rg)."
                 ),
@@ -778,7 +815,7 @@ class Hub:
                         },
                         "kind": {
                             "type": "string",
-                            "enum": ["all", "skill", "tool", "server"],
+                            "enum": ["all", "skill", "local_skill", "tool", "server"],
                             "default": "all",
                         },
                         "server": {"type": "string", "maxLength": 48},
@@ -789,7 +826,13 @@ class Hub:
             },
             {
                 "name": "hub_read_skill",
-                "description": "Read SKILL.md or one selected reference file of a skill.",
+                "annotations": {"readOnlyHint": True},
+                "description": (
+                    "Read a local guide or reference by name and path. For video "
+                    "subtitles and timestamps read development-workflows path "
+                    "references/toolkits-media.md. For design decisions and session "
+                    "handoff start with development-workflows SKILL.md."
+                ),
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -802,13 +845,18 @@ class Hub:
             },
             {
                 "name": "hub_status",
+                "annotations": {"readOnlyHint": True},
                 "description": "등록 수·임시 저장소 경고·백업 유무를 확인합니다. "
                 "절대 경로는 로컬 관리 화면에서 확인하세요.",
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             },
             {
                 "name": "hub_list_servers",
-                "description": "List registered MCP servers and connection status.",
+                "annotations": {"readOnlyHint": True},
+                "description": (
+                    "Check whether a service such as Notion is registered or connected. "
+                    "No login or connection is started."
+                ),
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             },
             {
@@ -825,7 +873,7 @@ class Hub:
             {
                 "name": "hub_connect",
                 "description": "Connect a registered server and discover its tools. "
-                "Registration is done in the local control panel.",
+                "Confirm the intended source first. For status only use hub_list_servers.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {"server": {"type": "string"}},
@@ -835,7 +883,8 @@ class Hub:
             },
             {
                 "name": "hub_call",
-                "description": "Call a discovered tool by its server__tool name and arguments.",
+                "description": "Call a discovered tool by server__tool. "
+                "Ask first if the intended source is unclear.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {"name": {"type": "string"}, "arguments": {"type": "object"}},
@@ -848,6 +897,7 @@ class Hub:
             [
                 {
                     "name": "hub_skills_status",
+                    "annotations": {"readOnlyHint": True},
                     "description": "현재 범위의 스킬 설치·버전 고정·수정 상태를 조회합니다.",
                     "inputSchema": {
                         "type": "object",
@@ -891,6 +941,7 @@ class Hub:
                 },
                 {
                     "name": "hub_auth_status",
+                    "annotations": {"readOnlyHint": True},
                     "description": (
                         "연결된 MCP의 인증 상태를 비밀값 없이 조회합니다. "
                         "login_required이면 hub_auth_start를 호출하세요."
@@ -947,7 +998,7 @@ class Hub:
         for name, description in (
             (
                 "hub_approval_request",
-                "Open a local owner-browser review for a pending approval_id. "
+                "Confirm the source before opening browser review for a pending approval_id. "
                 "Only a local stdio connection can open it. Never approves a call itself. "
                 "Ask the user to review the browser, then hub_approval_status; "
                 "retry the original exact call only after approved.",
@@ -1096,6 +1147,9 @@ class Hub:
             ]
         )
         tools.append(copy.deepcopy(SCULPT_TOOL))
+        # Forwarded reads, login polling and plans can have side effects.
+        for tool in tools:
+            tool.setdefault("annotations", {"readOnlyHint": tool["name"] == "hub_3d_review"})
         # All transports share this original-metadata decision, before legacy task augmentation.
         expose_all = self.catalog_preferences.get()["exposure"] == "all-native"
         for server_id, client in list(self.clients.items()):
@@ -1201,6 +1255,10 @@ class Hub:
     ):
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise RpcError(-32602, "Tool name and arguments must be a string and object")
+        if name in workspace_modules.TOOLS:
+            return text_result(
+                workspace_modules.invoke(self.workspace, self.project, name, arguments)
+            )
         if name == workspace_settings.TOOL:
             return text_result(workspace_settings.request(self.workspace, self.project, arguments))
         if name in WORKSPACE_TOOLS:

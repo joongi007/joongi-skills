@@ -1483,3 +1483,37 @@ td small {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+.workspace-stat {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 16px;
+  border-bottom: 1px solid var(--border-soft);
+  padding: 8px 0;
+  font-variant-numeric: tabular-nums;
+}
+.workspace-fields label small {
+  display: block;
+  color: var(--muted);
+  font-weight: 400;
+}
+.module-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr));
+  gap: 8px;
+}
+.module-summary details {
+  background: var(--surface);
+  padding: 10px;
+  border-radius: 8px;
+}
+.module-summary summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.workspace-stat meter {
+  accent-color: var(--accent);
+  flex: 1 1 100px;
+  max-width: 100%;
+}
