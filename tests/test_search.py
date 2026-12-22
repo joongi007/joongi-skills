@@ -82,6 +82,23 @@ class CatalogSearchTests(unittest.TestCase):
         self.assertTrue(all(i["kind"] == "skill" and "server" not in i for i in local))
         self.assertIn("kind=local_skill", self.hub.session_instructions())
 
+    def test_specialist_guides_are_local_and_point_to_the_original_project(self):
+        from scripts.evaluate_hub import CASES, GUIDES, REFERENCES
+
+        for case, terms in (
+            ("motion", ("UI 전환 효과", "transitions.dev")),
+            ("storage", ("체크포인트 복구", "3FS")),
+            ("reliability", ("AI 신뢰성", "garak")),
+        ):
+            with self.subTest(case=case):
+                name = GUIDES[case]
+                for term in terms:
+                    self.assertEqual(self.hub.search(term, kind="local_skill")[0]["name"], name)
+                base = ROOT / "skills" / name
+                ref = f"references/{REFERENCES[case]}.md"
+                self.assertIn(ref, (base / "SKILL.md").read_text(encoding="utf-8"))
+                self.assertIn(CASES[case][2][0], (base / ref).read_text(encoding="utf-8"))
+
     def test_local_document_terms_are_not_remote_service_names(self):
         from scripts.evaluate_hub import PROVIDERS
 

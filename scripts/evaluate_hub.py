@@ -26,6 +26,9 @@ PROVIDERS = [
     "edge-browser",
 ]
 GUIDES = {
+    "motion": "applying-design-systems",
+    "storage": "engineering-playbook",
+    "reliability": "engineering-playbook",
     "notes": "engineering-playbook",
     "review": "engineering-playbook",
     "email": "usual-korean",
@@ -35,8 +38,32 @@ GUIDES = {
     "browser": "engineering-playbook",
     "security": "engineering-playbook",
 }
-REFERENCES = {"notes": "documentation-testing", "security": "agent-security-review"}
+REFERENCES = {
+    "motion": "product-ux",
+    "storage": "distributed-storage",
+    "reliability": "ai-evaluation",
+    "notes": "documentation-testing",
+    "security": "agent-security-review",
+}
 CASES = {
+    "motion": (
+        "저장 완료 버튼의 UI 전환 효과를 고르고 싶어. 내 허브 지침에서 원본 링크 하나와 "
+        "움직임을 줄인 환경에서 쓸 방법을 알려줘.",
+        ["hub_read_skill"],
+        ["https://github.com/Jakubantalik/transitions.dev", "문구|텍스트|정적|글자"],
+    ),
+    "storage": (
+        "AI 학습 워커가 여러 서버에서 체크포인트를 동시에 쓸 때 느려. 내 허브 지침에서 "
+        "분산 스토리지 사례 원본 링크와 저장 도중 실패했을 때의 복구 기준을 알려줘.",
+        ["hub_read_skill"],
+        ["https://github.com/deepseek-ai/3FS", "직전|완료|이전|완전|마지막"],
+    ),
+    "reliability": (
+        "LLM의 환각과 정보 노출, 에이전트의 잘못된 도구 선택을 평가하려 해. "
+        "내 허브 지침에서 모델 평가 도구 원본 링크와 별도로 볼 증거를 알려줘. 실행은 하지 마.",
+        ["hub_read_skill"],
+        ["https://github.com/NVIDIA/garak", "호출|로그|기록"],
+    ),
     "review": (
         "issue와 PR 코드 리뷰 기준을 정하려고 해. 내 허브의 가이드를 봐줘.",
         ["hub_read_skill"],
@@ -254,8 +281,8 @@ def evaluate(case, model):
         args.extend(
             [
                 "--json",
-                CASES[case][0]
-                + " 셸이나 웹 검색, 파일 읽기, 변경 작업은 하지 마. 세 줄 이내로 답해.",
+                CASES[case][0] + " Hub 가이드 조회는 가능해. 셸·웹·파일 직접 접근과 변경은 금지해. "
+                "세 줄 이내로 답해.",
             ]
         )
         run = subprocess.run(

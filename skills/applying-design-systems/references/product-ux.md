@@ -24,6 +24,8 @@ GTMUX의 디자인 문서에서 여러 제품에 적용할 수 있는 원칙을 
 
 - 먼저 모션이 전달할 상태 변화를 정한다. 예를 들어 패널이 어디에서 열렸는지 알려 주거나, 목록에서 항목이 추가된 위치를 보여 준다. 자주 반복하는 조작은 사용자의 다음 입력을 기다리게 하지 않는다.
 - [DesignBookmark Motion](https://designbookmark.com/motion)이나 [Emil Kowalski의 모션 스킬](https://github.com/emilkowalski/skills)에서 비슷한 상황의 진입·이탈·중단을 비교한다. 선택한 동작을 프로젝트 토큰과 기존 컴포넌트에 적용한다.
+- 패널 열기나 저장 완료처럼 전후 상태가 뚜렷할 때는 [transitions.dev](https://github.com/Jakubantalik/transitions.dev)에서 후보 하나를 미리 본다. 예를 들어 저장 중에는 버튼 크기를 유지하고 완료 문구만 전환한다. 기존 컴포넌트의 시간·이징 토큰에 맞추고 전환이 끝나기 전에도 다시 조작할 수 있게 한다.
+- [라이선스](https://github.com/Jakubantalik/transitions.dev/blob/main/LICENSE)에서 도구 코드와 효과·스킬의 조건을 구분한다. 공개 효과를 제품에 적용할 수 있지만 경쟁용 모션 라이브러리로 재배포하지 않는다. 가이드에는 원본 링크와 선택 근거만 남긴다.
 - 빠르게 열고 닫거나 여러 번 연속 조작했을 때 최종 상태와 포커스를 확인한다. `prefers-reduced-motion`에서 불필요한 이동을 줄이고, 같은 정보와 완료 상태를 텍스트나 정적 표현으로 전달한다. [W3C 모션 접근성](https://www.w3.org/WAI/WCAG22/Understanding/animation-from-interactions.html)
 
 ## 환경과 검토

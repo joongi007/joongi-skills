@@ -1,6 +1,6 @@
 ---
 name: engineering-playbook
-description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. docs와 notes의 구분은 references/documentation-testing.md를 읽는다. Rust·Python·Go·Java·C/C++·C#·JS/TS 린트·포맷과 빌드·타입 검사, Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Redis·Valkey·Kafka ACL, 저장 암호화·TDE·KMS·Secret Manager·키 회전·자격 일괄 폐기·양자내성암호(PQC), CloudNativePG(CNPG)·Kubernetes SSO·kubeconfig·RBAC, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. FastAPI·SQLAlchemy, React·TypeScript, Java·Actuator, Valkey·Sentinel·PostgreSQL 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
+description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. AI 신뢰성·환각·정보 노출은 references/ai-evaluation.md를 읽는다. 분산 스토리지는 references/distributed-storage.md를 읽는다. docs와 notes의 구분은 references/documentation-testing.md를 읽는다. Rust·Python·Go·Java·C/C++·C#·JS/TS 린트·포맷과 빌드·타입 검사, Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Redis·Valkey·Kafka ACL, 저장 암호화·TDE·KMS·Secret Manager·키 회전·자격 일괄 폐기·양자내성암호(PQC), CloudNativePG(CNPG)·Kubernetes SSO·kubeconfig·RBAC, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. FastAPI·SQLAlchemy, React·TypeScript, Java·Actuator, Valkey·Sentinel·PostgreSQL 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
 ---
 
 # 엔지니어링 가이드
@@ -20,6 +20,8 @@ description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이�
 | 작업 | 읽을 자료 |
 |---|---|
 | async·스레드·프로세스, I/O·CPU 작업, 큐·수평 확장 | `references/concurrency.md` |
+| AI 학습·병렬 I/O·체크포인트 복구·분산 스토리지·3FS | `references/distributed-storage.md` |
+| LLM 신뢰성·에이전트 권한과 도구 선택 평가·NVIDIA garak | `references/ai-evaluation.md` |
 | 중복 구현·코어 확장 지점, Hexagonal·Clean Architecture·Modular Monolith, DB 소유권·성능 비교 | `references/architecture.md` |
 | 반복 분기·중복 구현에 맞는 Strategy·Adapter·Pipeline·상태 기계, 언어 기능과 현대적인 적용 | `references/design-patterns.md` |
 | 선언형 상태 관리, Reconciliation loop·controller·GitOps, IoT Device Twin·대규모 기기 롤아웃·오프라인 복구 | `references/declarative-state.md` |

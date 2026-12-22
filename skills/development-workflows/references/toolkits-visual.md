@@ -2,6 +2,7 @@
 
 | 작업 | 프로젝트에 맞는 도구 선택과 검증 |
 |---|---|
+| UI 전환 효과 | [transitions.dev](https://github.com/Jakubantalik/transitions.dev)에서 상태 전환을 비교한다. `applying-design-systems`의 `references/product-ux.md`에서 모션 축소와 사용 조건을 확인한다. |
 | 3D 모델링·리깅·애니메이션 | 장면을 만든 도구에서 모델과 렌더를 확인한다. [Blender CLI](https://docs.blender.org/manual/en/4.5/advanced/command_line/arguments.html), [Maya 배치 렌더](https://help.autodesk.com/cloudhelp/2025/ENU/Maya-Rendering/files/GUID-8A51B291-706A-434F-B97D-A3720A525E24.htm), [3ds Max Batch](https://help.autodesk.com/cloudhelp/2025/ENU/3DSMax-Batch/files/GUID-48A78515-C24B-4E46-AC5F-884FBCF40D59.htm)를 해당 프로젝트에서 사용한다. 형상·리깅·재질을 미리보기와 함께 검수한다. |
 | 절차형 3D·애셋 교환 | Houdini의 노드 그래프를 처리하려면 [Houdini 스크립팅](https://www.sidefx.com/docs/houdini/hom/commandline.html)을, Three.js에서 코드로 3D를 구성하려면 Hub의 `building-procedural-3d`를 참고한다. glTF/GLB 산출물은 [Khronos glTF Validator](https://github.com/KhronosGroup/glTF-Validator)로 검사하고, 목적지에서 다시 열어 재질·스케일·애니메이션을 확인한다. |
 | 2D 게임·픽셀 아트 | 프로젝트의 [Godot CLI](https://docs.godotengine.org/en/stable/tutorials/editor/command_line_tutorial.html), [Unity](https://docs.unity3d.com/Manual/EditorCommandLineArguments.html), [GameMaker](https://manual.gamemaker.io/monthly/en/Introduction/Compiling.htm) 또는 웹 게임의 [Phaser](https://phaser.io/oss/docs/) 빌드 흐름을 사용한다. 스프라이트는 원본에 맞춰 [Aseprite](https://aseprite.org/docs/cli/)나 [Pixelorama](https://pixelorama.org/user_manual/cli/)로 내보내고 실제 장면에서 프레임·피벗·충돌 영역을 확인한다. |
