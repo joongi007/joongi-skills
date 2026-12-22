@@ -18,7 +18,7 @@ matching work without waiting to be asked for it by name.
 
 `skills/applying-design-systems/SKILL.md`
 
-디자인 시스템의 토큰과 공통 제품 UX 원칙을 선택·적용한다. UI 제작·개선, 색상·글꼴·한국어 조판·레이아웃·컨트롤·정보 밀도를 다룰 때 사용한다. 기존 프로젝트의 토큰을 우선하고, 없으면 open-design·DESIGN.md 등의 후보를 비교해 하나를 선택한다. 단계적 정보 공개와 GTMUX에서 추출한 공통 UX 원칙을 포함한다.
+디자인 시스템의 토큰과 공통 제품 UX 원칙을 선택·적용한다. UI 전환 효과와 transitions.dev 활용은 references/product-ux.md를 읽는다. UI 제작·개선, 색상·글꼴·한국어 조판·레이아웃·컨트롤·정보 밀도를 다룰 때 사용한다. 기존 프로젝트의 토큰을 우선하고, 없으면 open-design·DESIGN.md 등의 후보를 비교해 하나를 선택한다. 단계적 정보 공개와 GTMUX에서 추출한 공통 UX 원칙을 포함한다.
 
 Bundled files:
 
@@ -73,12 +73,13 @@ Bundled files:
 
 `skills/engineering-playbook/SKILL.md`
 
-구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. docs와 notes의 구분은 references/documentation-testing.md를 읽는다. Rust·Python·Go·Java·C/C++·C#·JS/TS 린트·포맷과 빌드·타입 검사, Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Redis·Valkey·Kafka ACL, 저장 암호화·TDE·KMS·Secret Manager·키 회전·자격 일괄 폐기·양자내성암호(PQC), CloudNativePG(CNPG)·Kubernetes SSO·kubeconfig·RBAC, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. FastAPI·SQLAlchemy, React·TypeScript, Java·Actuator, Valkey·Sentinel·PostgreSQL 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
+구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. AI 신뢰성·환각·정보 노출은 references/ai-evaluation.md를 읽는다. 분산 스토리지는 references/distributed-storage.md를 읽는다. docs와 notes의 구분은 references/documentation-testing.md를 읽는다. Rust·Python·Go·Java·C/C++·C#·JS/TS 린트·포맷과 빌드·타입 검사, Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Redis·Valkey·Kafka ACL, 저장 암호화·TDE·KMS·Secret Manager·키 회전·자격 일괄 폐기·양자내성암호(PQC), CloudNativePG(CNPG)·Kubernetes SSO·kubeconfig·RBAC, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. FastAPI·SQLAlchemy, React·TypeScript, Java·Actuator, Valkey·Sentinel·PostgreSQL 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
 
 Bundled files:
 
 - `skills/engineering-playbook/PLAYBOOK.md`
 - `skills/engineering-playbook/references/agent-security-review.md`
+- `skills/engineering-playbook/references/ai-evaluation.md`
 - `skills/engineering-playbook/references/api-key-security.md`
 - `skills/engineering-playbook/references/application-contract.md`
 - `skills/engineering-playbook/references/architecture.md`
@@ -96,6 +97,7 @@ Bundled files:
 - `skills/engineering-playbook/references/database-recovery.md`
 - `skills/engineering-playbook/references/declarative-state.md`
 - `skills/engineering-playbook/references/design-patterns.md`
+- `skills/engineering-playbook/references/distributed-storage.md`
 - `skills/engineering-playbook/references/docker.md`
 - `skills/engineering-playbook/references/documentation-testing.md`
 - `skills/engineering-playbook/references/external-cache.md`

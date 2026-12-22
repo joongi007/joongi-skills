@@ -2,6 +2,8 @@
 
 | 작업 | 도구와 산출물 |
 |---|---|
+| AI 학습 인프라 | 병렬 저장이 병목이면 [3FS](https://github.com/deepseek-ai/3FS)의 설계를 참고한다. `engineering-playbook`의 `references/distributed-storage.md`에서 체크포인트 복구 절차를 확인한다. |
+| AI 신뢰성 | [NVIDIA garak](https://github.com/NVIDIA/garak)의 평가 범주를 참고한다. 자동 실행하지 않는다. 에이전트의 권한과 호출 기록은 `engineering-playbook`의 `references/ai-evaluation.md`를 따른다. |
 | 백엔드 개발·API 계약 | OpenAPI를 쓰면 [Spectral](https://github.com/stoplightio/spectral), Protobuf 계약은 [Buf](https://buf.build/docs/lint/)와 해당 프로젝트 테스트로 검사한다. DB는 [PostgreSQL EXPLAIN](https://www.postgresql.org/docs/current/using-explain.html), [MySQL EXPLAIN](https://dev.mysql.com/doc/refman/8.4/en/explain.html), [SQL Server 실행 계획](https://learn.microsoft.com/en-us/sql/relational-databases/performance/display-an-actual-execution-plan)처럼 실제 엔진의 도구를 사용한다. |
 | AI 엔지니어링·데이터 라벨링 | 실험을 기록하는 곳이 [MLflow](https://mlflow.org/docs/latest/tracking/)인지 [W&B](https://docs.coreweave.com/products/wandb/track)인지 확인한다. 데이터 라벨은 Shelf의 [Label Studio](https://github.com/HumanSignal/label-studio)나 영상·이미지 중심의 [CVAT](https://www.cvat.ai/)에서 기존 포맷에 맞춰 검토한다. 모델·데이터 버전, 실패 사례, 품질·지연·비용을 기록한다. |
 | QA·접근성·성능 검증 | 프로젝트에서 쓰는 [Playwright](https://playwright.dev/)나 [Cypress](https://docs.cypress.io/)로 사용자 흐름을 검증한다. 부하는 [Grafana k6](https://grafana.com/docs/k6/latest/) 또는 기존 테스트 구성으로, 소유하거나 허가된 환경에서 실행한다. 동시 실행량·시간·중단 조건을 정한다. |

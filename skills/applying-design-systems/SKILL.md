@@ -1,6 +1,6 @@
 ---
 name: applying-design-systems
-description: 디자인 시스템의 토큰과 공통 제품 UX 원칙을 선택·적용한다. UI 제작·개선, 색상·글꼴·한국어 조판·레이아웃·컨트롤·정보 밀도를 다룰 때 사용한다. 기존 프로젝트의 토큰을 우선하고, 없으면 open-design·DESIGN.md 등의 후보를 비교해 하나를 선택한다. 단계적 정보 공개와 GTMUX에서 추출한 공통 UX 원칙을 포함한다.
+description: 디자인 시스템의 토큰과 공통 제품 UX 원칙을 선택·적용한다. UI 전환 효과와 transitions.dev 활용은 references/product-ux.md를 읽는다. UI 제작·개선, 색상·글꼴·한국어 조판·레이아웃·컨트롤·정보 밀도를 다룰 때 사용한다. 기존 프로젝트의 토큰을 우선하고, 없으면 open-design·DESIGN.md 등의 후보를 비교해 하나를 선택한다. 단계적 정보 공개와 GTMUX에서 추출한 공통 UX 원칙을 포함한다.
 ---
 
 # 디자인 시스템과 UX
@@ -28,7 +28,7 @@ https://raw.githubusercontent.com/nexu-io/open-design/main/design-systems/<slug>
 | 브랜드·시각적 방향 선택 | `references/catalog.md` |
 | 토큰 이름·역할·예시·테마 보완 | `references/token-contract.md` |
 | React·Tailwind·MUI·독립 HTML에 적용 | `references/integration.md` |
-| 제품 레이아웃·컨트롤·정보 밀도·상태·모션·UX 검토 | `references/product-ux.md` |
+| 제품 레이아웃·컨트롤·정보 밀도·상태·모션·전환 효과(transitions.dev)·UX 검토 | `references/product-ux.md` |
 | 한국어·한영 혼용 본문, 행 길이·줄바꿈·읽는 순서·시각적 비교 검수 | `references/korean-typesetting.md` |
 
 ## 기본 원칙

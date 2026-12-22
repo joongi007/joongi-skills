@@ -10,7 +10,14 @@ BUILTIN_CATEGORIES = {
     "building-procedural-3d": ("design", "development"),
 }
 BUILTIN_SEARCH_ALIASES = {
+    "applying-design-systems": (
+        "transitions.dev CSS transition motion UI 모션 전환 효과 패널 열기 닫기 "
+        "저장 완료 애니메이션 모션 축소 prefers-reduced-motion"
+    ),
     "engineering-playbook": (
+        "NVIDIA garak LLM AI 신뢰성 정보 노출 환각 에이전트 도구 선택 권한 "
+        "DeepSeek 3FS RDMA AI 학습 인프라 분산 스토리지 병렬 저장 워커 체크포인트 "
+        "checkpointing checkpoint distributed storage 복구 재개 "
         "docs documentation 문서 관리 정본 설계 문서 정합성 "
         "PR issue 코드 리뷰 일정 관리 문서 파일 시트 브라우저 탭 "
         "Sigma NeuVector CVE cvelistV5 Linux 서버 보안 점검 비밀 유출 커밋 이력 "
