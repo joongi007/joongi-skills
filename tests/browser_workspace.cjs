@@ -105,9 +105,16 @@ async function main() {
   assert(await accept.isDisabled());
   await page.getByLabel('변경 범위와 실행 권한을 확인했습니다.').check();
   await accept.click();
-  await accept.waitFor({ state: 'detached' });
+  await accept.waitFor({ state: 'detached', timeout: 6000 }).catch(async (e) => {
+    console.error(await page.locator('#notice').innerText());
+    throw e;
+  });
   assert.equal(
-    (await mcp('hub_workspace_configure', { proposal_id: proposal.proposal_id })).status,
+    (
+      await mcp('hub_workspace_configure', {
+        proposal_id: proposal.proposal_id,
+      })
+    ).status,
     'accepted',
   );
   assert.equal((await mcp('hub_workspace_status', {})).presets.length, 3);
@@ -135,6 +142,27 @@ async function main() {
     .click();
   await page.locator(`[data-job="${submitted.id}"]`).getByText('취소됨', { exact: true }).waitFor();
   assert.equal((await mcp('hub_workspace_status', { id: submitted.id })).state, 'cancelled');
+  const mod = await mcp('hub_module_propose', {
+    module: 'observability',
+    enabled: true,
+  });
+  assert.equal(mod.status, 'pending');
+  await settings.click();
+  await accept.waitFor();
+  await page.getByLabel('변경 범위와 실행 권한을 확인했습니다.').check();
+  await accept.click();
+  await accept.waitFor({ state: 'detached', timeout: 6000 }).catch(async (e) => {
+    console.error(await page.locator('#notice').innerText());
+    throw e;
+  });
+  assert.equal((await mcp('hub_workspace_capacity', {})).modules.observability.enabled, true);
+  await page.getByText('실측 통계와 공용 서비스', { exact: true }).click();
+  await page.getByText('자원 실측 · 켜짐', { exact: true }).waitFor();
+  if (process.env.JOONGI_MONITOR_CAPTURE)
+    await page
+      .locator('.workspace-panel details[open]')
+      .first()
+      .screenshot({ path: process.env.JOONGI_MONITOR_CAPTURE });
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: '프로젝트 자료', exact: true }).click();
   await page.getByLabel('보내는 프로젝트').waitFor();

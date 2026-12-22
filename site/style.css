@@ -388,3 +388,94 @@ footer {
     scroll-behavior: auto;
   }
 }
+
+.walkthrough {
+  min-inline-size: 0;
+  margin: 0;
+  padding: clamp(14px, 3vw, 28px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.walkthrough legend {
+  font-weight: 650;
+  font-size: 0.9rem;
+  color: var(--muted);
+  padding: 0 0.5rem;
+}
+.walkthrough input {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.walkthrough label {
+  cursor: pointer;
+  text-align: center;
+  padding: 10px 0;
+  font-size: 0.95rem;
+  border-bottom: 2px solid var(--border);
+}
+.walkthrough input:checked + label {
+  color: var(--accent);
+  font-weight: 700;
+  border-color: currentColor;
+}
+.walkthrough input:focus-visible + label {
+  outline: 2px solid var(--accent);
+}
+.walkthrough svg,
+.scene {
+  grid-column: 1 / -1;
+}
+.walkthrough svg {
+  width: 100%;
+  color: var(--accent);
+  margin: 16px 0;
+}
+.trail {
+  stroke-dasharray: 0 100;
+}
+#review:checked ~ svg .trail {
+  stroke-dasharray: 50 100;
+}
+#report:checked ~ svg .trail {
+  stroke-dasharray: 100 100;
+}
+.scene {
+  display: none;
+  padding: 16px;
+  background: var(--bg);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+}
+.scene p {
+  margin: 6px 0 12px;
+  color: var(--muted);
+}
+.scene a {
+  font-size: 0.9rem;
+}
+#ask:checked ~ .request,
+#review:checked ~ .review,
+#report:checked ~ .report {
+  display: block;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .trail {
+    transition: stroke-dasharray 0.35s ease;
+  }
+  .scene:not(.request) {
+    animation: appear 0.22s ease-out;
+  }
+}
+@keyframes appear {
+  from {
+    opacity: 0.3;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}

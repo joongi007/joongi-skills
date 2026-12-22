@@ -100,3 +100,64 @@
     padding-bottom: 10px;
   }
 }
+
+.guide-example {
+  display: none;
+  grid-column: 1 / -1;
+  margin: 0 0 24px;
+  color: var(--muted);
+  font-size: 0.95rem;
+}
+.guide-example img {
+  width: 100%;
+  height: auto;
+  display: block;
+  box-sizing: border-box;
+  padding: 12px;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.examples {
+  min-width: 0;
+  padding: 0;
+  margin: 0;
+  border: none;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.examples legend {
+  font-weight: 700;
+  padding: 0;
+}
+.examples input {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.examples label {
+  text-align: center;
+  border-bottom: 2px solid var(--line);
+  padding: 10px 0;
+  cursor: pointer;
+}
+.examples input:checked + label {
+  color: var(--accent);
+  font-weight: 700;
+  border-color: currentColor;
+}
+.examples input:focus-visible + label {
+  outline: 2px solid var(--accent);
+}
+.guide-example figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 14px 0;
+}
+#see-search:checked ~ .show-search,
+#see-servers:checked ~ .show-servers,
+#see-monitor:checked ~ .show-monitor {
+  display: block;
+}

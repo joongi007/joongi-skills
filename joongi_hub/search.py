@@ -74,8 +74,14 @@ def validate(query, mode, match, limit, detail, kind, server):
         raise RpcError(-32602, "Use keyword/literal/regex mode and any/all keyword matching")
     if type(limit) is not int or not 1 <= limit <= 100:
         raise RpcError(-32602, "Search limit must be an integer from 1 to 100")
-    if detail not in ("summary", "full") or kind not in ("all", "skill", "tool", "server"):
-        raise RpcError(-32602, "Use summary/full detail and all/skill/tool/server kind")
+    if detail not in ("summary", "full") or kind not in (
+        "all",
+        "skill",
+        "local_skill",
+        "tool",
+        "server",
+    ):
+        raise RpcError(-32602, "Use summary/full detail and all/skill/local_skill/tool/server kind")
     if server is not None and (not isinstance(server, str) or len(server) > 48):
         raise RpcError(-32602, "Server filter must be a server ID")
 
@@ -149,7 +155,10 @@ def rank(
     size = 0
     for document in documents:
         value = document.value
-        if kind != "all" and value["kind"] != kind:
+        if kind == "local_skill":
+            if value["kind"] != "skill" or "server" in value:
+                continue
+        elif kind != "all" and value["kind"] != kind:
             continue
         if server is not None and value.get("server") != server:
             continue

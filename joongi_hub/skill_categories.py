@@ -10,10 +10,19 @@ BUILTIN_CATEGORIES = {
     "building-procedural-3d": ("design", "development"),
 }
 BUILTIN_SEARCH_ALIASES = {
+    "engineering-playbook": (
+        "docs documentation 문서 관리 정본 설계 문서 정합성 "
+        "PR issue 코드 리뷰 일정 관리 문서 파일 시트 브라우저 탭 "
+        "Sigma NeuVector CVE cvelistV5 Linux 서버 보안 점검 비밀 유출 커밋 이력 "
+        "Semgrep Gitleaks Trivy Cloudflare security-audit-skill 보안 검수"
+    ),
+    "usual-korean": ("메일 이메일 email 문구",),
     "development-workflows": (
-        "LLM Wiki provenance session history long-term memory resume handoff "
+        "notes 메모 노트 세션 기록 LLM Wiki provenance session history "
+        "long-term memory resume handoff "
         "위키 전략 세션 출처 장기 기억 기존 작업 이어서 재개 설계 이유 배경 설계했지 "
-        "media 미디어 영상 동영상 음향 효과음 편집 자막 전사 video audio sound subtitles "
+        "media 미디어 인터뷰 장면 타임스탬프 transcript timestamp interview scenes captions "
+        "영상 동영상 음향 효과음 편집 자막 전사 video audio sound subtitles "
         "Agent-Reach yt-dlp claude-video earshot OpenMontage "
         "professional toolkits delegation 툴킷 직군 하위 작업자 "
         "Blender 블렌더 블랜더 Maya 마야 Houdini 후디니 3ds Max modeling glTF 모델링 "

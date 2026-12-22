@@ -125,6 +125,8 @@ Hub 선택과 에이전트의 native 설치는 별개입니다. native 기본 �
 
 ## 기여와 배포
 
+[스킬 기여 안내](CONTRIBUTING.md) · [선택 기능과 공용 DB](site/docs/modules.md)
+
 [개발 절차](docs/development/00-index.md) · [테스트 준비와 검증](docs/development/02-quality.md) ·
 [스킬 작성](docs/skill-authoring.md) · [Pages 배포](docs/installation/02-github-pages.md).
 

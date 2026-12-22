@@ -68,8 +68,63 @@ class CatalogSearchTests(unittest.TestCase):
         )
         self.hub.clients["docs"] = self.client
 
+    def test_local_skill_filter_excludes_connected_remote_skills(self):
+        self.client.skill_entries = [
+            {
+                "frontmatter": {"name": "notes", "description": "notes"},
+                "uri": "skill://notes",
+            }
+        ]
+        combined = self.hub.search("notes", kind="skill")
+        self.assertIn("docs__notes", [i["name"] for i in combined])
+        local = self.hub.search("notes", kind="local_skill")
+        self.assertEqual(local[0]["name"], "development-workflows")
+        self.assertTrue(all(i["kind"] == "skill" and "server" not in i for i in local))
+        self.assertIn("kind=local_skill", self.hub.session_instructions())
+
+    def test_local_document_terms_are_not_remote_service_names(self):
+        from scripts.evaluate_hub import PROVIDERS
+
+        for name in PROVIDERS:
+            self.hub.register({"id": name, "transport": "stdio", "command": sys.executable})
+        with patch.object(self.hub, "probe", side_effect=AssertionError("unexpected connection")):
+            for query, expected in (
+                ("notes", "development-workflows"),
+                ("docs", "engineering-playbook"),
+                ("PR", "engineering-playbook"),
+                ("issue", "engineering-playbook"),
+                ("파일", "engineering-playbook"),
+                ("시트", "engineering-playbook"),
+                ("일정", "engineering-playbook"),
+                ("이메일", "usual-korean"),
+                ("색상", "applying-design-systems"),
+                ("브라우저 탭", "engineering-playbook"),
+                ("아키텍처", "engineering-playbook"),
+            ):
+                self.assertEqual(self.hub.search(query, kind="local_skill")[0]["name"], expected)
+            self.assertEqual(self.hub.search("notion", kind="server")[0]["name"], "notion")
+            for server in PROVIDERS:
+                with self.subTest(server=server):
+                    names = [r["name"] for r in self.hub.search(server, kind="server")]
+                    self.assertIn(server, names)
+                    self.assertNotIn(server, self.hub.clients)
+        self.assertIn("Notes does not imply Notion", self.hub.session_instructions())
+
     def test_security_guidance_is_discoverable_without_a_codex_mcp_server(self):
-        for query in ("codex", "security", "Codex Security", "보안 검수"):
+        for query in (
+            "codex",
+            "security",
+            "Codex Security",
+            "보안 검수",
+            "Gitleaks",
+            "Trivy",
+            "Semgrep",
+            "Sigma",
+            "NeuVector",
+            "cvelistV5",
+            "Linux 서버 보안",
+            "security-audit-skill",
+        ):
             with self.subTest(query=query):
                 results = self.hub.search(query)
                 self.assertTrue(

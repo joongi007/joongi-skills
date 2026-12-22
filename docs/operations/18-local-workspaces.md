@@ -205,3 +205,13 @@ PV의 읽기 권한이 필요합니다. Hub와 노드가 같은 로컬 파일시
 [kubeconfig 신뢰 경계](https://kubernetes.io/docs/concepts/configuration/organize-cluster-access-kubeconfig/) ·
 [Kubernetes 자원 요청과 제한](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/) ·
 [WSL에서 GPU 관측하기](../../skills/engineering-playbook/references/wsl-development.md#wsl에서-gpu-관측하기)
+
+## 선택형 모듈과 운영 경계
+
+[화면과 요청 예시](../../site/docs/modules.md)에서 공용 정책 변경, 포트와 DB 준비 순서를 확인합니다. 정책 키 `observability`, `infrastructure`, `routing`은 모두 기본 false입니다. `hub_module_propose`는 프로젝트에서 호출해도 공용 설정에 제안만 만듭니다. 소유자 검토 전에는 변경되지 않습니다.
+
+- Compose의 `host_port: "auto"`는 Docker가 루프백에 동적으로 할당합니다. `hostname: "shop.localhost"`는 표시할 주소입니다.
+- 공유 Compose 서비스의 `share_with`에는 프로젝트 ID 배열을 넣습니다. 승인 시 경로도 고정합니다. 일반 서비스의 계정과 접근 정책은 직접 준비합니다. DB 템플릿은 `database`를 `postgres17` 또는 `valkey8`로 지정하고 단일 `db` 구성요소에 각각 5432와 `/var/lib/postgresql/data`, 6379와 `/data`를 사용합니다. 허용된 프로젝트만 임대합니다. 중지 시 데이터를 지우지 않습니다.
+- 작업 관리자 실행 중에는 종료 후 7일이 지난 작업과 오래된 기록을 정리합니다. 종료 기록은 최대 512개이며 작업당 최근 720개 측정값을 보관합니다. 작업 관리자가 꺼져 있으면 다음 처리 시 정리합니다.
+- 동일한 프로젝트 경로·구성 이름의 최근 16개 실행 중 7일 이내 동일 설정만 집계합니다. CPU 표본 10개와 전체 표본 12개 미만, 실패·CPU 제한·메모리 상한 90% 도달 시 추천을 보류합니다. CPU는 P95 × 1.25와 관측 최대 중 큰 값을 100m 단위로 올리고 메모리는 관측 최대 × 1.3을 64 MiB 단위로 올립니다. 상한은 사용자가 승인한 값입니다.
+- 단일 Compose 구성에 `adaptive: true`를 명시할 때만 실행 직전에 권장량을 적용합니다. 스케줄러는 등록 상한으로 보수적으로 접수합니다. 일반 JVM은 힙 외에도 메모리를 사용합니다. 고정 힙이나 최소 자원 요구가 있으면 자동 조정을 끄세요.

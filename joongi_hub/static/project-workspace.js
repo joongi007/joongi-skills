@@ -37,6 +37,8 @@ window.createProjectViews = ({
       cancelled: '취소됨',
     };
     const reasons = {
+      module_disabled: '필요한 모듈이 꺼져 있습니다.',
+      lease_released: '공유 서비스 사용이 끝났습니다.',
       awaiting_worker: '작업 관리자가 아직 접수하지 않았습니다.',
       paused_by_owner: '사용자가 새 작업 실행을 일시 중지했습니다.',
       windows_capacity_unknown: 'Windows 드라이브 또는 호스트 상태를 확인할 수 없습니다.',
@@ -141,6 +143,176 @@ window.createProjectViews = ({
     ].filter(Boolean);
   }
 
+  function monitorPanel() {
+    const scope = getProfile();
+    const body = el('div', { class: 'workspace-editor' });
+    const panel = el(
+      'details',
+      { class: 'task-details' },
+      el('summary', {}, '실측 통계와 공용 서비스'),
+      body,
+    );
+    const endpoint = '/api/v1/workspace/monitor';
+    const flags = {
+      insufficient_samples: '측정값 부족',
+      failed_run: '실패 이력 있음',
+      cpu_throttled: 'CPU 제한 발생',
+      memory_pressure: '메모리 여유 부족',
+      memory_growth: '메모리 최저치가 계속 증가함',
+    };
+    const names = {
+      memory_mib: '메모리 (MiB)',
+      cpu_millicores: 'CPU (m)',
+      read_kib_s: '읽기 (KiB/s)',
+      write_kib_s: '쓰기 (KiB/s)',
+      throttled_periods: 'CPU 제한 횟수',
+    };
+    let generation = 0;
+    async function refresh() {
+      const id = ++generation;
+      const data = await api(endpoint);
+      if (id !== generation || scope !== getProfile() || !panel.open) return;
+      body.replaceChildren(
+        button('통계 새로고침', () => run(refresh), 'small'),
+        el(
+          'p',
+          { class: 'hint' },
+          '설정과 제안에서 공용 모듈을 켜세요. 현재 Hub 프로세스와 실행 중인 Compose 작업을 측정합니다. JVM 힙과 컨테이너 메모리는 다릅니다.',
+        ),
+      );
+      const growthNote = (growth) =>
+        el(
+          'p',
+          { class: 'hint' },
+          '20분간 5분 단위 최저치가 ' +
+            growth.floor_mib.join(' → ') +
+            ' MiB로 올랐습니다. 누수로 단정하기 전에 부하와 캐시 변화를 확인하세요.',
+        );
+      if (data.hub_memory) {
+        body.append(
+          el('strong', {}, '현재 Hub 프로세스 · RSS ' + data.hub_memory.rss_mib + ' MiB'),
+        );
+        if (data.hub_memory.growth) body.append(growthNote(data.hub_memory.growth));
+      }
+      const moduleNames = {
+        observability: '자원 실측',
+        routing: '자동 포트',
+        infrastructure: '공용 인프라',
+      };
+      const modules = el('div', { class: 'module-summary' });
+      body.append(modules);
+      for (const [name, info] of Object.entries(data.modules)) {
+        modules.append(
+          el(
+            'details',
+            {},
+            el('summary', {}, moduleNames[name] + ' · ' + (info.enabled ? '켜짐' : '꺼짐')),
+            el('p', {}, info.impact),
+          ),
+        );
+      }
+      for (const service of data.services) {
+        const lease = async (action) => {
+          if (scope !== getProfile()) return;
+          await api('/api/v1/workspace/lease', {
+            method: 'POST',
+            body: JSON.stringify({ service: service.service, action }),
+          });
+          await refresh();
+        };
+        body.append(
+          el(
+            'section',
+            { class: 'connection' },
+            el('h3', {}, service.service + ' · ' + service.state),
+            (service.endpoints || []).map((value) => el('code', {}, value)),
+            service.expires
+              ? el('p', {}, '사용 기한 ' + new Date(service.expires * 1000).toLocaleString())
+              : null,
+            button(
+              service.expires ? '30분 연장' : '30분 사용',
+              () => run(() => lease('acquire')),
+              'small',
+            ),
+            service.expires
+              ? button('사용 종료', () => run(() => lease('release')), 'small')
+              : null,
+          ),
+        );
+      }
+      const sampled = data.insights.filter((item) => item.samples);
+      if (data.insights.length && !sampled.length)
+        body.append(
+          el(
+            'p',
+            {},
+            '측정값이 없습니다. 작업 관리자와 Compose 서비스를 실행한 뒤 통계를 새로고침하세요.',
+          ),
+        );
+      for (const item of sampled) {
+        const card = el(
+          'section',
+          { class: 'connection' },
+          el('h3', {}, item.profile + ' / ' + item.preset + ' · ' + item.samples + '회 측정'),
+          el('p', {}, '설정 상한 · ' + jobResources(item.limits)),
+          item.last_sample
+            ? el('small', {}, '최근 측정 ' + new Date(item.last_sample * 1000).toLocaleString())
+            : null,
+        );
+        if (item.growth) card.append(growthNote(item.growth));
+        for (const [key, stats] of Object.entries(item.stats)) {
+          card.append(
+            el(
+              'div',
+              { class: 'workspace-stat' },
+              el('strong', {}, names[key] || key),
+              item.limits[key]
+                ? el('meter', {
+                    min: 0,
+                    max: item.limits[key],
+                    value: stats.p95,
+                    'aria-label': names[key] + ' P95',
+                  })
+                : null,
+              el(
+                'span',
+                {},
+                '최소 ' +
+                  stats.min +
+                  ' · 평균 ' +
+                  stats.mean +
+                  ' · P50 ' +
+                  stats.p50 +
+                  ' · P95 ' +
+                  stats.p95 +
+                  ' · 최대 ' +
+                  stats.max,
+              ),
+            ),
+          );
+        }
+        card.append(
+          el(
+            'p',
+            {},
+            item.recommended
+              ? '다음 실행 권장량 · ' + jobResources(item.recommended)
+              : '추천 보류 · ' + item.flags.map((f) => flags[f] || f).join(', '),
+          ),
+        );
+        body.append(card);
+      }
+    }
+    panel.addEventListener('toggle', () => {
+      if (panel.open) run(refresh);
+      else {
+        generation++;
+        body.replaceChildren();
+      }
+    });
+    return panel;
+  }
+
   function settingsPanel() {
     const scope = getProfile();
     const global = scope === 'global';
@@ -165,6 +337,8 @@ window.createProjectViews = ({
         });
         if (scope !== getProfile()) return;
         await load();
+        panel.open = false;
+        body.replaceChildren();
         showNotice(decision === 'reject' ? '제안을 거절했습니다.' : '설정을 저장했습니다.');
       };
       body.replaceChildren(
@@ -224,12 +398,20 @@ window.createProjectViews = ({
         );
       }
       const field = (label, value, type = 'text') => {
-        const input = el('input', { type, 'aria-label': label, value: String(value) });
+        const input = el('input', {
+          type,
+          'aria-label': label,
+          value: String(value),
+        });
         grid.append(el('label', {}, label, input));
         return input;
       };
       const grid = el('div', { class: 'workspace-fields' });
-      const json = el('textarea', { 'aria-label': '설정 JSON', rows: 12, spellcheck: 'false' });
+      const json = el('textarea', {
+        'aria-label': '설정 JSON',
+        rows: 12,
+        spellcheck: 'false',
+      });
       const advanced = el('details', {}, el('summary', {}, '설정 JSON 직접 편집'), json);
       const save = button(
         '설정 저장',
@@ -254,7 +436,26 @@ window.createProjectViews = ({
         const auto = el('input', { type: 'checkbox' });
         auto.checked = policy.auto_worker;
         grid.append(el('label', {}, auto, ' 작업 접수 시 관리자 자동 시작'));
+        const modules = [
+          ['observability', '자원 실측', 'Compose 작업의 CPU·메모리·디스크 I/O를 측정합니다.'],
+          [
+            'routing',
+            '자동 포트와 로컬 도메인',
+            '같은 컴퓨터의 다른 프로세스도 접속할 수 있습니다.',
+          ],
+          [
+            'infrastructure',
+            '공용 인프라',
+            '허용한 프로젝트가 서비스를 함께 실행합니다. 끄면 임대 작업을 정리합니다.',
+          ],
+        ].map(([key, label, hint]) => {
+          const check = el('input', { type: 'checkbox', 'aria-label': label });
+          check.checked = !!policy[key];
+          grid.append(el('label', {}, check, ' ' + label, el('small', {}, hint)));
+          return [key, check];
+        });
         const update = () => {
+          for (const [key, check] of modules) policy[key] = check.checked;
           for (const [key, input] of inputs) policy[key] = Number(input.value);
           policy.auto_worker = auto.checked;
           json.value = pretty({ policy });
@@ -284,12 +485,44 @@ window.createProjectViews = ({
         const memory = field('메모리 (MiB)', 512, 'number');
         const command = field('명령 배열 (비우면 이미지 기본 명령)', '');
         command.placeholder = '["/app/server"]';
+        const port = field('컨테이너 포트 (선택)', '', 'number');
+        const hostname = field('로컬 도메인 (선택)', '');
+        hostname.placeholder = 'app.localhost';
+        const engine = el(
+          'select',
+          { 'aria-label': '공유 DB' },
+          el('option', { value: '' }, '일반 구성'),
+          el('option', { value: 'postgres17' }, 'PostgreSQL 17'),
+          el('option', { value: 'valkey8' }, 'Valkey 8'),
+        );
+        grid.append(el('label', {}, '공유 DB', engine));
+        const peers = field('함께 쓸 프로젝트 ID (쉼표로 구분)', '');
+        const adaptive = el('input', { type: 'checkbox' });
+        grid.append(el('label', {}, adaptive, ' 실측 권장량으로 실행'));
+        engine.addEventListener('change', () => {
+          if (engine.value) {
+            kind.value = 'service';
+            image.value =
+              engine.value === 'postgres17' ? 'postgres:17-alpine' : 'valkey/valkey:8-alpine';
+            port.value = engine.value === 'postgres17' ? '5432' : '6379';
+            hostname.value = '';
+            command.value = '';
+          }
+          update();
+        });
         function update() {
           const unit = {
             image: image.value.trim(),
             cpu_millicores: Number(cpu.value),
             memory_mib: Number(memory.value),
           };
+          if (port.value) {
+            unit.port = Number(port.value);
+            unit.host_port = 'auto';
+          }
+          if (hostname.value.trim()) unit.hostname = hostname.value.trim();
+          if (engine.value)
+            unit.data = engine.value === 'postgres17' ? '/var/lib/postgresql/data' : '/data';
           if (command.value.trim()) {
             try {
               unit.command = JSON.parse(command.value);
@@ -303,7 +536,12 @@ window.createProjectViews = ({
               [name.value.trim()]: {
                 backend: 'compose',
                 kind: kind.value,
-                components: { app: unit },
+                components: engine.value ? { db: unit } : { app: unit },
+                ...(engine.value ? { database: engine.value } : {}),
+                ...(peers.value.trim()
+                  ? { share_with: peers.value.split(',').map((v) => v.trim()) }
+                  : {}),
+                ...(adaptive.checked ? { adaptive: true } : {}),
               },
             },
           });
@@ -313,7 +551,9 @@ window.createProjectViews = ({
           grid.hidden = !!choose.value;
           advanced.open = !!choose.value;
           if (choose.value)
-            json.value = pretty({ presets: { [choose.value]: presets[choose.value] } });
+            json.value = pretty({
+              presets: { [choose.value]: presets[choose.value] },
+            });
           else update();
         });
         update();
@@ -328,7 +568,7 @@ window.createProjectViews = ({
           { class: 'hint' },
           global
             ? '고급 설정에서 WSL 드라이브와 디스크 정책을 지정할 수 있습니다.'
-            : '간편 입력은 Docker Compose를 사용합니다. 포트·볼륨·k3s는 JSON에서 지정하세요. 비밀번호와 토큰은 입력하지 마세요.',
+            : '포트를 입력하면 자동으로 배정합니다. 공유 DB는 공용 인프라와 자동 포트를 켜고 로컬 이미지 태그를 확인하세요. 비밀번호와 토큰은 입력하지 마세요.',
         ),
         advanced,
         save,
@@ -421,6 +661,14 @@ window.createProjectViews = ({
       { class: 'section workspace-panel' },
       el('h2', {}, '로컬 개발 환경과 작업'),
       settingsPanel(),
+      monitorPanel(),
+      scope !== 'global' && !work.policy?.auto_worker
+        ? el(
+            'p',
+            { class: 'hint' },
+            '자동 시작이 꺼져 있습니다. 대기열을 처리하려면 공용 설정에서 자동 시작을 켜거나 joongi-hub workspace worker를 실행하세요.',
+          )
+        : null,
       scope !== 'global' && names.length
         ? el('div', { class: 'form-actions' }, preset, reason, submit)
         : null,

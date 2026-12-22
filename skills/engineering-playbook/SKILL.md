@@ -1,6 +1,6 @@
 ---
 name: engineering-playbook
-description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. Rust·Python·Go·Java·C/C++·C#·JS/TS 린트·포맷과 빌드·타입 검사, Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Redis·Valkey·Kafka ACL, 저장 암호화·TDE·KMS·Secret Manager·키 회전·자격 일괄 폐기·양자내성암호(PQC), CloudNativePG(CNPG)·Kubernetes SSO·kubeconfig·RBAC, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. FastAPI·SQLAlchemy, React·TypeScript, Java·Actuator, Valkey·Sentinel·PostgreSQL 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
+description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이드다. docs와 notes의 구분은 references/documentation-testing.md를 읽는다. Rust·Python·Go·Java·C/C++·C#·JS/TS 린트·포맷과 빌드·타입 검사, Codex Security·Claude /security-review, Zero Trust·탐지·복구, API key·JWT/JWKS·BFF/TMB, ReDoS·이미지 압축 폭탄, 문서·테스트 품질, 아키텍처·디자인 패턴·공통 코어·비동기 작업·캐시, DB 설계·RLS·테넌트 격리·EXPLAIN·인덱스·삭제 정책, Redis·Valkey·Kafka ACL, 저장 암호화·TDE·KMS·Secret Manager·키 회전·자격 일괄 폐기·양자내성암호(PQC), CloudNativePG(CNPG)·Kubernetes SSO·kubeconfig·RBAC, Keycloak·OpenFGA, WSL·VHDX 용량 회수, HA·네트워크·DB 복구를 다룬다. FastAPI·SQLAlchemy, React·TypeScript, Java·Actuator, Valkey·Sentinel·PostgreSQL 예시는 해당 스택에서만 적용한다. 기존 프로젝트의 계약을 우선하며 개인 패턴·도구를 강제하지 않는다.
 ---
 
 # 엔지니어링 가이드
@@ -48,7 +48,7 @@ description: 구현·설계·리뷰·테스트·운영과 보안 검수 가이�
 | Zero Trust·host 침해·MSA/mTLS, 보안 헤더·CSP·비밀·공급망·백업 | `references/security-ops.md` |
 | 기술 도입·배포 전 취약점 확인, 30일 경과 시 전체 스택 재점검·중대 취약점 대응 | `references/vulnerability-management.md` |
 | nginx 보안 공지·수정 버전·배포판 backport 확인 | `references/nginx-security.md` |
-| Codex Security·Claude /security-review 등 에이전트 개발 보안 검수 | `references/agent-security-review.md` |
+| 보안 도구 추천·검수 범위 선택, Gitleaks·Semgrep·Trivy·Codex Security·Claude /security-review | `references/agent-security-review.md` |
 | 침해 탐지·알림·자동 차단·격리·키 폐기·복구·훈련 | `references/incident-response.md` |
 | Java·Spring Boot Actuator, heapdump·관리 endpoint·JMX 노출 | `references/java-actuator.md` |
 | 요청 컨텍스트 정리, ThreadLocal·async 전파, 메모리 비밀·core/heap dump | `references/memory-secrets.md` |

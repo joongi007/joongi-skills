@@ -103,6 +103,99 @@ class WorkspaceTests(unittest.TestCase):
     def run_tick(self, **capacity):
         tick(self.workspace, self.runtime, sample(**capacity))
 
+    def test_modules_readonly_discovery_and_owner_consent(self):
+        from joongi_hub import workspace_settings as settings
+
+        hub = self.hub.scoped("alpha")
+
+        def call(name, **kwargs):
+            return json.loads(hub.invoke(name, kwargs)["content"][0]["text"])
+
+        tools = {t["name"]: t for t in hub.tools()}
+        for name in ("hub_workspace_capacity", "hub_list_servers", "hub_read_skill", "hub_status"):
+            self.assertTrue(tools[name]["annotations"]["readOnlyHint"])
+        self.assertNotIn("hub_workspace_insights", tools)
+        self.assertFalse(call("hub_workspace_capacity")["modules"]["observability"]["enabled"])
+        proposal = call("hub_module_propose", module="observability", enabled=True)
+        self.assertEqual(proposal["status"], "pending")
+        self.assertFalse(call("hub_workspace_capacity")["modules"]["observability"]["enabled"])
+        with self.assertRaises(RpcError):
+            call("hub_module_propose", module="observability", enabled=True, decision="accept")
+        with self.assertRaises(RpcError):
+            call("hub_module_propose", module="auto_worker", enabled=True)
+        current = settings.owner(self.workspace, None)
+        settings.owner(
+            self.workspace,
+            None,
+            dict(decision="accept", revision=current["revision"], id=proposal["proposal_id"]),
+        )
+        self.assertEqual(
+            call("hub_module_propose", proposal_id=proposal["proposal_id"])["status"], "accepted"
+        )
+        self.assertEqual(call("hub_workspace_insights"), [])
+        self.assertIn("hub_workspace_insights", {t["name"] for t in hub.tools()})
+        with self.assertRaises(RpcError):
+            call("hub_workspace_capacity", change={})
+
+    def test_shared_lease_and_auto_port(self):
+        dev = self.config["presets"]["dev"]
+        dev["share_with"] = ["beta"]
+        dev["components"]["web"].update(host_port="auto", hostname="test.localhost")
+        self.workspace.configure(self.a, self.config)
+
+        def request(project, action="acquire"):
+            return self.workspace.lease(project, "alpha/dev", action)
+
+        with self.assertRaises(RpcError):
+            request(self.b)
+        self.workspace.apply_policy(dict(infrastructure=True, routing=True))
+        with self.assertRaises(RpcError):
+            request(self.a)
+        self.assertEqual(request(self.b)["state"], "queued")
+        self.runtime.ports = lambda job: {"web": 15499}
+        self.run_tick()
+        self.run_tick()
+        self.assertEqual(request(self.b)["endpoints"], ["test.localhost:15499"])
+        self.assertEqual(len(self.runtime.started), 1)
+        self.assertEqual(self.workspace.shared(self.b)[0]["service"], "alpha/dev")
+        self.assertNotIn("log", request(self.b))
+        self.assertEqual(request(self.b, "release")["state"], "released")
+        self.run_tick()
+        self.assertFalse(self.runtime.states)
+        request(self.b)
+        with patch("joongi_hub.workspace.time.time", return_value=time.time() + 1801):
+            self.run_tick()
+        self.assertFalse(self.runtime.states)
+
+    def test_measured_admission_and_failure_guard(self):
+        from joongi_hub.workspace_metrics import distribution, record
+
+        self.assertEqual(distribution(list(range(1, 101)))["p95"], 95)
+        self.config["presets"]["dev"]["adaptive"] = True
+        self.workspace.configure(self.a, self.config)
+        self.workspace.apply_policy({"observability": True})
+        first = self.workspace.submit(self.a, "dev")
+        self.workspace.stop(self.a, first["id"])
+        history = {}
+        for i in range(15):
+            record(
+                history,
+                dict(memory_mib=100, cpu=i * 50000000, group="g", time=time.time() - 15 + i),
+            )
+        with self.workspace.db() as db:
+            db.execute("UPDATE jobs SET state='stopped',started=created WHERE id=?", (first["id"],))
+            self.workspace.save(db, "stats:" + first["id"], history)
+        self.assertEqual(self.workspace.insights(self.a)[0]["recommended"]["memory_mib"], 192)
+        self.assertEqual(self.workspace.insights(self.b), [])
+        next_job = self.workspace.submit(self.a, "dev")
+        self.run_tick()
+        self.assertEqual(self.status(next_job)["allocation"]["memory_mib"], 192)
+        self.assertEqual(self.workspace.submit(self.a, "dev")["id"], next_job["id"])
+        self.runtime.states[next_job["id"]] = "failed"
+        self.run_tick()
+        self.run_tick()
+        self.assertIsNone(self.workspace.insights(self.a)[0]["recommended"])
+
     def test_owner_review_is_scoped_expiring_and_cannot_be_self_approved(self):
         from joongi_hub import workspace_settings as settings
 

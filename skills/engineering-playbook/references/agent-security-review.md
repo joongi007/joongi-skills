@@ -4,6 +4,15 @@
 Codex Security 등 전용 외부 검수를 모든 변경의 필수 단계로 만들지 않는다.** 사용자 지시와 해당 저장소의
 명시적 검수·배포 계약을 확인한다. 이 공통 스킬 자체는 모든 프로젝트의 출시 차단 정책이 아니다.
 
+## 목차
+
+- [먼저 검수 범위를 선택하기](#먼저-검수-범위를-선택하기)
+- [외부 검수 승인과 작업 완료를 분리하기](#외부-검수-승인과-작업-완료를-분리하기)
+- [도구 선택과 범위](#도구-선택과-범위)
+- [결과와 출시 판단](#결과와-출시-판단)
+- [공식 자료](#공식-자료)
+- [보안 도구 하나 고르기](#보안-도구-하나-고르기)
+
 ## 먼저 검수 범위를 선택하기
 
 | 변경 성격 | 기본 검수 | 전용 검수 판단 |
@@ -79,3 +88,25 @@ false positive(오탐 근거 있음)·unverified(판단 미완료)도 구분한�
 - [Codex Security](https://help.openai.com/en/articles/20001107-codex-security), [공식 CLI](https://learn.chatgpt.com/docs/security/cli/reference)
 - [Claude Code 보안 검수](https://support.anthropic.com/en/articles/11932705-automated-security-reviews-in-claude-code/)
 - [GitHub 보안 검사](https://docs.github.com/en/code-security/tutorials/secure-code-from-commit-to-production)
+
+## 보안 도구 하나 고르기
+
+추천만 요청받으면 가장 중요한 위험에 맞춰 **하나**를 고르고 선택 이유와 확인할 수 없는 범위를 함께 말한다.
+대상이 불명확하면 무엇을 보호하려는지 먼저 묻는다. 이미 같은 목적의 검증된 도구가 있다면 우선한다.
+여러 후보 비교는 요청이 있을 때 한다. 추천을 설치·실행·외부 전송 동의로 해석하지 않는다.
+공격 자동화나 실제 서비스 대상 시험은 이 목록에서 제외한다.
+
+| 확인할 대상 | 선택할 수 있는 도구 | 결과를 검토할 때 |
+|---|---|---|
+| 커밋 이력과 현재 작업 파일의 비밀 | [Gitleaks](https://github.com/gitleaks/gitleaks) | 이력과 미커밋 파일을 구분한다. 보고서에는 값을 가리고 실제 노출 시 자격 폐기와 재발급을 추적한다. |
+| 코드의 프로젝트 규칙 준수 | [Semgrep](https://github.com/semgrep/semgrep) | 검토한 로컬 규칙으로 권한 검사 누락 등 팀이 금지한 패턴을 확인한다. 적용 언어와 제외 경로를 기록한다. |
+| 배포 이미지·의존성·인프라 설정 | [Trivy](https://github.com/aquasecurity/trivy) | 이미지 digest, 적용한 검사 종류, DB 갱신 시점과 실제 배포 여부를 확인한다. |
+| 설계와 검토 범위 | [Cloudflare security-audit-skill](https://github.com/cloudflare/security-audit-skill) | 신뢰 경계와 검토 사각지대를 정리하는 방식을 참고한다. 별도 도구 설치나 외부 전송은 자동으로 수행하지 않는다. |
+| 로그 기반 탐지 규칙 | [Sigma](https://github.com/SigmaHQ/sigma) | 로그 원본과 필드 매핑, 정상 이벤트의 오탐을 확인한다. |
+| Kubernetes 런타임 | [NeuVector](https://github.com/neuvector/neuvector) | 운영 권한과 자원 비용을 검토하고 관측부터 시작한다. |
+| 공개 CVE 기록 | [cvelistV5](https://github.com/CVEProject/cvelistV5) | 기록을 공급자 공지와 대조한다. 설치 버전의 영향 여부는 별도로 판단한다. |
+| Linux 서버 설정 | [How To Secure A Linux Server](https://github.com/imthenachoman/How-To-Secure-A-Linux-Server) | 참고 자료다. 배포판과 버전에 맞는지 공식 문서로 확인한다. |
+
+도구 버전·출처와 규칙을 검토하고 실행 기록에는 검사 범위,
+실행하지 못한 항목과 이유를 남긴다. 규칙·취약점 DB 다운로드와 소스 업로드를 구분한다. 설치나 실행이
+불가능해도 수동 검토와 회귀 테스트를 계속한다. 각 결과는 해당 검사 범위에만 유효하다.
