@@ -1,6 +1,7 @@
 """Transport-independent hub services and feature-aware protocol adapter."""
 
 import base64
+import contextvars
 import copy
 import hashlib
 import json
@@ -49,6 +50,20 @@ INFO = {
         "development resources for the current profile."
     ),
 }
+CORE_TOOLS = frozenset(
+    {
+        "hub_search",
+        "hub_get_item",
+        "hub_read_skill",
+        "hub_call",
+        "hub_list_servers",
+        "hub_workspace_capacity",
+        "hub_workspace_submit",
+        "hub_workspace_status",
+        "hub_infra_lease",
+        "hub_connect",
+    }
+)
 HUB_INSTRUCTIONS = (
     "For 'check my Hub', docs or notes, search local skills first (kind=local_skill). "
     "For docs vs notes, use hub_read_skill(name='engineering-playbook', "
@@ -74,9 +89,11 @@ HUB_INSTRUCTIONS = (
     "For local ports, shared databases or resource monitoring, check hub_workspace_capacity first. "
     "Compose telemetry measures aggregate containers, not JVM heap or "
     "individual processes. Disabled modules are available by opt-in. "
-    "If disabled, explain the relevant module, cost, privacy and "
+    "Enable only needed modules listed in auto_enable via hub_module_propose. "
+    "For other disabled modules explain cost, privacy and "
     "alternatives. Ask whether the user wants it, then STOP. "
     "Only after consent use hub_module_propose and wait for owner review. "
+    "Do not infer Hub permissions from a client auto mode. "
     "Propose workspace setup with hub_workspace_configure. Only the user can apply it. "
     "Ask before changing project instructions. Open hub_open_settings when requested. "
     "If approval_required is returned, the tool is still pending. Check hub_approval_status "
@@ -84,8 +101,9 @@ HUB_INSTRUCTIONS = (
     "Wait for upstream results before making dependent calls."
 )
 WORKSPACE_INSTRUCTIONS = (
-    " For local services and tests, use hub_workspace_status then hub_workspace_submit "
-    "with an approved preset. Queued jobs have a wait reason."
+    " For dev/test requests first call hub_workspace_capacity. To use a service, "
+    "hub_workspace_submit the approved preset even for reuse. Poll by id. "
+    "Use returned endpoints, never guess ports or start another runtime."
 )
 CONTEXT_INSTRUCTIONS = (
     " Use hub_context_search and hub_context_read when the task needs missing context "
@@ -102,7 +120,9 @@ def text_result(value):
         "content": [
             {
                 "type": "text",
-                "text": value if isinstance(value, str) else json.dumps(value, ensure_ascii=False),
+                "text": value
+                if isinstance(value, str)
+                else json.dumps(value, ensure_ascii=False, separators=(",", ":")),
             }
         ]
     }
@@ -425,6 +445,14 @@ class Hub:
                 item.update(
                     protocol_version=client.version,
                     tools=client.tools,
+                    review_revision=self.tool_policy.review_revision(
+                        config, self.auth.consent_epoch(config)
+                    )
+                    if any(self.tool_policy.eligible(config, t) for t in client.tools)
+                    else None,
+                    auto_reads=[
+                        t["name"] for t in client.tools if self.tool_policy.eligible(config, t)
+                    ],
                     capabilities=client.capabilities,
                 )
             item["auth_status"] = self.auth.status(config)
@@ -506,6 +534,11 @@ class Hub:
 
     def session_instructions(self):
         instructions = HUB_INSTRUCTIONS
+        if self.catalog_preferences.get()["exposure"] == "compact":
+            instructions += (
+                " In compact mode find hidden Hub actions with hub_search(kind=tool), "
+                "hub_get_item for schema, then hub_call(name, arguments)."
+            )
         if self.workspace.enabled(self.project):
             instructions += WORKSPACE_INSTRUCTIONS
         if self.context_shares.received(self.project):
@@ -531,6 +564,21 @@ class Hub:
                     },
                 )
             )
+        if self.catalog_preferences.get()["exposure"] == "compact":
+            for tool in self.builtin_tools():
+                if tool["name"] not in CORE_TOOLS:
+                    documents.append(
+                        Document(
+                            {"kind": "tool", "server": "joongi-hub", **tool},
+                            {
+                                "name": tool["name"],
+                                "aliases": "",
+                                "description": tool["description"],
+                                "server": "joongi-hub",
+                                "parameters": parameter_text(tool["inputSchema"]),
+                            },
+                        )
+                    )
         for tool, keywords in self.scoped_tools():
             documents.append(
                 Document(
@@ -739,7 +787,12 @@ class Hub:
         item = candidates[0]
         if kind == "tool":
             if (
-                name in workspace_modules.TOOLS
+                (
+                    name.startswith("hub_")
+                    and item["server"] == "joongi-hub"
+                    and "inputSchema" in item
+                )
+                or name in workspace_modules.TOOLS
                 or name in WORKSPACE_TOOLS
                 or name in CONTEXT_TOOLS
                 or name == workspace_settings.TOOL
@@ -774,7 +827,7 @@ class Hub:
             # Optional diagnostics must never change the outcome of an actual call.
             pass
 
-    def tools(self):
+    def builtin_tools(self):
         tools = [
             {
                 "name": "hub_search",
@@ -887,7 +940,8 @@ class Hub:
             },
             {
                 "name": "hub_call",
-                "description": "Call a discovered tool by server__tool. "
+                "description": "Call a discovered hub_ action or server__tool. "
+                "Trusted reads can run automatically. Writes or unknown risks may need approval. "
                 "Ask first if the intended source is unclear.",
                 "inputSchema": {
                     "type": "object",
@@ -1154,8 +1208,13 @@ class Hub:
         # Forwarded reads, login polling and plans can have side effects.
         for tool in tools:
             tool.setdefault("annotations", {"readOnlyHint": tool["name"] == "hub_3d_review"})
-        # All transports share this original-metadata decision, before legacy task augmentation.
-        expose_all = self.catalog_preferences.get()["exposure"] == "all-native"
+        return tools
+
+    def tools(self):
+        mode = self.catalog_preferences.get()["exposure"]
+        compact = mode == "compact"
+        tools = [tool for tool in self.builtin_tools() if not compact or tool["name"] in CORE_TOOLS]
+        expose_all = mode == "all-native"
         for server_id, client in list(self.clients.items()):
             if client.version and self.catalog_server_enabled(client.config):
                 for tool in client.tools:
@@ -1197,7 +1256,9 @@ class Hub:
                     )
                     alias.setdefault("_meta", {}).setdefault("ui", {})["visibility"] = ["app"]
                     tools.append(alias)
-        tools.extend(tool for tool, _ in self.scoped_tools())
+        tools.extend(
+            tool for tool, _ in self.scoped_tools() if not compact or tool["name"] in CORE_TOOLS
+        )
         return tools
 
     def alias_matches(self, name):
@@ -1663,7 +1724,8 @@ class Hub:
                     error={"code": -32000, "message": "Hub is shutting down"},
                 )
                 raise RpcError(-32000, "Hub is shutting down")
-            worker = threading.Thread(target=work, daemon=True)
+            ctx = contextvars.copy_context()
+            worker = threading.Thread(target=ctx.run, args=(work,), daemon=True)
             self.task_threads.add(worker)
             worker.start()
         return task

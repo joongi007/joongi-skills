@@ -148,12 +148,13 @@ async function main() {
     .waitFor();
   await page.locator('label[for="review"]').click();
   assert(await page.locator('.scene.review').isVisible());
+  assert.match(await page.locator('.scene.review').innerText(), /usual-korean/);
   await page.keyboard.press('ArrowRight');
   assert(await page.locator('.scene.report').isVisible());
   assert.deepEqual(await page.locator('main h2').allTextContents(), [
     '기본으로 제공하는 것',
-    '개발 서버와 테스트를 한눈에',
     '설치하고 시작하기',
+    '개발 서버와 테스트를 한눈에',
   ]);
   assert(
     (await page.locator('#skills').innerText()).includes('외부 MCP 목록은 처음에 비어 있습니다.'),
@@ -161,6 +162,17 @@ async function main() {
   assert.equal(await page.locator('main').getByText('hub_search', { exact: false }).count(), 0);
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
+    const originalScroll = await page.evaluate(() => scrollY);
+    const origin = await page.locator('#skills').boundingBox();
+    for (const step of ['ask', 'review', 'report']) {
+      await page.locator('label[for="' + step + '"]').click();
+      const current = await page.locator('#skills').boundingBox();
+      const scroll = await page.evaluate(() => scrollY);
+      assert(
+        Math.abs(current.y + scroll - origin.y - originalScroll) < 1,
+        'Tour shifted the following section',
+      );
+    }
     assert.equal(
       await page.locator('html').evaluate((el) => el.scrollWidth > innerWidth),
       false,
@@ -177,6 +189,10 @@ async function main() {
     .click();
   await page.getByRole('heading', { name: 'Joongi Hub 문서', exact: true }).waitFor();
   const guide = page.locator('#guide-content');
+  assert(
+    (await guide.locator('#details').boundingBox()).y <
+      (await guide.locator('.examples').boundingBox()).y,
+  );
   await guide.locator('label[for="see-monitor"]').click();
   assert(await guide.locator('.show-monitor').isVisible());
   assert(!(await guide.locator('.show-search').isVisible()));

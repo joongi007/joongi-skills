@@ -488,6 +488,28 @@ class Handler(BaseHTTPRequestHandler):
                         body.get("scope", "once"),
                     ),
                 )
+            elif self.path == "/api/v1/permissions/auto":
+                if (
+                    set(body) != {"server", "tools", "profile", "revision"}
+                    or body["profile"] != hub.profile_id
+                    or not isinstance(body["server"], str)
+                ):
+                    raise RpcError(-32602, "현재 프로젝트와 연결을 확인하세요.")
+                client = hub.client(body["server"])
+                if not client or not client.version:
+                    raise RpcError(-32602, "서버를 연결한 뒤 다시 시도하세요.")
+                epoch = hub.auth.consent_epoch(client.config)
+                if body["revision"] != hub.tool_policy.review_revision(client.config, epoch):
+                    raise RpcError(-32602, "연결이나 계정이 변경됐습니다. 다시 확인하세요.")
+                self.send_data(
+                    200,
+                    hub.tool_policy.enable_reads(
+                        client.config,
+                        client.tools,
+                        body["tools"],
+                        epoch,
+                    ),
+                )
             elif self.path == "/api/v1/catalog/settings":
                 self.send_data(200, hub.configure_catalog(body))
             elif self.path == "/api/v1/workspace/lease":

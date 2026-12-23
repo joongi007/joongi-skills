@@ -37,6 +37,27 @@ let activeCall = null;
 let appView = null;
 let searchTimer;
 let catalogSearch = null;
+let searchOpen = false;
+function syncSearch() {
+  const ready = workspaceStatus === 'ready';
+  catalogSearch.hidden = !ready || !searchOpen;
+  $('#search-toggle').disabled = !ready;
+  $('#search-toggle').setAttribute('aria-expanded', String(!catalogSearch.hidden));
+}
+function showSearch(open) {
+  if (!catalogSearch || workspaceStatus !== 'ready') return;
+  searchOpen = open;
+  syncSearch();
+  if (open) {
+    catalogSearch.scrollIntoView({ block: 'nearest' });
+    $('input[type="search"]', catalogSearch).focus();
+  } else $('#search-toggle').focus();
+}
+function expandMenu(open) {
+  $('.nav').classList.toggle('expanded', open);
+  $('#menu-all').setAttribute('aria-expanded', String(open));
+  $('#menu-all').textContent = open ? '메뉴 접기' : '전체 메뉴';
+}
 let catalogProfile = '';
 let catalogGeneration = 0;
 let loadCounter = 0;
@@ -165,12 +186,17 @@ function navigate(view) {
     appView = null;
   }
   currentView = Object.hasOwn(labels, view) ? view : 'overview';
+  searchOpen = false;
+  expandMenu(false);
   location.hash = currentView;
+  window.scrollTo(0, 0);
   for (const node of document.querySelectorAll('[data-view]')) {
     if (node.dataset.view === currentView) node.setAttribute('aria-current', 'page');
     else node.removeAttribute('aria-current');
   }
   $('#crumb').textContent = labels[currentView];
+  if ($('.nav').contains(document.activeElement) && $('#menu-all').offsetWidth)
+    $('#menu-all').focus();
   render();
   if (currentView === 'connections' && workspaceStatus === 'ready') run(refreshApprovalPanel);
 }
@@ -284,7 +310,7 @@ function render() {
     catalogSearch = replacement;
     catalogProfile = activeProfile;
   }
-  catalogSearch.hidden = workspaceStatus !== 'ready' || ['tasks', 'context'].includes(currentView);
+  syncSearch();
   if (workspaceStatus !== 'ready') {
     renderedView = '';
     page.removeAttribute('data-profile');
@@ -420,7 +446,21 @@ function renderOverview() {
       ),
     );
   replacePage(
-    title('나의 도구를 연결하는 곳', '연결 상태를 확인하고 필요한 스킬과 도구를 찾으세요.'),
+    title(
+      '작업 공간',
+      activeProfile === 'global'
+        ? '공용 스킬과 연결 상태를 확인하세요.'
+        : '현재 프로젝트에서 사용할 수 있는 스킬과 연결입니다.',
+      button('에이전트 연결', () => navigate('settings'), 'primary'),
+    ),
+    state.approvals?.some((row) => row.status === 'pending')
+      ? el(
+          'section',
+          { class: 'attention-line' },
+          el('strong', {}, '검토할 도구 호출이 있습니다'),
+          button('승인 요청 보기', () => navigate('connections')),
+        )
+      : null,
     state.tasks.some((t) => ['working', 'input_required'].includes(t.status))
       ? el(
           'section',
@@ -433,7 +473,7 @@ function renderOverview() {
       ? el(
           'section',
           { class: 'attention-line' },
-          el('strong', {}, '연결 또는 로그인이 필요한 MCP가 있습니다'),
+          el('strong', {}, 'MCP 연결이나 로그인이 필요합니다'),
           button('연결 확인', () => navigate('connections')),
         )
       : null,
@@ -445,11 +485,11 @@ function renderOverview() {
             'div',
             {},
             el('div', { class: 'eyebrow' }, 'YOUR LOCAL WORKSPACE'),
-            el('h2', {}, '익숙한 에이전트에,', el('br'), '나의 작업 방식을.'),
+            el('h2', {}, '스킬부터 써 보세요'),
             el(
               'p',
               {},
-              '클라이언트는 Hub 하나에 연결합니다. 스킬은 지침을 제공하고, 연결된 MCP는 실제 작업을 수행합니다.',
+              '에이전트에서 “Hub에 있는 스킬을 보여 줘”라고 요청하세요. Notion이나 GitHub 자료도 쓸 때는 MCP를 추가하세요.',
             ),
             button(
               state.servers.length ? '연결 관리 →' : '첫 MCP 연결하기 →',
@@ -707,7 +747,7 @@ function hubSearch() {
   }
   const section = el(
     'section',
-    { class: 'hub-search', 'aria-label': '통합 검색' },
+    { id: 'universal-search', class: 'hub-search', 'aria-label': '통합 검색' },
     el(
       'div',
       { class: 'section-header' },
@@ -1070,6 +1110,7 @@ function renderCatalogSettings() {
       'select',
       { 'aria-label': '클라이언트 도구 노출' },
       el('option', { value: 'search-first' }, '검색 중심 (기본)'),
+      el('option', { value: 'compact' }, '간소화 · 핵심 도구와 Apps·Tasks만 표시'),
       el('option', { value: 'all-native' }, '연결된 전체 도구 직접 노출'),
     );
     exposure.value = draft.exposure || 'search-first';
@@ -1328,14 +1369,7 @@ function renderSkills() {
     [...state.skills, ...(remoteSkill ? [remoteSkill] : [])].some((s) => s.name === selectedSkill)
   )
     showSkill(selectedSkill, selectedPath);
-  else
-    $('#skill-detail').replaceChildren(
-      el(
-        'div',
-        { class: 'detail-placeholder' },
-        '왼쪽에서 스킬을 선택하면 지침을 읽을 수 있습니다.',
-      ),
-    );
+  else $('#skill-detail').hidden = true;
 }
 function renderSkillList() {
   const list = $('#skill-list');
@@ -1372,6 +1406,7 @@ async function showSkill(name, path = 'SKILL.md') {
   const id = ++skillCounter;
   const detail = $('#skill-detail');
   if (!detail) return;
+  detail.hidden = false;
   const skill = [...state.skills, ...(remoteSkill ? [remoteSkill] : [])].find(
     (s) => s.name === name,
   );
@@ -1507,16 +1542,24 @@ function renderConnections() {
   replacePage(
     title(
       'MCP 연결',
-      '등록한 서버에서 도구를 찾고, 연결 상태와 지원 기능을 확인하세요.',
+      state.servers.length
+        ? '등록 서버 ' + state.servers.length + '개 · 서버별로 연결을 확인하고 도구를 실행하세요.'
+        : '추천 서비스로 시작하거나 직접 서버를 등록하세요.',
       button('+ MCP 등록', openConnectionForm, 'primary'),
     ),
-    approvalPanel(),
-    recommendedConnections(),
-    connectionTransfer(),
     preserveEditor(el('div', { id: 'connection-form', hidden: true }), 'new-connection'),
-    el('div', { id: 'connections-list' }),
-    el('div', { id: 'call-area' }),
+    el(
+      'div',
+      { class: 'connection-stack' },
+      el('div', { id: 'pending-approvals' }),
+      recommendedConnections(),
+      el('div', { id: 'connections-list' }),
+      el('div', { id: 'call-area' }),
+      connectionTransfer(),
+      el('div', { id: 'approval-history' }),
+    ),
   );
+  placeApprovals();
   const list = $('#connections-list');
   if (!state.servers.length)
     list.replaceChildren(
@@ -1739,21 +1782,36 @@ async function refreshApprovalPanel() {
     return;
   state.approvals = approvals;
   state.permissions = permissions;
-  const previous = page.querySelector('[aria-label="도구 호출 승인"]');
-  if (previous) previous.replaceWith(approvalPanel());
+  placeApprovals();
+}
+function placeApprovals() {
+  const pending = $('#pending-approvals');
+  const history = $('#approval-history');
+  if (!pending || !history) return;
+  const target = state.approvals?.length ? pending : history;
+  const other = target === pending ? history : pending;
+  other.replaceChildren();
+  other.hidden = true;
+  target.hidden = false;
+  target.replaceChildren(approvalPanel());
 }
 function approvalPanel() {
   const rows = state.approvals || [];
   const grants = state.permissions || [];
   return el(
     'section',
-    { class: 'section', 'aria-label': '도구 호출 승인' },
+    {
+      class: 'section approval-panel' + (rows.length ? ' has-requests' : ''),
+      'aria-label': '도구 호출 승인',
+    },
     el('h2', {}, '도구 호출 승인'),
-    el(
-      'p',
-      {},
-      '서버·도구·인수를 확인하세요. 허용 범위를 선택하세요. 1시간·항상 허용은 같은 도구의 다른 인수와 페이지도 포함합니다. 승인 후 에이전트가 같은 호출을 다시 실행해야 합니다.',
-    ),
+    rows.length
+      ? el(
+          'p',
+          {},
+          '서버·도구·인수를 확인하세요. 허용 범위를 선택하세요. 1시간·항상 허용은 같은 도구의 다른 인수와 페이지도 포함합니다. 승인 후 에이전트가 같은 호출을 다시 실행해야 합니다.',
+        )
+      : null,
     button('승인 요청 새로고침', () => run(() => load()), 'small'),
     ...(rows.length
       ? rows.map((row) =>
@@ -1802,9 +1860,11 @@ function approvalPanel() {
             el(
               'p',
               {},
-              grant.scope === 'always'
-                ? '항상 허용 · 직접 취소할 때까지'
-                : `1시간 허용 · ${new Date(grant.expires_at * 1000).toLocaleString()} 만료`,
+              grant.scope === 'auto'
+                ? '자동 읽기 · 계정이나 도구 정의가 바뀌면 재검토'
+                : grant.scope === 'always'
+                  ? '항상 허용 · 직접 취소할 때까지'
+                  : `1시간 허용 · ${new Date(grant.expires_at * 1000).toLocaleString()} 만료`,
             ),
             button(
               '허용 취소',
@@ -2021,6 +2081,47 @@ function connection(server) {
     allowed.disabled = true;
     allowed.placeholder = '브라우저 호출은 승인함에서 검토합니다.';
   }
+  const candidates = (server.tools || []).filter((t) => server.auto_reads?.includes(t.name));
+  if (candidates.length) {
+    const profile = activeProfile;
+    const choices = candidates.map((t) => [t, el('input', { type: 'checkbox' })]);
+    settings.append(
+      el(
+        'fieldset',
+        { class: 'trusted-reads' },
+        el('legend', {}, '읽기 자동 승인'),
+        el(
+          'p',
+          {},
+          '신뢰하는 서버에서 직접 검토한 도구만 고르세요. 다른 인수와 비공개 자료에도 적용됩니다. 쓰기와 미분류 도구는 기존 정책을 따릅니다.',
+        ),
+        ...choices.map(([t, input]) =>
+          el('label', {}, input, ' ', t.name, el('small', {}, shortDescription(t.description))),
+        ),
+        button(
+          '선택한 읽기 자동 승인',
+          () =>
+            run(async () => {
+              const tools = choices.filter(([, i]) => i.checked).map(([t]) => t);
+              if (!tools.length) throw new Error('읽기 도구를 선택하세요.');
+              if (profile !== activeProfile) throw new Error('현재 프로젝트를 다시 확인하세요.');
+              await api('/api/v1/permissions/auto', {
+                method: 'POST',
+                body: JSON.stringify({
+                  server: server.id,
+                  tools,
+                  profile,
+                  revision: server.review_revision,
+                }),
+              });
+              await load();
+              showNotice('읽기 자동 승인을 저장했습니다. 도구 호출 승인에서 취소할 수 있습니다.');
+            }),
+          'small',
+        ),
+      ),
+    );
+  }
   const savePolicy = button(
     '도구 정책 저장',
     () =>
@@ -2057,7 +2158,7 @@ function connection(server) {
     el(
       'p',
       {},
-      '인증을 쓰는 연결은 목록에 없는 도구 호출마다 승인이 필요합니다. 정책을 저장하면 인증 없는 연결에도 적용합니다. 읽기 표시만으로 자동 허용하지 않습니다. *는 모든 도구를 뜻하므로 신뢰 범위를 확인하세요.',
+      '이 화면에서 새로 등록한 서버와 인증을 쓰는 서버는 허용 목록 밖의 도구를 호출할 때 승인을 받습니다. 기존에 인증과 정책이 모두 없는 서버에도 적용하려면 정책을 저장하세요. 읽기 표시만으로 자동 허용하지 않습니다. *는 모든 도구를 뜻하므로 신뢰 범위를 확인하세요.',
     ),
     el('label', {}, '항상 허용할 도구', allowed),
     el('label', {}, '차단할 도구', denied),
@@ -2168,7 +2269,19 @@ function openConnectionForm(_event, preset) {
       '실행 명령',
       'server-command',
       el('input', { placeholder: '예: uvx 또는 npx', autocomplete: 'off' }),
-      '명령은 셸을 거치지 않고 실행됩니다.',
+      '설치된 명령을 사용합니다. 셸과 외부 네트워크는 사용하지 않습니다.',
+    ),
+    field(
+      '로컬 격리 방식',
+      'server-isolation',
+      el(
+        'select',
+        {},
+        el('option', { value: 'auto' }, '자동 · 시스템에 맞춰 선택'),
+        el('option', { value: 'landlock' }, 'Linux Landlock · Docker 없이 실행'),
+        el('option', { value: 'docker-native' }, 'Docker · 설치된 명령 격리'),
+      ),
+      'Landlock은 지원되는 Linux 파일시스템에서만 사용하세요. WSL의 Windows 경로는 자동을 권장합니다.',
     ),
     field(
       '실행 인자',
@@ -2214,10 +2327,13 @@ function openConnectionForm(_event, preset) {
             transport: transport.value,
             enabled: true,
             protocol_version: $('#server-version').value,
+            policy: { allowed_tools: [], denied_tools: [] },
           };
           if (transport.value === 'stdio') {
             payload.command = $('#server-command').value.trim();
             payload.args = args;
+            const backend = $('#server-isolation').value;
+            if (backend !== 'auto') payload.sandbox = { backend };
             if (!payload.command) throw new Error('실행 명령을 입력하세요.');
           } else {
             payload.url = $('#server-url').value.trim();
@@ -2531,7 +2647,20 @@ const { workspaceRuns, workspaceLive, renderProjectContext } = window.createProj
 
 function renderTasks() {
   replacePage(
-    title('실행 작업', '프로젝트 환경과 테스트를 실행하고 백그라운드 작업을 확인하세요.'),
+    title(
+      '실행 작업',
+      activeProfile === 'global'
+        ? '프로젝트별 자원과 대기열을 확인하세요.'
+        : '실행할 구성을 고르면 Hub가 자원과 포트를 확인합니다.',
+    ),
+    activeProfile === 'global'
+      ? el(
+          'div',
+          { class: 'scope-prompt' },
+          el('span', {}, '새 작업은 프로젝트를 선택한 뒤 실행할 수 있습니다.'),
+          button('작업 범위 선택', () => $('#profile-select').focus(), 'small'),
+        )
+      : null,
     workspaceRuns(state.workspace_runs),
     el('section', { class: 'section', id: 'mcp-task-list' }, mcpTaskList()),
   );
@@ -2655,7 +2784,40 @@ const catalogNav = el(
   $('.nav [data-view="settings"] svg')?.cloneNode(true),
   '검색 설정',
 );
-$('.nav').append(catalogNav);
+$('.nav').insertBefore(catalogNav, $('.nav [data-view="compatibility"]'));
+for (const [view, group] of [
+  ['overview', '내 도구'],
+  ['projects', '개발 환경'],
+  ['settings', '설정과 지원'],
+]) {
+  $('.nav [data-view="' + view + '"]').before(el('span', { class: 'menu-group' }, group));
+}
+$('#menu-all').addEventListener('click', () =>
+  expandMenu(!$('.nav').classList.contains('expanded')),
+);
+$('#search-toggle').addEventListener('click', () => showSearch(!searchOpen));
+document.addEventListener('keydown', (event) => {
+  if (
+    event.key === 'Escape' &&
+    $('.nav').classList.contains('expanded') &&
+    $('#menu-all').offsetWidth
+  ) {
+    expandMenu(false);
+    $('#menu-all').focus();
+    return;
+  }
+  if (
+    (event.ctrlKey || event.metaKey) &&
+    event.key.toLowerCase() === 'k' &&
+    !event.altKey &&
+    !event.isComposing &&
+    workspaceStatus === 'ready'
+  ) {
+    event.preventDefault();
+    showSearch(true);
+  } else if (event.key === 'Escape' && catalogSearch?.contains(event.target) && searchOpen)
+    showSearch(false);
+});
 for (const node of document.querySelectorAll('[data-view]'))
   node.addEventListener('click', () => navigate(node.dataset.view));
 $('#refresh').addEventListener('click', (event) => run(refreshWorkspace, event.currentTarget));

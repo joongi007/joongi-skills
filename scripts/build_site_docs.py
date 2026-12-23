@@ -16,18 +16,13 @@ else:
     from site_analytics import TAG, document_csp
 
 SOURCE_URL = "https://github.com/joongi007/joongi-skills/blob/main/"
-DOC_ORDER = (
-    "start",
-    "install",
-    "toolkits",
-    "workspace",
-    "modules",
-    "tools",
-    "mcp",
-    "skills",
-    "browser",
-    "reference",
-)
+DOC_GROUPS = {
+    "시작하기": ("start", "install"),
+    "스킬과 도구": ("skills", "toolkits", "tools"),
+    "외부 연결": ("mcp", "browser"),
+    "개발 환경": ("workspace", "modules"),
+    "참고 자료": ("reference",),
+}
 LEGACY_DOCS = {
     "read/docs/00-index.html": "docs/start.html",
     "read/docs/getting-started/00-index.html": "docs/start.html",
@@ -187,25 +182,24 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
             + ("#" + url.fragment if url.fragment else "")
         )
 
-    nav_sources = sorted(
-        sources,
-        key=lambda path: (
-            DOC_ORDER.index(path.stem) if path.stem in DOC_ORDER else len(DOC_ORDER),
-            path.name,
-        ),
-    )
+    sections = dict(DOC_GROUPS)
+    known = {name for group in sections.values() for name in group}
+    sections["기타"] = tuple(sorted(s.stem for s in sources if s.stem not in known))
 
     def menus(current):
-        navigation = (
-            "<ul>"
-            + "".join(
-                f'<li><a href="{html.escape(relative(destination(s), current), quote=True)}"'
-                + (' aria-current="page"' if destination(s) == current else "")
-                + f">{html.escape(pages[s]['title'])}</a></li>"
-                for s in nav_sources
-            )
-            + "</ul>"
-        )
+        navigation = ""
+        for group, names in sections.items():
+            links = []
+            for name in names:
+                for source in sources:
+                    if source.stem != name:
+                        continue
+                    href = html.escape(relative(destination(source), current), quote=True)
+                    active = ' aria-current="page"' if destination(source) == current else ""
+                    label = html.escape(pages[source]["title"])
+                    links.append(f'<li><a href="{href}"{active}>{label}</a></li>')
+            if links:
+                navigation += f"<strong>{group}</strong><ul>{''.join(links)}</ul>"
         template = Path(__file__).with_name("templates") / "docs-navigation.html"
         home = relative("index.html", current)
         return (

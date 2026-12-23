@@ -31,7 +31,8 @@ async function main() {
   const errors = [];
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(fixture.ui_url);
-  await page.getByRole('heading', { name: '나의 도구를 연결하는 곳' }).waitFor();
+  await page.getByRole('heading', { name: '작업 공간', exact: true }).waitFor();
+  await page.locator('#search-toggle').click();
   const search = page.getByRole('region', { name: '통합 검색', exact: true });
   const input = search.getByRole('searchbox');
   async function find(query) {
@@ -58,7 +59,12 @@ async function main() {
   }
   await search.getByLabel('통합 검색 종류').selectOption('all');
   await page.getByRole('button', { name: '스킬 라이브러리', exact: true }).click();
+  assert(!(await input.isVisible()));
+  await page.keyboard.press('Control+k');
   assert(await input.isVisible());
+  await page.keyboard.press('Escape');
+  assert(!(await input.isVisible()));
+  await page.locator('#search-toggle').click();
   await find('로봇 알고리즘 도구');
   await search.getByRole('button', { name: '상세', exact: true }).first().click();
   await search.getByRole('button', { name: '지침 읽기 →' }).waitFor();
@@ -70,6 +76,7 @@ async function main() {
     await page.locator('[data-connection=sleeping]').evaluate((n) => n === document.activeElement),
     true,
   );
+  await page.locator('#search-toggle').click();
   assert.equal(probes, 0, 'Searching/selecting registration must not start a server');
   await search.getByLabel('통합 검색 종류').selectOption('tool');
   await find('app');
@@ -86,6 +93,7 @@ async function main() {
     .getByText('App 연결됨', { exact: true })
     .waitFor();
   const frame = await page.locator('.app-frame').elementHandle();
+  if (!(await input.isVisible())) await page.locator('#search-toggle').click();
   await find('echo');
   assert(
     await frame.evaluate((n) => n === document.querySelector('.app-frame')),

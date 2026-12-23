@@ -103,6 +103,90 @@ class WorkspaceTests(unittest.TestCase):
     def run_tick(self, **capacity):
         tick(self.workspace, self.runtime, sample(**capacity))
 
+    def test_submit_limits_are_bounded_and_used_for_admission(self):
+        self.workspace.configure(self.a, self.config)
+        for limits in ({"cpu_millicores": 501}, {"memory_mib": 513}, {"port": 90}, {}):
+            with self.assertRaises(RpcError):
+                self.workspace.submit(self.a, "dev", limits=limits)
+        job = self.workspace.invoke(
+            self.a,
+            NAMES[1],
+            {"preset": "dev", "limits": {"cpu_millicores": 250, "memory_mib": 128}},
+        )
+        self.run_tick(cpu_millicores=1300, memory_mib=2300)
+        self.run_tick()
+        self.assertEqual(self.status(job)["state"], "running")
+        self.assertEqual(self.status(job)["allocation"]["memory_mib"], 128)
+        with self.assertRaises(RpcError):
+            self.workspace.submit(self.a, "dev", limits={"memory_mib": 150})
+
+    def test_session_owners_and_auto_port(self):
+        from joongi_hub.workspace_sessions import Session, current
+
+        hub = self.hub.scoped("alpha")
+        self.workspace.apply_policy({"agent_sessions": True, "auto_modules": True})
+        self.config["presets"]["dev"]["components"]["web"]["host_port"] = "auto"
+        self.workspace.configure(self.a, self.config)
+        self.runtime.ports = lambda job: {"web": 17331}
+
+        def call(name, **args):
+            return json.loads(hub.invoke(name, args)["content"][0]["text"])
+
+        self.assertNotIn("auto_enable", call("hub_workspace_capacity"))
+        with patch.object(self.workspace, "wake"):
+            a, b = Session(self.workspace), Session(self.workspace)
+            token = current.set(a)
+            try:
+                self.assertIn("routing", call("hub_workspace_capacity")["auto_enable"])
+                self.assertEqual(
+                    call("hub_module_propose", module="routing", enabled=True)["status"], "active"
+                )
+                self.assertEqual(
+                    call("hub_module_propose", module="infrastructure", enabled=True)["status"],
+                    "pending",
+                )
+                job = call(NAMES[1], preset="dev")
+                self.run_tick()
+                self.run_tick()
+                current.set(b)
+                self.assertEqual(call(NAMES[1], preset="dev")["id"], job["id"])
+                a.close()
+                self.run_tick()
+                self.assertEqual(
+                    call("hub_workspace_capacity")["active"][0]["endpoints"],
+                    ["http://127.0.0.1:17331"],
+                )
+                b.close()
+                self.run_tick()
+                self.assertEqual(self.status(job)["state"], "stopped")
+            finally:
+                current.reset(token)
+                a.close()
+                b.close()
+
+    def test_expired_session_and_kept_service(self):
+        from joongi_hub.workspace_sessions import Session, current
+
+        self.workspace.apply_policy({"agent_sessions": True})
+        self.config["presets"]["dev"]["keep_running"] = True
+        self.workspace.configure(self.a, self.config)
+        with patch.object(self.workspace, "wake"):
+            agent = Session(self.workspace)
+            token = current.set(agent)
+            try:
+                kept = self.workspace.submit(self.a, "dev")
+                queued = self.workspace.submit(self.a, "test", "full validation")
+                with self.workspace.db() as db:
+                    self.workspace.save(db, "agent:" + queued["id"], {"alpha:" + agent.id: 1})
+                self.run_tick()
+                self.assertEqual(self.status(queued)["state"], "cancelled")
+                agent.close()
+                self.run_tick()
+                self.assertEqual(self.status(kept)["state"], "running")
+            finally:
+                current.reset(token)
+                agent.close()
+
     def test_modules_readonly_discovery_and_owner_consent(self):
         from joongi_hub import workspace_settings as settings
 
@@ -136,6 +220,31 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("hub_workspace_insights", {t["name"] for t in hub.tools()})
         with self.assertRaises(RpcError):
             call("hub_workspace_capacity", change={})
+
+    def test_session_shared_service_released_after_last_client(self):
+        from joongi_hub.workspace_sessions import Session, current
+
+        self.config["presets"]["dev"]["share_with"] = ["beta"]
+        self.workspace.configure(self.a, self.config)
+        self.workspace.apply_policy({"infrastructure": True, "agent_sessions": True})
+        with patch.object(self.workspace, "wake"):
+            a, b = Session(self.workspace), Session(self.workspace)
+            token = current.set(a)
+            try:
+                self.workspace.lease(self.b, "alpha/dev", "acquire")
+                current.set(b)
+                self.workspace.lease(self.b, "alpha/dev", "acquire")
+                self.run_tick()
+                a.close()
+                self.run_tick()
+                self.assertEqual(self.workspace.shared(self.b)[0]["state"], "running")
+                b.close()
+                self.run_tick()
+                self.assertEqual(self.workspace.shared(self.b)[0]["state"], "idle")
+            finally:
+                current.reset(token)
+                a.close()
+                b.close()
 
     def test_shared_lease_and_auto_port(self):
         dev = self.config["presets"]["dev"]

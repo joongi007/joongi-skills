@@ -21,6 +21,7 @@ window.createProjectViews = ({
       resources.gpu_slots ? `GPU ${resources.gpu_slots}슬롯` : null,
     ]
       .filter(Boolean)
+      .map((part) => part.replaceAll(' ', '\u00a0'))
       .join(' · ');
 
   function workspaceLive(work) {
@@ -38,7 +39,7 @@ window.createProjectViews = ({
     };
     const reasons = {
       module_disabled: '필요한 모듈이 꺼져 있습니다.',
-      lease_released: '공유 서비스 사용이 끝났습니다.',
+      lease_released: '마지막 세션 또는 공유 서비스 사용이 끝났습니다.',
       awaiting_worker: '작업 관리자가 아직 접수하지 않았습니다.',
       paused_by_owner: '사용자가 새 작업 실행을 일시 중지했습니다.',
       windows_capacity_unknown: 'Windows 드라이브 또는 호스트 상태를 확인할 수 없습니다.',
@@ -61,6 +62,17 @@ window.createProjectViews = ({
       lease_expired_or_runtime_missing: '보관 기한이 끝났거나 실행 환경이 사라졌습니다.',
     };
     const available = work.capacity?.available;
+    const active = work.jobs.filter((job) => job.finished == null);
+    const summary = el(
+      'div',
+      { class: 'resource-overview', 'aria-label': '실행 현황' },
+      ...[
+        ['실행 중', active.filter((j) => j.state === 'running').length],
+        ['시작·대기', active.filter((j) => ['starting', 'queued'].includes(j.state)).length],
+        ['서비스 주소', active.reduce((n, j) => n + (j.endpoints?.length || 0), 0)],
+        ['세션 자동 회수', work.policy.agent_sessions ? '켜짐' : '꺼짐'],
+      ].map(([label, value]) => el('div', {}, el('small', {}, label), el('strong', {}, value))),
+    );
     const rows = work.jobs.map((job) => {
       const details = el(
         'details',
@@ -99,7 +111,27 @@ window.createProjectViews = ({
         ),
         el('small', {}, `${job.backend} · ${jobResources(job.allocation)}`),
         reasons[job.note] ? el('p', {}, reasons[job.note]) : null,
-        (job.endpoints || []).map((endpoint) => el('code', {}, endpoint)),
+        job.keep_running
+          ? badge('상시 실행')
+          : job.session_count
+            ? badge('세션 ' + job.session_count + '개')
+            : null,
+        (job.endpoints || []).map((endpoint) =>
+          el(
+            'div',
+            { class: 'workspace-endpoint' },
+            el('code', {}, endpoint),
+            button(
+              '주소 복사',
+              () =>
+                run(async () => {
+                  await navigator.clipboard.writeText(endpoint);
+                  showNotice('서비스 주소를 복사했습니다.');
+                }),
+              'small',
+            ),
+          ),
+        ),
         stoppable ? stop : details,
       );
     });
@@ -122,6 +154,7 @@ window.createProjectViews = ({
       'small',
     );
     return [
+      summary,
       el(
         'div',
         { class: 'connection-head' },
@@ -139,7 +172,17 @@ window.createProjectViews = ({
       work.maintenance?.state === 'completed'
         ? el('p', {}, `최근 정리에서 이미지 ${work.maintenance.removed_images}개를 제거했습니다.`)
         : null,
-      rows.length ? el('div', {}, rows) : el('p', {}, '표시할 로컬 작업이 없습니다.'),
+      active.length
+        ? el('div', {}, rows.slice(0, active.length))
+        : el('p', {}, '실행 중인 작업이 없습니다.'),
+      rows.length > active.length
+        ? el(
+            'div',
+            { class: 'workspace-history' },
+            el('h3', {}, '종료한 작업 ' + (rows.length - active.length) + '개'),
+            rows.slice(active.length),
+          )
+        : null,
     ].filter(Boolean);
   }
 
@@ -433,10 +476,25 @@ window.createProjectViews = ({
           ['gpu_slots', 'GPU 슬롯 (0 또는 1)'],
         ];
         const inputs = fields.map(([key, label]) => [key, field(label, policy[key], 'number')]);
+        const drives = field(
+          'WSL에서 확인할 Windows 드라이브',
+          (policy.windows_drives || []).join(', '),
+        );
+        drives.placeholder = '예: C:, D:';
         const auto = el('input', { type: 'checkbox' });
         auto.checked = policy.auto_worker;
         grid.append(el('label', {}, auto, ' 작업 접수 시 관리자 자동 시작'));
         const modules = [
+          [
+            'agent_sessions',
+            '세션 자동 회수',
+            '작업 관리자를 자동 시작하고 마지막 로컬 stdio 세션이 끝나면 임시 작업을 정리합니다.',
+          ],
+          [
+            'auto_modules',
+            '기능 자동 활성화',
+            '등록된 프로젝트의 로컬 stdio 에이전트가 필요할 때 공용 포트 배정과 자원 실측을 켤 수 있습니다. 직접 끌 때까지 유지됩니다.',
+          ],
           ['observability', '자원 실측', 'Compose 작업의 CPU·메모리·디스크 I/O를 측정합니다.'],
           [
             'routing',
@@ -457,6 +515,12 @@ window.createProjectViews = ({
         const update = () => {
           for (const [key, check] of modules) policy[key] = check.checked;
           for (const [key, input] of inputs) policy[key] = Number(input.value);
+          auto.disabled = policy.agent_sessions;
+          if (policy.agent_sessions) auto.checked = true;
+          policy.windows_drives = drives.value
+            .toUpperCase()
+            .split(/[,\s]+/)
+            .filter(Boolean);
           policy.auto_worker = auto.checked;
           json.value = pretty({ policy });
         };
@@ -497,6 +561,20 @@ window.createProjectViews = ({
         );
         grid.append(el('label', {}, '공유 DB', engine));
         const peers = field('함께 쓸 프로젝트 ID (쉼표로 구분)', '');
+        const keep = el('input', { type: 'checkbox' });
+        grid.append(
+          el(
+            'label',
+            {},
+            keep,
+            ' 상시 실행',
+            el(
+              'small',
+              {},
+              '공유하지 않는 개발 서비스만 지원합니다. 직접 중지할 때까지 사용 시간 제한을 적용하지 않습니다.',
+            ),
+          ),
+        );
         const adaptive = el('input', { type: 'checkbox' });
         grid.append(el('label', {}, adaptive, ' 실측 권장량으로 실행'));
         engine.addEventListener('change', () => {
@@ -541,6 +619,7 @@ window.createProjectViews = ({
                 ...(peers.value.trim()
                   ? { share_with: peers.value.split(',').map((v) => v.trim()) }
                   : {}),
+                ...(keep.checked ? { keep_running: true } : {}),
                 ...(adaptive.checked ? { adaptive: true } : {}),
               },
             },
@@ -567,7 +646,7 @@ window.createProjectViews = ({
           'p',
           { class: 'hint' },
           global
-            ? '고급 설정에서 WSL 드라이브와 디스크 정책을 지정할 수 있습니다.'
+            ? 'WSL에서는 가상 디스크와 프로젝트가 있는 Windows 드라이브를 입력하세요. 예: C:, D:'
             : '포트를 입력하면 자동으로 배정합니다. 공유 DB는 공용 인프라와 자동 포트를 켜고 로컬 이미지 태그를 확인하세요. 비밀번호와 토큰은 입력하지 마세요.',
         ),
         advanced,
@@ -602,7 +681,7 @@ window.createProjectViews = ({
       const selected = names.find((item) => item.name === preset.value);
       reason.hidden = selected?.level !== 'full';
       allocation.textContent = selected
-        ? `${selected.backend} · ${jobResources(selected.resources)}`
+        ? `${selected.backend} · ${jobResources(selected.resources)}${selected.keep_running ? ' · 상시 실행' : ''}${Object.values(selected.ports || {}).includes('auto') ? ' · 포트 자동 배정' : ''}`
         : '';
     };
     preset.addEventListener('change', setReasonVisibility);
@@ -626,7 +705,7 @@ window.createProjectViews = ({
           );
           await load({ quiet: true });
         }, submit),
-      'small',
+      'primary',
     );
     const storage = el('details', { class: 'task-details' }, el('summary', {}, '프로젝트 볼륨'));
     storage.addEventListener('toggle', () => {
@@ -659,35 +738,36 @@ window.createProjectViews = ({
     return el(
       'section',
       { class: 'section workspace-panel' },
-      el('h2', {}, '로컬 개발 환경과 작업'),
-      settingsPanel(),
-      monitorPanel(),
+      el('h2', { class: 'sr-only' }, '로컬 개발 환경과 작업'),
       scope !== 'global' && !work.policy?.auto_worker
         ? el(
             'p',
             { class: 'hint' },
-            '자동 시작이 꺼져 있습니다. 대기열을 처리하려면 공용 설정에서 자동 시작을 켜거나 joongi-hub workspace worker를 실행하세요.',
+            '수동 실행 모드입니다. 작업 관리자가 꺼져 있다면 공용 설정에서 자동 시작을 켜세요.',
           )
         : null,
       scope !== 'global' && names.length
-        ? el('div', { class: 'form-actions' }, preset, reason, submit)
+        ? el(
+            'div',
+            { class: 'workspace-launch' },
+            el('label', {}, '실행 구성', preset),
+            reason,
+            submit,
+            allocation,
+          )
         : null,
-      scope !== 'global' && names.length ? allocation : null,
+
       !work.enabled
         ? el(
             'p',
             {},
-            '등록한 실행 구성이 없습니다. 상단에서 프로젝트를 선택하고 설정과 제안을 여세요.',
+            '등록한 실행 구성이 없습니다. 프로젝트를 선택하고 아래 설정과 제안에서 추가하세요.',
           )
-        : scope === 'global'
-          ? el(
-              'p',
-              {},
-              '실행하려면 상단에서 프로젝트를 선택하세요. 이 범위에서는 공용 예산과 전체 작업을 관리합니다.',
-            )
-          : null,
-      scope !== 'global' ? storage : null,
+        : null,
       el('div', { id: 'workspace-live' }, workspaceLive(work)),
+      settingsPanel(),
+      monitorPanel(),
+      scope !== 'global' ? storage : null,
     );
   }
   function renderProjectContext() {

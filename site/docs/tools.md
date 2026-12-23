@@ -13,6 +13,23 @@
 
 스킬과 등록 도구를 찾아 호출하거나, 연결과 승인 상태를 확인할 수 있습니다. 기본 도구의 정확한 이름과 동작은 [Hub 도구 상세](#hub-도구-상세)에서 확인하세요.
 
+## 직접 등록하는 외부 서비스
+
+외부 서비스는 각 제공자의 주소와 로그인 조건을 확인한 뒤 등록합니다. 사용 가능한 도구는 서비스 정책, 클라이언트 승인, 계정 권한에 따라 달라집니다.
+관리 화면의 **추천 MCP**에서는 Notion과 GitHub의 공식 주소를 등록 폼에 채울 수 있습니다. [추천 MCP에서 시작하기](mcp.md#추천-mcp에서-시작하기)
+
+| 서비스 | 준비 사항과 연결 안내 |
+|---|---|
+| Notion | 공식 주소를 등록하고 OAuth로 로그인합니다. [Hub 연결 방법](mcp.md#notion-mcp) |
+| GitHub | 원격 또는 로컬 MCP를 선택하고 필요한 도구와 권한을 설정합니다. [GitHub MCP](https://github.com/github/github-mcp-server) |
+| Atlassian | Jira·Confluence 계정과 조직에서 허용한 접근 범위를 확인합니다. [Atlassian MCP](https://www.atlassian.com/platform/mcp) |
+| Google Workspace | Gmail·Drive·Docs·Sheets·Calendar마다 서버 주소가 다릅니다. Google Cloud 프로젝트와 OAuth 설정을 서비스별로 확인합니다. [Google Workspace MCP](https://developers.google.com/workspace/guides/configure-mcp-servers) |
+| Microsoft 365 | Work IQ의 조직 계정·권한 설정을 확인합니다. [Work IQ MCP](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview) |
+| Canva | Canva 개발자 포털에서 앱을 등록하고 Canva MCP와 OAuth를 설정합니다. [Canva MCP](https://www.canva.dev/docs/apps/mcp/access/) |
+| Figma | 원격 서버에 접속할 수 있는 클라이언트인지 먼저 확인합니다. [Figma MCP](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/) |
+
+[외부 MCP 등록과 승인 방법](mcp.md)
+
 ## 준비해서 쓰는 코드·브라우저 도구
 
 | 이름 | 준비 사항과 용도 |
@@ -36,24 +53,9 @@ python3 scripts/check_code_graph.py --target /path/to/project --print-config
 
 [Code Review Graph](https://github.com/tirth8205/code-review-graph)의 설치 안내를 따르고, 분석할 저장소마다 시작 경로와 인덱스를 정해 Hub에 등록합니다.
 
-## 직접 등록하는 외부 서비스
-
-외부 서비스는 각 제공자의 주소와 로그인 조건을 확인한 뒤 등록합니다. 사용 가능한 도구는 서비스 정책, 클라이언트 승인, 계정 권한에 따라 달라집니다.
-관리 화면의 **추천 MCP**에서는 Notion과 GitHub의 공식 주소를 등록 폼에 채울 수 있습니다. [추천 MCP에서 시작하기](mcp.md#추천-mcp에서-시작하기)
-
-| 서비스 | 준비 사항과 연결 안내 |
-|---|---|
-| Notion | 공식 주소를 등록하고 OAuth로 로그인합니다. [Hub 연결 방법](mcp.md#notion-mcp) |
-| GitHub | 원격 또는 로컬 MCP를 선택하고 필요한 도구와 권한을 설정합니다. [GitHub MCP](https://github.com/github/github-mcp-server) |
-| Atlassian | Jira·Confluence 계정과 조직에서 허용한 접근 범위를 확인합니다. [Atlassian MCP](https://www.atlassian.com/platform/mcp) |
-| Google Workspace | Gmail·Drive·Docs·Sheets·Calendar마다 서버 주소가 다릅니다. Google Cloud 프로젝트와 OAuth 설정을 서비스별로 확인합니다. [Google Workspace MCP](https://developers.google.com/workspace/guides/configure-mcp-servers) |
-| Microsoft 365 | Work IQ의 조직 계정·권한 설정을 확인합니다. [Work IQ MCP](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview) |
-| Canva | Canva 개발자 포털에서 앱을 등록하고 Canva MCP와 OAuth를 설정합니다. [Canva MCP](https://www.canva.dev/docs/apps/mcp/access/) |
-| Figma | 원격 서버에 접속할 수 있는 클라이언트인지 먼저 확인합니다. [Figma MCP](https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/) |
-
-[외부 MCP 등록과 승인 방법](mcp.md)
-
 ## Hub 도구 상세
+
+도구 설명을 줄이려면 **검색 설정 → 클라이언트 도구 노출 → 간소화**를 저장하고 에이전트를 다시 연결하세요. 기본 목록에는 검색·상세·스킬 조회·호출·서버 목록·연결·자원 확인 7개를 표시합니다. 프로젝트 실행 도구와 외부 Apps·Tasks는 조건에 따라 추가됩니다. 다른 기능은 검색해서 호출할 수 있습니다.
 
 - **검색과 호출**\
   스킬·서버·도구를 찾고, 상세 설명과 입력을 확인한 뒤 호출합니다. 검색어를 비우면 결과 한도 안에서 종류별로 먼저 한 개씩 보여 줍니다.\

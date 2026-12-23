@@ -2,8 +2,10 @@
 
 import contextlib
 import hashlib
+import hmac
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
@@ -30,6 +32,7 @@ def validate_policy(value):
 
 class ToolPolicy:
     def __init__(self, directory):
+        self.review_key = secrets.token_bytes(32)
         self.path = Path(directory) / "approvals.sqlite3"
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         if self.path.is_symlink():
@@ -74,6 +77,74 @@ class ToolPolicy:
         return hashlib.sha256(
             json.dumps(value, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
         ).hexdigest()
+
+    def review_revision(self, config, epoch):
+        return hmac.digest(
+            self.review_key, self.binding(config, {}, epoch).encode(), "sha256"
+        ).hex()
+
+    @staticmethod
+    def eligible(config, tool):
+        name = tool.get("name", "")
+        flags = tool.get("annotations")
+        policy = config.get("policy", {})
+        denied = policy.get("denied_tools", [])
+        if (
+            not isinstance(name, str)
+            or not isinstance(flags, dict)
+            or flags.get("readOnlyHint") is not True
+            or flags.get("destructiveHint", False) is not False
+            or config.get("sandbox", {}).get("backend", "").startswith("first-party-")
+            or "*" in denied
+            or name in denied
+            or not re.search(
+                r"(?:^|[-_.])(get|read|search|list|fetch|lookup)(?:$|[-_.])", name, re.I
+            )
+            or re.search(
+                r"delete|write|send|update|execute|shell|admin|password|credential|secret|token|payment|export",
+                name,
+                re.I,
+            )
+        ):
+            return False
+        return bool(
+            config.get("env")
+            or config.get("headers")
+            or "policy" in config
+            or config.get("auth", {}).get("type", "none") != "none"
+        )
+
+    def enable_reads(self, config, tools, selected, epoch):
+        if not isinstance(selected, list) or not 1 <= len(selected) <= 128:
+            raise RpcError(-32602, "검토한 읽기 도구를 선택하세요.")
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for expected in selected:
+                candidates = [
+                    t
+                    for t in tools
+                    if isinstance(expected, dict) and t.get("name") == expected.get("name")
+                ]
+                if (
+                    len(candidates) != 1
+                    or candidates[0] != expected
+                    or not self.eligible(config, candidates[0])
+                ):
+                    raise RpcError(-32602, "자동 허용 대상이 변경됐거나 읽기 전용이 아닙니다.")
+                tool = candidates[0]
+                db.execute(
+                    "INSERT OR IGNORE INTO grants VALUES (?,?,?,?,?,?,?)",
+                    (
+                        secrets.token_hex(20),
+                        config["id"],
+                        tool["name"],
+                        self.binding(config, tool, epoch),
+                        "auto",
+                        None,
+                        time.time(),
+                    ),
+                )
+        return {"ok": True}
 
     def authorize(self, config, tool, arguments, continuation=None, auth_epoch=""):
         policy = config.get("policy", {})
@@ -139,10 +210,17 @@ class ToolPolicy:
             ).fetchone()
             if denied:
                 raise RpcError(-32043, "사용자가 이 호출을 거절했습니다.", {"status": "denied"})
-            if db.execute(
-                "SELECT id FROM grants WHERE server=? AND tool=? AND binding=?",
+            grant = db.execute(
+                "SELECT scope FROM grants WHERE server=? AND tool=? AND binding=?",
                 (config["id"], name, binding),
-            ).fetchone():
+            ).fetchone()
+            if grant and (
+                grant[0] != "auto"
+                or (
+                    self.eligible(config, tool)
+                    and not any(v is not None for v in (continuation or {}).values())
+                )
+            ):
                 db.execute("DELETE FROM approvals WHERE identity=?", (identity,))
                 return
             approved = db.execute(

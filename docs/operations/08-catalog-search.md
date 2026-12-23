@@ -80,6 +80,8 @@ hub_read_skill(name="company__design-guide")
 이 판정은 stdio·HTTP의 공통 서비스에서 수행하며, Hub가 legacy 응답에 덧붙이는 Task 정보로
 일반 도구를 Task로 오인하지 않습니다. 고급 `all-native`는 선택된 서버의 모든 도구를 직접 노출합니다.
 
+선택형 `compact`는 기본 도구 7개와 프로젝트에 활성화된 실행·상태·임대 도구, 외부 Apps·Tasks를 노출합니다. 나머지 Hub 작업은 `hub_search`로 검색하고 `hub_get_item`으로 스키마를 확인한 뒤 `hub_call`로 요청합니다. 노출 설정은 권한을 변경하지 않습니다.
+
 노출 정책을 바꿨다면 에이전트가 `tools/list`를 다시 읽도록 MCP 연결을 다시 여세요.
 목록 변경 알림 푸시는 제공하지 않습니다. Apps 지원 여부와 실제 실행 승인은 기존 호환성·인증 계약을 따릅니다.
 [검색 범위·출처·묶음 설정](14-catalog-preferences.md).

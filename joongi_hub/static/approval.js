@@ -91,6 +91,8 @@
     node('queue-status').textContent =
       `대기 ${snapshot.requests.length}개 · MCP ${new Set(snapshot.requests.map((row) => row.server)).size}개 · ${snapshot.profile}`;
     node('empty').hidden = !!snapshot.requests.length;
+    node('queue').hidden = snapshot.requests.length === 0;
+    document.querySelector('.batch-actions').hidden = snapshot.requests.length < 2;
     const next = JSON.stringify(snapshot.requests);
     if (signature !== next) {
       signature = next;
@@ -122,7 +124,14 @@
         const button = document.createElement('button');
         button.type = 'button';
         button.dataset.id = row.id;
-        button.textContent = `${row.tool} · ${row.id.slice(-6)} · 요청 확인`;
+        const target = [row.arguments?.page_id, row.arguments?.database_id, row.arguments?.id].find(
+          (value) =>
+            typeof value === 'string' &&
+            /^[a-f0-9]{8}(-?[a-f0-9]{4}){3}-?[a-f0-9]{12}$/i.test(value),
+        );
+        const label = target ? '대상 …' + target.slice(-6) : '요청 ' + row.id.slice(-6);
+        button.textContent = `${row.tool} · ${label}`;
+        button.title = '상세에서 대상과 인수를 확인하세요.';
         button.addEventListener('click', () => {
           if (!busy) {
             activeId = row.id;

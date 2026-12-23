@@ -53,7 +53,7 @@ async function main() {
       '/#session=' +
       JSON.parse(readFileSync(join(stateDir, 'http-auth.json'), 'utf8')).tokens.management.current,
   );
-  await page.getByRole('heading', { name: '나의 도구를 연결하는 곳' }).waitFor();
+  await page.getByRole('heading', { name: '작업 공간', exact: true }).waitFor();
   await page.getByRole('button', { name: '스킬 라이브러리', exact: true }).click();
   await page.getByRole('button', { name: /engineering-playbook/ }).click();
   await page
@@ -82,6 +82,12 @@ async function main() {
     .fill(JSON.stringify([resolve(__dirname, 'fixtures/mcp_server.py')]));
   await page.getByRole('button', { name: '연결 등록', exact: true }).click();
   await page.getByRole('heading', { name: '브라우저 검증 서버', exact: true }).waitFor();
+  const policy = page.locator('[data-disclosure="settings:browser-check"]');
+  await policy.locator(':scope > summary').click();
+  await policy.getByLabel('브라우저 검증 서버 허용 도구').fill('echo ask app delay');
+  await policy.getByRole('button', { name: '도구 정책 저장' }).click();
+  await page.getByText('도구 정책을 저장했습니다.', { exact: true }).waitFor();
+  if (await policy.evaluate((node) => node.open)) await policy.locator(':scope > summary').click();
   await page.getByRole('button', { name: '연결 확인', exact: true }).click();
   await page.getByText('연결됨', { exact: true }).waitFor();
   const toolsDisclosure = page.locator('.server-tools[data-server="browser-check"]');
@@ -174,6 +180,7 @@ async function main() {
     });
   if (!parentBlocked) throw new Error('MCP App accessed host DOM');
   await page.getByRole('button', { name: '작업 공간', exact: true }).click();
+  await page.locator('#search-toggle').click();
   await page
     .getByRole('searchbox', { name: '스킬·MCP·도구 통합 검색', exact: true })
     .fill('remote-review');
@@ -198,6 +205,7 @@ async function main() {
   await page.getByRole('button', { name: '지원 범위', exact: true }).click();
   await page.getByRole('heading', { name: '지원 범위', exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#menu-all').click();
   await page.getByRole('button', { name: '작업 공간', exact: true }).click();
   if (await page.evaluate(() => document.documentElement.scrollWidth > innerWidth))
     throw new Error('Mobile horizontal overflow');

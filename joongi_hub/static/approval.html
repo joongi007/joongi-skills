@@ -11,22 +11,18 @@
   <body
     ><main class="approval-card"
       ><p class="eyebrow">Joongi Hub · 사용자 승인 대기</p><h1 id="title">도구 호출 승인함</h1
-      ><p
-        >같은 프로젝트 범위의 요청을 한 창에 모았습니다. MCP별 도구와 인수를 확인하세요. 허용한
-        호출의 결과는 에이전트에 전달됩니다.</p
+      ><p>허용한 호출의 결과는 에이전트에 전달됩니다.</p
       ><p id="status" class="notice" role="status" aria-live="polite"
         >승인 요청을 불러오고 있습니다.</p
       ><p id="queue-status" class="muted" aria-live="polite"></p
-      ><section aria-label="대기 요청"
-        ><h2>대기 요청</h2
+      ><section id="queue" aria-label="대기 요청"
+        ><h2>대기 요청</h2><div id="requests"></div
         ><div class="batch-actions"
           ><button id="select-all" type="button">현재 목록 모두 선택</button
           ><button id="batch-approve" type="button" class="primary" disabled
             >선택한 요청 이번 호출 허용</button
           ><button id="batch-deny" type="button" disabled>선택한 요청 거절</button></div
-        ><p class="muted"
-          >일괄 처리는 선택한 현재 요청에만 적용합니다. 새로 도착한 요청은 포함하지 않습니다.</p
-        ><div id="requests"></div></section
+        ><p class="muted">새로 도착한 요청은 선택에 포함되지 않습니다.</p></section
       ><section id="review" aria-label="요청 상세" hidden
         ><h2>요청 상세</h2
         ><dl
