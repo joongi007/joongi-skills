@@ -17,7 +17,8 @@ def descriptor(project):
         '"components":{"api":{"image":"app:dev"}}}}}. '
         "Named presets replace only those names. Use local images and no secrets."
         if project
-        else 'Use {"policy":{"pause_new":true}} or a partial policy with auto_worker, parallel, '
+        else 'Use {"policy":{"pause_new":true}} or a partial policy with auto_worker, '
+        "agent_sessions, auto_modules, parallel, "
         "per_project, cpu_millicores, memory_mib or disk_mib. Use projects for presets."
     )
     return {

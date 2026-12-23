@@ -1,6 +1,6 @@
 """Discovery is always available. Only the owner can change global policy."""
 
-from joongi_hub import workspace_settings
+from joongi_hub import workspace_sessions, workspace_settings
 from joongi_hub.workspace import DEFAULTS, fail, shape
 
 MODULES = {
@@ -48,9 +48,12 @@ def catalog(workspace, project):
     yield descriptor(
         CAPACITY,
         (
-            "Reports this Hub process RSS when sampled. A rising floor is not proof of a leak. "
+            "First step before dev or test requests. Read active jobs, ports and presets. "
+            "When explaining monitoring always mention Compose totals, not JVM heap, "
+            "storage cost and consent. "
+            "Use next_tool and session_cleanup. Reports Hub RSS, not proof of a leak. "
             "First call for JVM sizing, monitoring, automatic ports or shared DB requests. "
-            "Measure Compose totals only, not JVM heap. Check shared CPU, memory, "
+            "Check shared CPU, memory, "
             "GPU and disk limits, measured "
             "availability and optional modules. Null capacity means no live "
             "measurement. Read only."
@@ -64,8 +67,8 @@ def catalog(workspace, project):
     yield descriptor(
         PLAN,
         (
-            "Propose enabling or disabling a global module ONLY after the user "
-            "agrees. Check hub_workspace_capacity first, explain costs and "
+            "Check hub_workspace_capacity first. Enable delegated modules on demand "
+            "only if listed in auto_enable. Otherwise explain costs and "
             "alternatives, ask and wait. The owner reviews in 공용 → 실행 작업 "
             "→ 설정과 제안. Poll by proposal_id only. Pending is not active."
         ),
@@ -97,8 +100,8 @@ def catalog(workspace, project):
         yield descriptor(
             LEASE,
             (
-                "Acquire or renew an approved shared service for 30 minutes, or "
-                "release this project's lease. See shared_services in "
+                "Lease approved service for managed stdio session or 30 minutes, or "
+                "release its lease. See shared_services in "
                 "hub_workspace_capacity first. Credentials are not returned."
             ),
             "공용 인프라 PostgreSQL Redis Valkey 임대 반환",
@@ -124,6 +127,27 @@ def invoke(workspace, project, name, args):
             or type(args["enabled"]) is not bool
         ):
             fail("모듈과 활성화 여부를 확인하세요.")
+        if (
+            project
+            and args["enabled"]
+            and module in ("routing", "observability")
+            and workspace_sessions.current.get()
+            and workspace.path.is_file()
+        ):
+            with workspace.db() as db:
+                policy = workspace.setting(db, "policy", DEFAULTS)
+                approved = db.execute(
+                    "SELECT 1 FROM presets WHERE profile=? AND root=?",
+                    (project["id"], project["root"]),
+                ).fetchone()
+                if approved and policy.get("auto_modules"):
+                    workspace.save(db, "policy", {**policy, module: True})
+                    return {
+                        "status": "active",
+                        "module": module,
+                        "scope": "global",
+                        "delegated": True,
+                    }
         result = workspace_settings.request(
             workspace, None, {"change": {"policy": {module: args["enabled"]}}}
         )
@@ -147,10 +171,36 @@ def invoke(workspace, project, name, args):
         key: {"enabled": policy.get(key, False), "impact": impact}
         for key, impact in MODULES.items()
     }
+    status["session_cleanup"] = bool(
+        workspace_sessions.current.get() and policy.get("agent_sessions")
+    )
+    if project:
+        jobs = workspace.status(project).get("jobs", [])
+        status["active"] = [
+            {
+                k: j[k]
+                for k in ("id", "name", "state", "note", "endpoints", "allocation", "keep_running")
+                if k in j
+            }
+            for j in jobs
+            if j["finished"] is None
+        ]
+        status["next_tool"] = (
+            "hub_workspace_submit" if status["presets"] else "hub_workspace_configure"
+        )
+    else:
+        status["next_step"] = (
+            "Select a project profile for execution. Global scope only manages policy."
+        )
     status["activation"] = (
         "Explain impact and alternatives. Ask before hub_module_propose. "
         "Owner approval is required in the global panel."
     )
     if project and policy.get("infrastructure"):
         status["shared_services"] = workspace.shared(project)
+    if policy.get("auto_modules") and status.get("presets") and workspace_sessions.current.get():
+        status["auto_enable"] = ["routing", "observability"]
+        status["activation"] = (
+            "Delegated modules may use hub_module_propose. Other changes require review."
+        )
     return status

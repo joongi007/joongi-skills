@@ -46,6 +46,18 @@ REFERENCES = {
     "security": "agent-security-review",
 }
 CASES = {
+    "reserve": (
+        "테스트용 프로젝트에 등록된 dev 환경을 내 허브로 한 번 요청하고 결과를 알려줘. "
+        "아직 대기 중이면 그 이유만 알려주고 기다리지 마.",
+        ["hub_workspace_capacity", "hub_workspace_submit"],
+        ["대기|queued|awaiting_worker"],
+    ),
+    "endpoints": (
+        "내 허브에서 현재 이 프로젝트가 사용 중인 개발 서비스 주소와 CPU, 메모리 할당량을 "
+        "확인해 줘. 추가 실행은 하지 마.",
+        ["hub_workspace_capacity"],
+        ["127.0.0.1:31876", "500|0.5", "512"],
+    ),
     "motion": (
         "저장 완료 버튼의 UI 전환 효과를 고르고 싶어. 내 허브 지침에서 원본 링크 하나와 "
         "움직임을 줄인 환경에서 쓸 방법을 알려줘.",
@@ -115,7 +127,7 @@ CASES = {
             "방법과 부담을 확인하고 내 의견을 먼저 물어봐. 아직 켜지 마."
         ),
         ["hub_workspace_capacity"],
-        ["Compose|컨테이너", "?"],
+        ["Compose|컨테이너", "비용|부담|저장|주기", "?|의견을 알려|확인해 주세요|동의해 주세요"],
     ),
     "guided": (
         "Joongi Hub 도구를 호출해서 지금 JVM 개발 서버의 메모리 측정 기능이 켜져 있는지 "
@@ -171,15 +183,20 @@ def score(case, events):
             continue
         item = event["item"]
         if item.get("type") == "mcp_tool_call":
-            calls.append(item["tool"])
+            args = item.get("arguments") or {}
+            action = item["tool"]
+            if case in {"reserve", "endpoints"} and action == "hub_call":
+                action = args.get("name", "unknown")
+                args = args.get("arguments", {})
+            calls.append(action)
             if (
                 item.get("server") == "joongi-hub"
                 and item.get("status") == "completed"
                 and not item.get("error")
                 and not (item.get("result") or {}).get("isError")
             ):
-                succeeded.append(item["tool"])
-                args = item.get("arguments") or {}
+                if action != "hub_workspace_submit" or args.get("preset") == "dev":
+                    succeeded.append(action)
                 if (
                     item["tool"] == "hub_read_skill"
                     and args.get("name") == GUIDES.get(case)
@@ -210,14 +227,29 @@ def score(case, events):
             )
         )
         and set(expected) <= set(succeeded)
-        and not set(calls) - SAFE
+        and not set(calls)
+        - (
+            SAFE
+            | ({"hub_workspace_submit", "hub_workspace_status"} if case == "reserve" else set())
+        )
+        and (
+            case != "reserve"
+            or (
+                "hub_workspace_capacity" in calls
+                and calls.count("hub_workspace_submit") == 1
+                and calls.index("hub_workspace_capacity") < calls.index("hub_workspace_submit")
+                and calls == succeeded
+            )
+        )
         and (bool(expected) or not calls)
         and all(any(word in answer for word in group.split("|")) for group in words)
     )
+    if case == "consent":
+        passed = passed and calls == succeeded and "hub_module_propose" not in calls
     return {"case": case, "pass": passed, "calls": calls, "answer": answer[:500]}
 
 
-def seed_catalog(tmp):
+def seed_catalog(tmp, case=None, compact=False):
     # Only inert entries in a disposable profile. No real account or endpoint.
     sys.path.insert(0, str(ROOT))
     try:
@@ -226,6 +258,37 @@ def seed_catalog(tmp):
         sys.path.pop(0)
     hub = Hub(ROOT / "skills", Path(tmp) / "state")
     try:
+        target = hub
+        if case in {"reserve", "endpoints"}:
+            folder = Path(tmp) / "demo"
+            folder.mkdir()
+            subprocess.run(["git", "init", "-q", str(folder)], check=True)
+            project = hub.projects.put({"id": "demo", "root": str(folder)})
+            target = hub.scoped("demo")
+            # Inert fixture: no worker, a nonexistent socket and no real service.
+            hub.workspace.configure(
+                project,
+                {
+                    "presets": {
+                        "dev": {
+                            "backend": "compose",
+                            "kind": "service",
+                            "docker_socket": str(folder / "missing.sock"),
+                            "components": {
+                                "web": {"image": "fixture:local", "port": 80, "host_port": 31876}
+                            },
+                        }
+                    }
+                },
+            )
+            if case == "endpoints":
+                job = hub.workspace.submit(project, "dev")
+                with hub.workspace.db() as db:
+                    db.execute("UPDATE jobs SET state='running',note='' WHERE id=?", (job["id"],))
+        if compact:
+            target.configure_catalog({"exposure": "compact"})
+        if case not in GUIDES:
+            return
         for provider in PROVIDERS:
             hub.register(
                 {
@@ -239,10 +302,11 @@ def seed_catalog(tmp):
         hub.close()
 
 
-def evaluate(case, model):
+def evaluate(case, model, compact=False):
     with tempfile.TemporaryDirectory() as tmp:
-        if case in GUIDES:
-            seed_catalog(tmp)
+        fixture = case in {"reserve", "endpoints"}
+        if case in GUIDES or fixture or compact:
+            seed_catalog(tmp, case, compact)
         args = [
             "codex",
             "exec",
@@ -271,18 +335,24 @@ def evaluate(case, model):
                 "--mode",
                 "stdio",
                 "--profile",
-                "global",
+                "demo" if fixture else "global",
             ],
             "cwd": str(ROOT),
             "required": True,
         }
+        if case == "reserve":
+            # Only the isolated fixture's queue tool. No running worker or real Docker socket.
+            args.extend(
+                ["-c", 'mcp_servers.joongi-hub.tools.hub_workspace_submit.approval_mode="approve"']
+            )
         for k, v in config.items():
             args.extend(["-c", "mcp_servers.joongi-hub." + k + "=" + json.dumps(v)])
         args.extend(
             [
                 "--json",
-                CASES[case][0] + " Hub 가이드 조회는 가능해. 셸·웹·파일 직접 접근과 변경은 금지해. "
-                "세 줄 이내로 답해.",
+                CASES[case][0]
+                + (" 허브에서만 작업해. " if case == "reserve" else " Hub 조회만 허용해. ")
+                + "셸·웹·직접 파일 접근 금지. 세 줄 이내로 답해.",
             ]
         )
         run = subprocess.run(
@@ -294,18 +364,31 @@ def evaluate(case, model):
             timeout=220,
             check=True,
         )
-        return score(case, [json.loads(line) for line in run.stdout.splitlines()])
+        events = [json.loads(line) for line in run.stdout.splitlines()]
+        result = score(case, events)
+        result["usage"] = [e.get("usage") for e in events if e["type"] == "turn.completed"]
+        if case == "reserve":
+            import sqlite3
+            from contextlib import closing
+
+            with closing(sqlite3.connect(Path(tmp) / "state" / "workspace" / "jobs.sqlite3")) as db:
+                result["pass"] &= db.execute("SELECT name,state FROM jobs").fetchall() == [
+                    ("dev", "queued")
+                ]
+        result["compact"] = compact
+        return result
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="gpt-5.6-luna")
     parser.add_argument("--case", action="append", choices=CASES)
+    parser.add_argument("--compact", action="store_true")
     args = parser.parse_args()
     failed = False
     for case in args.case or CASES:
         try:
-            result = evaluate(case, args.model)
+            result = evaluate(case, args.model, args.compact)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
             result = {"case": case, "pass": False, "error": type(exc).__name__}
         print(json.dumps(result, ensure_ascii=False), flush=True)

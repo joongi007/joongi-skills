@@ -529,7 +529,18 @@ def main(argv=None):
                 server.server_close()
                 endpoint.unlink(missing_ok=True)
         else:
-            serve_stdio(hub.scoped(args.profile) if hub else None, bridge, args.profile)
+            if bridge or not hub:
+                serve_stdio(hub.scoped(args.profile) if hub else None, bridge, args.profile)
+            else:
+                from joongi_hub.workspace_sessions import Session, current
+
+                session = Session(hub.workspace)
+                token = current.set(session)
+                try:
+                    serve_stdio(hub.scoped(args.profile), None, args.profile)
+                finally:
+                    current.reset(token)
+                    session.close()
     except KeyboardInterrupt:
         pass
     finally:

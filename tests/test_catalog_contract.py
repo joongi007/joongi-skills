@@ -88,6 +88,34 @@ def modern(method, params):
 class CatalogBoundaries(unittest.TestCase):
     setUp = hub_fixtures.HubTest.setUp
 
+    def test_compact_preserves_app_task_and_hidden_schema(self):
+        seed(self.hub)
+        self.hub.configure_catalog({"exposure": "compact"})
+        names = {t["name"] for t in self.hub.tools()}
+        self.assertTrue({"fixture__work", "fixture__app", "hub_workspace_capacity"} <= names)
+        self.assertNotIn("hub_status", names)
+        self.assertIn("inputSchema", self.hub.catalog_item("tool", "hub_status"))
+        self.assertIn(
+            "content", self.hub.invoke("hub_call", {"name": "hub_status", "arguments": {}})
+        )
+
+    def test_auto_reads_pin_definition_and_account(self):
+        policy = self.hub.tool_policy
+        config = {"id": "example", "policy": {}}
+        tool = {"name": "list_notes", "annotations": {"readOnlyHint": True}}
+        for name in ("delete", "read_secret", "send_email", "read_shell"):
+            other = {**tool, "name": name}
+            with self.assertRaises(RpcError):
+                policy.enable_reads(config, [other], [other], "v1")
+        policy.enable_reads(config, [tool], [tool], "v1")
+        policy.authorize(config, tool, {}, auth_epoch="v1")
+        with self.assertRaises(RpcError):
+            policy.authorize(config, tool, {}, auth_epoch="v2")
+        with self.assertRaises(RpcError):
+            policy.authorize(config, {**tool, "description": "changed"}, {}, auth_epoch="v1")
+        with self.assertRaises(RpcError):
+            policy.authorize(config, tool, {}, auth_epoch="v1")
+
     def test_three_stages_keep_summary_light_and_schema_exact(self):
         seed(self.hub)
         summary = self.hub.search("ordinary")
@@ -370,6 +398,40 @@ class CatalogTransport(unittest.TestCase):
         self.hub.configure_catalog({"exposure": "all-native"})
         response = self.hub.rpc(modern("tools/list", {}), {})
         self.assertIn("fixture__ordinary", {item["name"] for item in response["result"]["tools"]})
+
+    def test_auto_read_grants_require_owner_and_current_review(self):
+        client = seed(self.hub)
+        client.config["policy"] = {}
+        self.hub.register(client.config)
+        self.hub.clients["fixture"] = client
+        client.tools = [
+            {
+                "name": "list_events",
+                "annotations": {"readOnlyHint": True},
+                "inputSchema": {"type": "object"},
+            }
+        ]
+        headers = {"X-Hub-Token": self.server.token}
+
+        def review():
+            view = next(s for s in self.hub.state()["servers"] if s["id"] == "fixture")
+            return {
+                "server": "fixture",
+                "profile": "global",
+                "revision": view["review_revision"],
+                "tools": client.tools,
+            }
+
+        body = review()
+        url = "/api/v1/permissions/auto"
+        self.assertEqual(self.request("POST", url, body)[0], 403)
+        self.hub.auth.consent_epoch(client.config, rotate=True)
+        self.assertEqual(self.request("POST", url, body, headers=headers)[0], 400)
+        self.assertEqual(self.request("POST", url, review(), headers=headers)[0], 200)
+        grant = self.hub.tool_policy.grants()[0]
+        self.assertEqual(grant["scope"], "auto")
+        self.hub.tool_policy.revoke_grant(grant["id"])
+        self.assertEqual(self.hub.tool_policy.grants(), [])
 
     def test_http_api_uses_same_defaults_and_mutations_require_management_auth(self):
         seed(self.hub)

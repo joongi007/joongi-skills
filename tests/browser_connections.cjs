@@ -32,7 +32,7 @@ async function main() {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(fixture.ui_url);
-  await page.getByRole('heading', { name: '나의 도구를 연결하는 곳' }).waitFor();
+  await page.getByRole('heading', { name: '작업 공간', exact: true }).waitFor();
   await page.getByText('임시 저장소를 사용 중입니다.', { exact: false }).waitFor();
   await page.getByRole('button', { name: 'MCP 연결', exact: true }).click();
   await page.getByText('추천 MCP', { exact: true }).click();

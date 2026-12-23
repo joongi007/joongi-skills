@@ -76,6 +76,7 @@
       "POST /api/v1/context/revoke",
       "POST /api/v1/panel/close",
       "POST /api/v1/panel/heartbeat",
+      "POST /api/v1/permissions/auto",
       "POST /api/v1/projects",
       "POST /api/v1/runtime/stop",
       "POST /api/v1/servers",

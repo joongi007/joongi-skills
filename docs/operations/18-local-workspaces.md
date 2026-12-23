@@ -100,7 +100,9 @@ Docker에 있는 `example-app:dev`를 사용합니다. 표시된 명령과 포�
 작업 ID, 대기 이유는 **실행 작업** 화면에도 표시됩니다. 터미널에서는
 `joongi-hub workspace status --project my-project`로 확인할 수 있습니다.
 
-같은 개발 환경을 다시 요청하면 기존 환경을 재사용합니다. `seconds`가 지나면 환경이 자동으로 중지됩니다.
+`hub_workspace_capacity`에서 프로젝트의 실행 구성과 포트, `active`, `session_cleanup`, `auto_enable`을 먼저 확인합니다. 공용 정책 `agent_sessions`는 관리자 자동 시작과 순수 stdio 세션별 임대를 켭니다. 30초마다 갱신하고 마지막 세션 종료 또는 120초 만료 후 회수합니다. HTTP와 HTTP로 중계되는 연결은 시간 제한을 사용합니다. `auto_modules`는 등록한 프로젝트의 순수 stdio에 routing과 observability 활성화만 위임합니다. 두 옵션은 기본 꺼짐입니다.
+
+같은 개발 환경을 다시 요청하면 기존 환경을 재사용합니다. 구성에 `keep_running: true`를 명시한 전용 서비스는 직접 중지합니다. 그 밖에는 `seconds`가 지나면 환경이 자동으로 중지됩니다.
 이 시간은 서비스 기본 1시간, 일회성 작업 기본 10분이며 구성에서 바꿀 수 있습니다. 에이전트가 텍스트로
 임의 셸 명령이나 Docker 실행 옵션을 제출할 수는 없습니다. 전수 검사 구성에는 `"level": "full"`을 지정하고
 실행 요청에 사유를 함께 보냅니다. 사용자가 `pause_new`를 켜면 새 요청은 대기하고 이미 켠 환경은 유지됩니다.
@@ -120,7 +122,7 @@ Docker에 있는 `example-app:dev`를 사용합니다. 표시된 명령과 포�
 특정 물리 코어를 지정하지 않습니다. 환경에 API와 DB를 함께 넣으면 각 구성요소의 요구량을 합산합니다.
 
 예산이 다른 `test-light`와 `test-full`을 각각 등록하면 에이전트가 현재 여유에 맞는 구성을 선택할 수
-있습니다. `hub_workspace_submit`은 구성 이름을 받습니다. 작업별 한도를 바꾸려면 설정과 제안에서 수정하거나 등록 파일을 고쳐 다시 등록하세요. 사용 가능한 예산이 부족하면 작업이 대기하고, 실행할 때 Compose 컨테이너에는
+있습니다. `hub_workspace_submit`은 구성 이름을 받습니다. 단일 일반 구성은 `limits`의 `cpu_millicores`와 `memory_mib`로 기존 한도 안에서 배정량을 낮출 수 있습니다. `wait_seconds`는 최대 15초까지 상태를 기다립니다. 한도를 높이려면 설정과 제안에서 수정하거나 등록 파일을 고쳐 다시 등록하세요. 사용 가능한 예산이 부족하면 작업이 대기하고, 실행할 때 Compose 컨테이너에는
 CPU·메모리 한도, k3s Pod에는 리소스 요청값과 한도를 적용합니다.
 [Docker 컨테이너 자원 제한](https://docs.docker.com/engine/containers/resource_constraints/) ·
 [Kubernetes 리소스 관리](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/)

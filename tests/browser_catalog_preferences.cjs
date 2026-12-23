@@ -47,10 +47,12 @@ async function main() {
     if (path === '/api/v1/call') calls++;
   });
   await page.goto(fixture.ui_url);
-  await page.getByRole('heading', { name: '나의 도구를 연결하는 곳' }).waitFor();
+  await page.getByRole('heading', { name: '작업 공간', exact: true }).waitFor();
+  await page.locator('#search-toggle').click();
   const search = page.getByRole('region', { name: '통합 검색', exact: true });
   const input = search.getByRole('searchbox');
   async function find(query) {
+    if (!(await input.isVisible())) await page.locator('#search-toggle').click();
     await input.fill(query);
     const response = page.waitForResponse(
       (response) => new URL(response.url()).pathname === '/api/v1/search',
@@ -206,6 +208,7 @@ async function main() {
   await preferences.getByLabel('스킬 출처 묶음', { exact: true }).selectOption('design');
   await preferences.getByRole('button', { name: '추가 목록에 넣기', exact: true }).click();
   await save();
+  if (!(await input.isVisible())) await page.locator('#search-toggle').click();
   await page
     .getByRole('region', { name: '통합 검색', exact: true })
     .getByLabel('통합 검색 종류')

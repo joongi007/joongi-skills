@@ -112,7 +112,7 @@ async function main() {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(fixture.ui_url);
-  await page.getByRole('heading', { name: '나의 도구를 연결하는 곳' }).waitFor();
+  await page.getByRole('heading', { name: '작업 공간', exact: true }).waitFor();
   assert.equal(
     await page.locator('.intro-panel').count(),
     0,
@@ -253,6 +253,10 @@ async function main() {
   await page.unroute('**/api/v1/skill-management/plan');
   await page.setViewportSize({ width: 390, height: 900 });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  assert(await page.locator('.nav').isHidden());
+  await page.locator('#menu-all').click();
+  assert.equal(await page.locator('#menu-all').getAttribute('aria-expanded'), 'true');
+  assert(await page.locator('.nav').evaluate((node) => node.scrollWidth <= node.clientWidth));
   const sizes = await page
     .locator('#refresh, .nav button, #skill-manager button')
     .evaluateAll((nodes) =>
@@ -264,6 +268,9 @@ async function main() {
     sizes.every((size) => size >= 44),
     `Small mobile targets: ${sizes}`,
   );
+  await page.keyboard.press('Escape');
+  assert(await page.locator('.nav').isHidden());
+  assert.equal(await page.locator('#menu-all').getAttribute('aria-expanded'), 'false');
   await page.screenshot({ path: join(directory, 'mobile-ux.png'), fullPage: true });
   // Scope failure must never repopulate the screen from the previous catalog.
   await page.evaluate(async (root) => {
@@ -286,6 +293,7 @@ async function main() {
   await page
     .getByRole('heading', { name: '작업 공간을 불러올 수 없습니다', exact: true })
     .waitFor();
+  await page.locator('#menu-all').click();
   await page.getByRole('button', { name: '스킬 라이브러리', exact: true }).click();
   assert.equal(await page.locator('.skill-button').count(), 0);
   assert.equal(await page.getByLabel('protected 비밀 값').count(), 0);
@@ -295,6 +303,7 @@ async function main() {
   assert.equal(await page.locator('.skill-button').count(), 0);
   await page.getByLabel('작업 범위').selectOption('global');
   await page.waitForFunction(() => document.querySelector('#page').dataset.profile === 'global');
+  await page.locator('#menu-all').click();
   await page.getByRole('button', { name: '프로젝트 범위', exact: true }).click();
   await page.getByRole('button', { name: '+ 프로젝트', exact: true }).click();
   await page.getByLabel('이름', { exact: true }).fill('유지할 프로젝트');
@@ -316,7 +325,7 @@ async function main() {
   await startup.unroute('**/api/v1/projects');
   await startup.getByRole('button', { name: '다시 연결', exact: true }).focus();
   await startup.keyboard.press('Enter');
-  await startup.getByRole('heading', { name: '나의 도구를 연결하는 곳' }).waitFor();
+  await startup.getByRole('heading', { name: '작업 공간', exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log(
     'UI/UX regressions passed: plan invalidation/races, scope failure/retry, drafts, auth actions, safe Markdown, operational overview, mobile targets and keyboard retry',

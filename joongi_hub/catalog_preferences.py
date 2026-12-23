@@ -112,8 +112,8 @@ def validate(value, check_source_paths=False):
         _bad()
     if type(value["schema"]) is not int or value["schema"] != 1:
         _bad("지원하지 않는 카탈로그 설정 버전입니다.")
-    if value["exposure"] not in ("search-first", "all-native"):
-        _bad("도구 노출은 search-first 또는 all-native로 지정하세요.")
+    if value["exposure"] not in ("search-first", "compact", "all-native"):
+        _bad("도구 노출은 search-first, compact 또는 all-native로 지정하세요.")
     if type(value["usage_enabled"]) is not bool:
         _bad()
     sources = value["sources"]

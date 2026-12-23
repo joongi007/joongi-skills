@@ -25,14 +25,84 @@
         <section id="purpose" class="guide-intro" aria-labelledby="guide-title">
           <h1 id="guide-title">Joongi Hub 문서</h1>
           <p class="guide-lead"
-            >처음이라면 설치 후 스킬 하나를 찾아보세요. 이미 연결했다면 도구 검색, 실행 환경 관리,
-            외부 서비스 연결 중 필요한 작업을 고르세요.</p
+            >처음이라면 외부 계정 없이 스킬 하나를 써 보세요. 이미 설치했다면 필요한 연결이나 개발
+            환경을 선택하세요.</p
           >
-          <div class="guide-actions">
-            <a class="guide-primary" href="docs/start.html">처음 사용하기</a>
-            <a href="docs/install.html">설치 방법</a>
-          </div>
-        </section>
+          <div class="guide-actions"
+            ><a class="guide-primary" href="docs/start.html">처음 사용하기</a
+            ><a href="docs/install.html">설치 방법</a></div
+          ></section
+        >
+        <section id="details" class="guide-section" aria-labelledby="details-title">
+          <h2 id="details-title">하려는 일로 찾기</h2>
+          <div class="routes"
+            ><section
+              ><h3>스킬과 도구 찾기</h3
+              ><ul
+                ><li id="skills"
+                  ><span
+                    ><a href="docs/skills.html#section-기본-스킬">스킬별 용도와 요청 예시</a></span
+                  ></li
+                ><li id="toolkits"
+                  ><span><a href="docs/toolkits.html">분야별 도구 검색</a></span> </li
+                ><li id="security-tools">
+                  <span
+                    ><a href="docs/toolkits.html#section-보안-도구-고르기"
+                      >보안 도구 고르기</a
+                    ></span
+                  > </li
+                ><li
+                  ><span
+                    ><a href="docs/mcp.html#section-에이전트에서-도구-찾기"
+                      >통합 검색 사용하기</a
+                    ></span
+                  ></li
+                ></ul
+              ></section
+            ><section
+              ><h3>외부 서비스 연결</h3
+              ><ul
+                ><li id="mcp"
+                  ><span><a href="docs/tools.html">MCP 목록 보기</a></span></li
+                ><li
+                  ><span
+                    ><a href="docs/mcp.html#section-추천-mcp에서-시작하기"
+                      >Notion·GitHub 연결하기</a
+                    ></span
+                  ></li
+                ><li
+                  ><span><a href="docs/browser.html">브라우저 연결하기</a></span></li
+                ><li
+                  ><span
+                    ><a href="docs/mcp.html#section-mcp-설정-옮기기"
+                      >다른 컴퓨터로 연결 옮기기</a
+                    ></span
+                  ></li
+                ></ul
+              ></section
+            ><section
+              ><h3>개발 환경 관리</h3
+              ><ul
+                ><li
+                  ><span><a href="docs/workspace.html">실행 작업과 자원 관리</a></span></li
+                ><li
+                  ><span><a href="docs/modules.html">메모리 권장량 확인하기</a></span>
+                </li></ul
+              ></section
+            ><section
+              ><h3>유지 관리와 기여</h3
+              ><ul
+                ><li
+                  ><span
+                    ><a href="docs/install.html#section-관리-명령">업데이트·제거하기</a></span
+                  ></li
+                ><li
+                  ><span><a href="docs/skills.html#section-스킬-기여하기">스킬 기여하기</a></span>
+                </li></ul
+              ></section
+            ></div
+          ></section
+        >
         <fieldset class="examples"
           ><legend>실제 화면으로 보는 사용 예시</legend
           ><input type="radio" id="see-search" name="example" checked /><label for="see-search"
@@ -48,8 +118,8 @@
             ><a href="docs/toolkits.html"
               ><img
                 src="screens/search.png"
-                width="1012"
-                height="542"
+                width="1034"
+                height="425"
                 alt="검색 예시 화면 안내. 작업에 맞는 가이드 고르기" /></a></figure
           ><figure class="guide-example show-servers"
             ><figcaption
@@ -58,8 +128,8 @@
             ><a href="docs/mcp.html"
               ><img
                 src="screens/servers.png"
-                width="1584"
-                height="412"
+                width="1034"
+                height="305"
                 alt="연결 예시 화면 안내. 추천 MCP에서 등록하기" /></a></figure
           ><figure class="guide-example show-monitor"
             ><figcaption
@@ -68,85 +138,10 @@
             ><a href="docs/modules.html"
               ><img
                 src="screens/monitor.png"
-                width="1042"
-                height="419"
+                width="1034"
+                height="393"
                 alt="측정 예시 화면 안내. 예시 데이터로 권장량 읽기" /></a></figure
         ></fieldset>
-        <section id="details" class="guide-section" aria-labelledby="details-title">
-          <h2 id="details-title">하려는 일로 찾기</h2>
-          <dl class="guide-links">
-            <div
-              ><dt><a href="docs/modules.html">메모리 권장량 확인하기</a></dt>
-              <dd
-                >컨테이너를 측정하고, 포트를 자동으로 배정하거나 프로젝트끼리 DB를 공유합니다.</dd
-              ></div
-            >
-            <div
-              ><dt><a href="docs/skills.html#section-스킬-기여하기">스킬 기여하기</a></dt>
-              <dd>개인 작업에서 얻은 노하우를 공유할 때 확인할 사항과 심사 절차입니다.</dd></div
-            >
-            <div
-              ><dt><a href="docs/mcp.html#section-에이전트에서-도구-찾기">통합 검색 사용하기</a></dt
-              ><dd>스킬·서버·도구를 함께 찾고, 프롬프트는 어디에서 불러오는지 확인합니다.</dd></div
-            >
-            <div
-              ><dt><a href="docs/workspace.html">실행 작업과 자원 관리</a></dt
-              ><dd
-                >웹에서 개발 환경을 등록하고 에이전트가 요청한 테스트의 대기 사유와 남은 자원을
-                확인합니다.</dd
-              ></div
-            >
-            <div id="toolkits"
-              ><dt><a href="docs/toolkits.html">분야별 도구 검색</a></dt>
-              <dd
-                >영상·음향, 게임·디자인, 백엔드·AI, 로봇·센서 작업에 맞는 도구를 실제 검색 화면과
-                함께 살펴봅니다.</dd
-              ></div
-            >
-            <div id="security-tools">
-              <dt><a href="docs/toolkits.html#section-보안-도구-고르기">보안 도구 고르기</a></dt>
-              <dd
-                >Git 이력에 남은 API 키부터 컨테이너 보안까지, 확인하려는 대상에 맞춰 도구 하나를
-                고릅니다.</dd
-              >
-            </div>
-            <div id="skills"
-              ><dt><a href="docs/skills.html#section-기본-스킬">스킬별 용도와 요청 예시</a></dt
-              ><dd
-                >문서를 다듬거나, 설계를 검토하거나, 다이어그램을 만들 때 어떤 스킬을 쓸지
-                고릅니다.</dd
-              ></div
-            >
-            <div id="mcp"
-              ><dt><a href="docs/tools.html">MCP 목록 보기</a></dt
-              ><dd
-                >기본 Hub 도구, 준비가 필요한 브라우저·코드 그래프, 직접 연결하는 서비스를
-                확인합니다.</dd
-              ></div
-            >
-            <div
-              ><dt
-                ><a href="docs/mcp.html#section-추천-mcp에서-시작하기"
-                  >Notion·GitHub 연결하기</a
-                ></dt
-              ><dd>추천 목록에서 등록 폼을 열고 서비스에 로그인하거나 토큰을 설정합니다.</dd></div
-            >
-            <div
-              ><dt><a href="docs/browser.html">브라우저 연결하기</a></dt
-              ><dd
-                >공개 사이트를 별도 브라우저에서 확인하거나, 로그인된 Windows Edge로 작업합니다.</dd
-              ></div
-            >
-            <div
-              ><dt><a href="docs/mcp.html#section-mcp-설정-옮기기">다른 컴퓨터로 연결 옮기기</a></dt
-              ><dd>원격 MCP 설정을 내보내고 새 환경에서 다시 인증합니다.</dd></div
-            >
-            <div
-              ><dt><a href="docs/install.html#section-관리-명령">업데이트·제거하기</a></dt
-              ><dd>운영체제별 관리 명령을 확인합니다.</dd></div
-            >
-          </dl>
-        </section>
         <section id="prompts" class="guide-section" aria-labelledby="support-title">
           <h2 id="support-title">연결 설정과 호환성</h2>
           <p

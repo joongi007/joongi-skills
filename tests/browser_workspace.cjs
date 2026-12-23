@@ -59,6 +59,11 @@ async function main() {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto(fixture.ui_url);
+  const profile = page.locator('#profile-select');
+  await profile.waitFor();
+  assert.ok(await profile.evaluate((e) => parseFloat(getComputedStyle(e).paddingInlineEnd) >= 36));
+  const disclosure = page.locator('.workspace-panel details > summary').first();
+
   await page.getByRole('button', { name: '프로젝트 자료', exact: true }).click();
   const path = page.getByLabel('위키 문서 경로');
   await path.fill('.local/wiki/private.md');
@@ -125,6 +130,21 @@ async function main() {
   const jobs = page.locator('[data-job]');
   await jobs.getByText('대기 중', { exact: true }).waitFor();
   assert(!(await page.locator('#workspace-live').innerText()).includes('null'));
+  const overview = page.getByLabel('실행 현황');
+  await overview.getByText('시작·대기').waitFor();
+  assert.ok(
+    await disclosure.evaluate((e) => {
+      const style = getComputedStyle(e);
+      return (
+        parseFloat(style.columnGap) >= 12 && parseFloat(getComputedStyle(e, '::after').width) >= 8
+      );
+    }),
+  );
+  if (process.env.HUB_UI_AUDIT)
+    await page.locator('.workspace-panel').screenshot({ path: process.env.HUB_UI_AUDIT });
+  await page.setViewportSize({ width: 390, height: 844 });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await page.setViewportSize({ width: 1336, height: 1000 });
   const queued = (await mcp('hub_workspace_status', {})).jobs[0];
   await mcp('hub_workspace_stop', { id: queued.id });
   await jobs.getByText('취소됨', { exact: true }).waitFor();
@@ -132,6 +152,13 @@ async function main() {
 
   const submitted = await mcp('hub_workspace_submit', { preset: 'dev' });
   await page.getByLabel('작업 범위').selectOption('global');
+  await settings.click();
+  await page.getByLabel('세션 자동 회수', { exact: true }).check();
+  assert.equal(
+    JSON.parse(await page.getByLabel('설정 JSON', { exact: true }).inputValue()).policy.auto_worker,
+    true,
+  );
+  await settings.click();
   await page.getByRole('button', { name: '새 작업 일시 중지' }).click();
   await page.getByText('새 작업 일시 중지 중', { exact: true }).waitFor();
   assert.equal((await mcp('hub_workspace_status', {})).policy.pause_new, true);
@@ -164,6 +191,7 @@ async function main() {
       .first()
       .screenshot({ path: process.env.JOONGI_MONITOR_CAPTURE });
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.locator('#menu-all').click();
   await page.getByRole('button', { name: '프로젝트 자료', exact: true }).click();
   await page.getByLabel('보내는 프로젝트').waitFor();
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));

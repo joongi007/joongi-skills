@@ -69,6 +69,7 @@ async function main() {
     .waitFor();
   await popup.getByText('이 도구를 1시간 허용했습니다.', { exact: false }).waitFor();
   assert.equal(popup.isClosed(), false, 'Inbox stays open while another request is pending');
+  await page.locator('#menu-all').click();
   await page.getByRole('button', { name: 'MCP 연결', exact: true }).click();
   const section = page.getByRole('region', { name: '도구 호출 승인' });
   await section.getByText('1시간 허용 ·', { exact: false }).waitFor();
