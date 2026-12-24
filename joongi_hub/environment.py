@@ -23,6 +23,7 @@ def descriptor():
         "name": TOOL,
         "description": "Project environment. inspect once for .env key names only. "
         "prepare opens batch owner input. Do not request values or read files. "
+        'Optional prepare bindings: {"API_KEY":"input","DB_PASS":"hub://project/db/password"}. '
         "Only on explicit launch: run an approved preset. Use status/stop for local runs. "
         "Use hub_workspace_submit for linked Compose presets.",
         "inputSchema": {
@@ -32,6 +33,14 @@ def descriptor():
             "properties": {
                 "action": {"type": "string", "enum": list(ACTIONS)},
                 "preset": LABEL,
+                "bindings": {
+                    "type": "object",
+                    "maxProperties": 32,
+                    "additionalProperties": {
+                        "type": "string",
+                        "pattern": "^(input|hub://project/[a-z][a-z0-9_-]{0,39}/[a-z_]+)$",
+                    },
+                },
                 "request_id": {"type": "string", "description": "Receipt from prepare"},
             },
         },
@@ -132,7 +141,12 @@ class Environments:
                 fields=FIELDS,
                 references={k: v for k, v in raw.items() if env.REF.fullmatch(v)},
                 requests=[
-                    {"id": key, "name": r["name"], "command": r.get("command")}
+                    {
+                        "id": key,
+                        "name": r["name"],
+                        "command": r.get("command"),
+                        "bindings": r["bindings"],
+                    }
                     for key, r in self.requests.items()
                     if r["status"] == "pending" and r["epoch"] == state.get("env_epoch", 0)
                 ],
@@ -192,6 +206,8 @@ class Environments:
             <= (
                 {"action", "preset", "request_id"}
                 if action in ("run", "status")
+                else {"action", "preset", "bindings"}
+                if action == "prepare"
                 else {"action", "preset"}
             )
         )
@@ -213,6 +229,20 @@ class Environments:
                 if action == "status":
                     return {"status": row["status"]}
             if action == "prepare":
+                suggested = args.get("bindings", {})
+                require(isinstance(suggested, dict) and len(suggested) <= 32)
+                for variable, source in suggested.items():
+                    require(
+                        isinstance(variable, str)
+                        and env.NAME.fullmatch(variable)
+                        and not env.BLOCK.fullmatch(variable)
+                    )
+                    if source != "input":
+                        require(isinstance(source, str) and len(source) <= 96)
+                        match = env.REF.fullmatch(source)
+                        require(match and state["enabled"])
+                        saved = state["saved"].get(match[1])
+                        require(usable(saved) and match[2] in FIELDS[saved["kind"]])
                 if owner != "http-local":
                     for pending in self.requests.values():
                         if (
@@ -221,6 +251,7 @@ class Environments:
                             and pending["status"] == "pending"
                             and pending["epoch"] == state.get("env_epoch", 0)
                             and pending.get("command") == command
+                            and pending["bindings"] == suggested
                         ):
                             return {
                                 "status": "pending",
@@ -238,6 +269,7 @@ class Environments:
                     "epoch": state.get("env_epoch", 0),
                     "timer": timer,
                     "receipt": receipt,
+                    "bindings": dict(suggested),
                     "command": command,
                     "status": "pending",
                 }

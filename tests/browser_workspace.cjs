@@ -84,9 +84,21 @@ async function main() {
   await page.getByLabel('작업 범위').selectOption('web');
   await page.getByRole('button', { name: '파일 용량 확인' }).click();
   await page.getByText('개인 위키 ·', { exact: false }).waitFor();
-  const launch = await mcp('hub_environment', { action: 'prepare', preset: 'dev' });
+  const launch = await mcp('hub_environment', {
+    action: 'prepare',
+    preset: 'dev',
+    bindings: { EXTRA_KEY: 'input' },
+  });
   assert.equal(launch.status, 'pending');
-  const ticket = await mcp('hub_secret', { action: 'request', alias: 'billing', kind: 'api_key' });
+  const ticket = await mcp('hub_secret', {
+    action: 'request',
+    alias: 'billing',
+    kind: 'api_key',
+    mode: 'https',
+    target: 'https://api.example.com/v1/me',
+    env: { BILLING_KEY: 'key' },
+    expires_at: Date.parse('2098-05-01T09:00') / 1000,
+  });
   assert.equal(ticket.status, 'pending');
   await page.route('**/api/v1/secrets*', async (route) => {
     if (route.request().method() !== 'GET') return route.continue();
@@ -99,7 +111,10 @@ async function main() {
   await page.getByRole('button', { name: '비밀 관리', exact: true }).click();
   await page.getByText('비밀 관리 켜기', { exact: true }).click();
   const card = page.locator('.vault-section').filter({ hasText: '요청 확인' });
-  await card.getByLabel('사용 대상').fill('https://api.example.com/v1/me');
+  await card.getByText('사용 설정 변경').click();
+  assert.equal(await card.getByLabel('사용 대상').inputValue(), 'https://api.example.com/v1/me');
+  assert.equal(await card.getByLabel('API Key 연결 변수').inputValue(), 'BILLING_KEY');
+  await card.getByText('사용 설정 변경').click();
   await card.getByLabel('API Key', { exact: true }).fill('dummy-for-browser');
   await page.setViewportSize({ width: 360, height: 800 });
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
@@ -117,8 +132,8 @@ async function main() {
     await frame.screenshot({ path: process.env.VAULT_SCREEN });
     await frame.evaluate((node) => node.replaceWith(node.firstElementChild));
   }
-  await card.getByLabel('사용 만료 시각 (선택)').fill('2098-05-01T09:00');
-  await card.getByRole('checkbox').check();
+  assert.equal(await card.getByLabel('사용 만료 시각 (선택)').inputValue(), '2098-05-01T09:00');
+
   await card.getByText('사용 승인', { exact: true }).click();
   await page.getByText('사용 중인 권한', { exact: true }).waitFor();
   assert(!(await page.content()).includes('dummy-for-browser'));
@@ -144,8 +159,31 @@ async function main() {
   assert(!(await page.content()).includes('dummy-next'));
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   page.once('dialog', (d) => d.accept());
+  const localOnly = await mcp('hub_secret', {
+    action: 'request',
+    alias: 'reports',
+    kind: 'bearer',
+    mode: 'project',
+    env: { REPORT_TOKEN: 'token' },
+    preset: 'report',
+  });
+  assert.equal(localOnly.status, 'pending');
   await cancel.click();
   await cancel.waitFor({ state: 'hidden' });
+  await card.getByText('프로젝트에 저장', { exact: true }).waitFor();
+  assert.equal(await card.getByLabel('사용 대상').isVisible(), false);
+  assert((await card.innerText()).includes('REPORT_TOKEN'));
+  await card.getByLabel('토큰', { exact: true }).fill('dummy-project-only');
+  await card.getByText('프로젝트에 저장', { exact: true }).click();
+  await card.waitFor({ state: 'hidden' });
+  assert.equal(
+    (await mcp('hub_secret', { action: 'status', request_id: localOnly.request_id })).status,
+    'stored',
+  );
+  assert.equal(
+    (await mcp('hub_secret', { action: 'use', request_id: localOnly.request_id })).code,
+    -32602,
+  );
   await page.getByText('dev 실행 준비', { exact: true }).waitFor();
   const recipe = page
     .locator('.vault-section')
@@ -155,6 +193,12 @@ async function main() {
   await recipe
     .getByLabel('실행 명령 (JSON 배열)')
     .fill(JSON.stringify([process.execPath, '--version']));
+  assert.equal(
+    await recipe.getByLabel('BILLING_KEY', { exact: true }).inputValue(),
+    'hub://project/billing/key',
+  );
+  assert.equal(await recipe.getByLabel('EXTRA_KEY', { exact: true }).inputValue(), 'input');
+  await recipe.getByLabel('EXTRA_KEY', { exact: true }).selectOption('skip');
   await recipe.getByLabel('BILLING_KEY', { exact: true }).selectOption('input');
   if (process.env.ENV_SCREEN) {
     await page.setViewportSize({ width: 900, height: 1150 });

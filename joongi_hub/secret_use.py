@@ -1,4 +1,4 @@
-"""Fixed owner-selected operations. No agent-supplied URLs, commands or response bodies."""
+"""Owner-confirmed operations. Target suggestions never authorize a request."""
 
 import base64
 import configparser
@@ -46,6 +46,18 @@ def validate(kind, values, mode, target):
             and 0 < len(obj) <= 32
             and all(isinstance(v, str) for v in obj.values())
         )
+    validate_target(kind, mode, target)
+    if mode == "aws" and kind == "aws_sso":
+        require(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", values["profile"]))
+    if mode == "https":
+        require(all(v.isascii() and v.isprintable() for v in values.values()))
+        require(":" not in values.get("username", ""))
+
+
+def validate_target(kind, mode, target):
+    if mode == "project":
+        require(target == "")
+        return
     require(
         isinstance(target, str)
         and 0 < len(target) <= 512
@@ -59,19 +71,20 @@ def validate(kind, values, mode, target):
             kind in ("aws_sso", "access_key")
             and re.fullmatch(r"[a-z0-9][a-z0-9-]{1,61}[a-z0-9]", target)
         )
-        if kind == "aws_sso":
-            require(re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", values["profile"]))
     else:
         require(mode == "https" and kind in ("api_key", "bearer", "basic"))
-        url = urlsplit(target)
+        try:
+            url = urlsplit(target)
+            port = url.port
+        except ValueError:
+            require(False)
+        require(not re.search(r"[\x00-\x1f\x7f]", target))
         require(
             url.scheme == "https"
             and url.hostname
-            and url.port in (None, 443)
+            and port in (None, 443)
             and re.fullmatch(r"[a-zA-Z0-9.-]+(:443)?", url.netloc)
         )
-        require(all(v.isascii() and v.isprintable() for v in values.values()))
-        require(":" not in values.get("username", ""))
 
 
 def probe(target, kind, fields):
@@ -120,6 +133,7 @@ def quiet(args, env, *, payload=None, timeout=30):
 
 
 def use(mode, target, kind, values):
+    require(mode != "project")
     validate(kind, values, mode, target)
     if mode == "https":
         return probe(target, kind, values)

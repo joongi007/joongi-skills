@@ -120,6 +120,37 @@ class SecretTests(unittest.TestCase):
         self.ui(action="revoke", alias="billing", version=version)
         self.assertFalse(self.manager.state()["rotations"])
 
+    def test_proposed_settings_no_use_or_retarget(self):
+        args = {
+            "kind": "api_key",
+            "alias": "billing",
+            "mode": "https",
+            "target": self.data["target"],
+            "lifetime": "hour",
+        }
+        for bad in [
+            {"target": "http://example.org"},
+            {"target": "https://example.org/?a=b"},
+            {"target": "https://a:bad/"},
+            {"lifetime": "forever"},
+            {"env": {"KEY": "key"}},
+            {"expires_at": False},
+            {"remember": True},
+            {"values": {}},
+        ]:
+            with self.assertRaises(RpcError):
+                self.agent("request", **{**args, **bad})
+        ticket = self.agent("request", **args)
+        view = self.manager.view()["pending"][0]
+        self.assertEqual(view["target"], self.data["target"])
+        self.assertEqual(view["lifetime"], "hour")
+        self.assertEqual(self.agent("status", request_id=ticket["request_id"])["status"], "pending")
+        self.ui(action="approve", id=view["id"], remember=True, **self.data)
+        self.assertEqual(
+            self.agent("request", **{**args, "target": "https://other.example.org/"})["status"],
+            "conflict",
+        )
+
     def test_one_shot_and_owner(self):
         ref = self.grant()
         for view in (self.manager.view(), self.agent("list"), self.agent("status", **ref)):
