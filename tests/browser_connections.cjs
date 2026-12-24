@@ -76,7 +76,50 @@ async function main() {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   await page.screenshot({ path: join(directory, 'transfer-mobile.png'), fullPage: true });
   await page.setViewportSize({ width: 1440, height: 1000 });
+  let policy = 'notify';
+  await page.route('**/api/v1/updates', async (route) => {
+    const body = route.request().postDataJSON() || {};
+    policy = body.mode || policy;
+    await route.fulfill({
+      json: {
+        mode: policy,
+        current: 'a'.repeat(40),
+        latest: 'b'.repeat(40),
+        status: body.revision ? 'updated' : policy === 'pinned' ? 'pinned' : 'pending',
+        agents: { claude: 'external_path', codex: 'managed' },
+      },
+    });
+  });
   await page.getByRole('button', { name: '연결 설정', exact: true }).click();
+  const updates = page.getByRole('region', { name: 'Hub 업데이트' });
+  await updates.getByText('외부 연결 경로 제외').waitFor();
+  if (process.env.UPDATE_SCREEN) {
+    await page.setViewportSize({ width: 1080, height: 1080 });
+    await updates.evaluate((node) => {
+      node.style.margin = '24px';
+      node.style.boxShadow = '0 0 0 20px #f5f7fc';
+    });
+    const box = await updates.boundingBox();
+    await page.screenshot({
+      path: process.env.UPDATE_SCREEN,
+      fullPage: true,
+      clip: {
+        x: box.x - 18,
+        y: box.y + (await page.evaluate(() => scrollY)) - 18,
+        width: box.width + 36,
+        height: box.height + 36,
+      },
+    });
+    await page.setViewportSize({ width: 390, height: 900 });
+  }
+  await updates.getByLabel('업데이트 방식').selectOption('pinned');
+  await updates.getByText(/현재 버전을 유지합니다/).waitFor();
+  assert.equal(await updates.getByText('확인하고 업데이트').count(), 0);
+  await updates.getByLabel('업데이트 방식').selectOption('manual');
+  await updates.getByText('확인하고 업데이트').click();
+  await updates.getByText(/새 버전이 적용됩니다/).waitFor();
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+
   const mode = page.getByLabel('Hub 연결 방식');
   await mode.waitFor();
   assert.equal(await mode.inputValue(), 'stdio');

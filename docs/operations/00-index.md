@@ -126,3 +126,9 @@ Codex Security의 공식 MCP 범위와 안전한 통합 조건은 [연동 검토
 기존 Windows Edge 로그인으로 백그라운드 작업을 하려면 [개인 Edge 모드](17-personal-edge.md)를 준비한다.
 개인 모드는 OS 샌드박스가 아니며 기존 계정의 권한을 공유한다.
 허용 HTTPS 사이트·호출 승인·화면 모드를 확인하고 사용한다. 기본 설치나 TinyFish 로그인과는 별개다.
+
+## Hub 배포본 업데이트
+
+[설치 경로와 승인 방식](../../site/docs/install.md#에이전트에게-업데이트-맡기기)을 먼저 확인한다. `hub_update`는 인자로 action 하나만 받는다. `status`는 로컬 기록, `check`는 공개 배포 조회, `request`는 설치 요청이다. 조회할 때 설치를 요청하지 않는다. pending이면 사용자 승인을 기다리고 status로 확인한다. partial이면 호스트별 result를 확인한다. 버전 고정과 승인 정책은 공용 관리 화면의 /api/v1/updates에서만 변경한다.
+
+배포 권한 범위가 늘어나면 joongi_hub/update-policy.json도 함께 변경한다. 자동 업데이트는 설치본과 서명된 배포본의 선언이 다르면 중단한다. 이 선언의 비교로 코드의 동작을 모두 검증할 수는 없다. CLI로 직접 실행하는 설치와 업데이트는 Hub의 자동화 정책과 별개다.

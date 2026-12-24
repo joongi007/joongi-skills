@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
 import gzip
 import hashlib
 import io
@@ -208,20 +209,20 @@ def copy_tree(source: Path, target: Path) -> None:
             shutil.copy2(path, destination)
 
 
-def download_bundle(base: str, target: Path) -> Path:
+def download_bundle(base: str, target: Path, *, expected=None) -> Path:
     """Fetch a Pages bundle with bounded extraction and same-origin integrity data."""
     if not base.startswith("https://"):
         raise InstallError("Download base must use HTTPS")
     base = base.rstrip("/") + "/"
     with urllib.request.urlopen(base + "bundle-manifest.json", timeout=30) as response:
         manifest = json.loads(response.read(64 * 1024))
-    expected = manifest.get("sha256", "")
-    if not re.fullmatch(r"[0-9a-f]{64}", expected):
+    expected_digest = manifest.get("sha256", "")
+    if not re.fullmatch(r"[0-9a-f]{64}", expected_digest):
         raise InstallError("Invalid bundle SHA256 metadata")
     # A fixed basename prevents a manifest redirecting downloads to another host.
     with urllib.request.urlopen(base + "joongi-skills.tar.gz", timeout=60) as response:
         data = response.read(32 * 1024 * 1024 + 1)
-    if len(data) > 32 * 1024 * 1024 or digest(data) != expected:
+    if len(data) > 32 * 1024 * 1024 or digest(data) != expected_digest:
         raise InstallError("Bundle size or SHA256 check failed")
     from scripts.verify_release import VerificationError, verify_download
 
@@ -231,6 +232,8 @@ def download_bundle(base: str, target: Path) -> Path:
         verified = verify_download(data, attestation)
     except (VerificationError, OSError) as exc:
         raise InstallError("Signed release verification failed; installation was stopped") from exc
+    if expected and verified["revision"] != expected:
+        raise InstallError("Release changed during review")
     if manifest.get("revision") != verified["revision"]:
         raise InstallError("Bundle metadata does not match verified source revision")
     with gzip.GzipFile(fileobj=io.BytesIO(data)) as compressed:
@@ -265,6 +268,8 @@ def download_bundle(base: str, target: Path) -> Path:
     source = target / "joongi-skills"
     if not (source / "skills").is_dir():
         raise InstallError("Bundle has no skills directory")
+    if verified["revision"]:
+        (target / ".verified-revision").write_text(verified["revision"], encoding="ascii")
     return source
 
 
@@ -343,6 +348,9 @@ class Installer:
         self.runtime = self.state / "runtime"
         self.bin_dir = self.home / ".local/bin"
         self.dry_run = dry_run
+        self.skipped = {}
+        self.health_check = None
+        self.keep_registration = False
         self.messages: list[str] = []
         self.operations: list[tuple[Path, bytes | Path | None, dict | None]] = []
         self.config_baselines: dict[Path, bytes | None] = {}
@@ -550,6 +558,7 @@ class Installer:
         reset_skill_selection: bool = False,
         skills_only: bool = False,
         skill_names: list[str] | None = None,
+        partial: bool = False,
     ) -> None:
         from joongi_hub.skill_categories import CATEGORIES, builtin_categories
 
@@ -564,7 +573,7 @@ class Installer:
             raise InstallError("Excluded skill categories must use the supported category names")
         excluded = set(saved) | set(incoming)
         self.manifest["excluded_categories"] = sorted(excluded)
-        selected = list(AGENTS) if all_agents else agents if agents else self.detect()
+        selected = list(AGENTS) if all_agents else agents if agents is not None else self.detect()
         if not (self.source / "skills").is_dir():
             raise InstallError(f"Source has no skills directory: {self.source}")
         if (
@@ -692,44 +701,75 @@ class Installer:
                 self._stage(hub, hub_script.encode(), "file")
             if not keep_hub:
                 self._stage(manager, manager_script.encode(), "file")
+            accepted = []
             for agent in selected:
-                self._check_path(self.home / AGENTS[agent][0])
-                target = self.home / AGENTS[agent][1]
-                current_skills = set()
-                for skill in sorted((runtime / "skills").iterdir()):
-                    if skill.is_dir() and (skill / "SKILL.md").is_file():
-                        if chosen and skill.name not in chosen:
-                            continue
-                        if excluded.intersection(builtin_categories(skill.name)):
-                            self.messages.append(f"Skip excluded skill for {agent}: {skill.name}")
-                            continue
-                        self._stage(target / skill.name, skill, "tree")
-                        current_skills.add(skill.name)
-                prefix = AGENTS[agent][1] + "/"
-                for key, entry in list(self.manifest["entries"].items()):
-                    if key.startswith(prefix) and key[len(prefix) :] not in current_skills:
-                        if (
-                            chosen
-                            and key[len(prefix) :] in available
-                            and not excluded.intersection(builtin_categories(key[len(prefix) :]))
-                        ):
-                            continue
-                        stale = self.home / key
-                        reason = (
-                            "excluded"
-                            if excluded.intersection(builtin_categories(key[len(prefix) :]))
-                            else "retired"
-                        )
-                        if not stale.exists() or self._managed_matches(stale, entry):
-                            self.operations.append((stale, None, None))
-                            del self.manifest["entries"][key]
-                            self.messages.append(f"Remove {reason} skill: {stale}")
-                        else:
-                            self.messages.append(
-                                f"Preserve locally changed {reason} skill: {stale}"
+                before = copy.deepcopy(self.manifest)
+                baselines = dict(self.config_baselines)
+                count, messages = len(self.operations), len(self.messages)
+                try:
+                    self._check_path(self.home / AGENTS[agent][0])
+                    target = self.home / AGENTS[agent][1]
+                    current_skills = set()
+                    for skill in sorted((runtime / "skills").iterdir()):
+                        if skill.is_dir() and (skill / "SKILL.md").is_file():
+                            if chosen and skill.name not in chosen:
+                                continue
+                            if excluded.intersection(builtin_categories(skill.name)):
+                                self.messages.append(
+                                    f"Skip excluded skill for {agent}: {skill.name}"
+                                )
+                                continue
+                            self._stage(target / skill.name, skill, "tree")
+                            current_skills.add(skill.name)
+                    prefix = AGENTS[agent][1] + "/"
+                    for key, entry in list(self.manifest["entries"].items()):
+                        if key.startswith(prefix) and key[len(prefix) :] not in current_skills:
+                            if (
+                                chosen
+                                and key[len(prefix) :] in available
+                                and not excluded.intersection(
+                                    builtin_categories(key[len(prefix) :])
+                                )
+                            ):
+                                continue
+                            stale = self.home / key
+                            self._check_path(stale)
+                            if self.manifest.get("skill_pins", {}).get(key):
+                                continue
+                            reason = (
+                                "excluded"
+                                if excluded.intersection(builtin_categories(key[len(prefix) :]))
+                                else "retired"
                             )
-                if not skills_only:
-                    self._config(agent, hub)
+                            if not stale.exists() or self._managed_matches(stale, entry):
+                                self.operations.append((stale, None, None))
+                                del self.manifest["entries"][key]
+                                self.messages.append(f"Remove {reason} skill: {stale}")
+                            else:
+                                self.messages.append(
+                                    f"Preserve locally changed {reason} skill: {stale}"
+                                )
+                    if not skills_only and not (
+                        self.keep_registration and agent in self.manifest.get("configs", {})
+                    ):
+                        self._config(agent, hub)
+                except (InstallError, ValueError, OSError) as exc:
+                    if not partial:
+                        raise
+                    self.manifest = before
+                    self.config_baselines = baselines
+                    del self.operations[count:]
+                    del self.messages[messages:]
+                    reason = (
+                        "external_path"
+                        if "symlink" in str(exc) or "escapes" in str(exc)
+                        else "local_conflict"
+                    )
+                    self.skipped[agent] = reason
+                    self.messages.append(f"Skipped {agent}: {reason}")
+                else:
+                    accepted.append(agent)
+            selected = accepted
             self.manifest["agents"] = sorted(set(self.manifest.get("agents", [])) | set(selected))
             if not selected:
                 self.messages.append(
@@ -833,8 +873,12 @@ class Installer:
                     path.chmod(0o700 if path.parent == self.bin_dir else 0o600)
                 if entry:
                     self.manifest["entries"][self._key(path)] = entry
+            if self.health_check:
+                self.health_check(self)
             if record_source:
-                self.manifest["source"] = str(self.source)
+                self.manifest["source"] = str(
+                    self.runtime if self.manifest.get("release_revision") else self.source
+                )
             content = json.dumps(self.manifest, ensure_ascii=False, indent=2) + "\n"
             staged = self.state / "installation.json.tmp"
             self._check_state_path(staged)
@@ -976,6 +1020,11 @@ def main(argv: list[str] | None = None) -> int:
                 installer.manifest["download_base"] = saved_base
             elif args.source:
                 installer.manifest.pop("download_base", None)
+            if args.action in {"install", "update"} and not skills_only:
+                installer.manifest.pop("release_revision", None)
+                marker = source.parent / ".verified-revision"
+                if download_base and marker.is_file():
+                    installer.manifest["release_revision"] = marker.read_text(encoding="ascii")
             if args.action == "status":
                 print(json.dumps(installer.status(), ensure_ascii=False, indent=2))
                 return 0
@@ -1034,10 +1083,29 @@ def main(argv: list[str] | None = None) -> int:
                 installer.install(
                     args.agent,
                     args.all,
+                    partial=args.action == "update" and not args.agent and not args.all,
                     exclude_categories=args.exclude_category,
                     reset_skill_selection=args.reset_skill_selection,
                     skill_names=args.skill,
                 )
+                if (
+                    args.action == "update"
+                    and not args.agent
+                    and not args.all
+                    and not args.exclude_category
+                    and not args.skill
+                    and not args.reset_skill_selection
+                    and os.environ.get("WSL_DISTRO_NAME")
+                    and installer.home == Path.home()
+                    and (Path(__file__).resolve().parents[1] / "joongi_hub/updates.py").is_file()
+                ):
+                    from joongi_hub.updates import windows_peer
+
+                    peer = windows_peer(
+                        source, installer.manifest.get("release_revision"), False, dry=args.dry_run
+                    )
+                    if peer:
+                        installer.messages.append("Windows: " + json.dumps(peer))
                 if not args.dry_run and any(
                     getattr(args, key) is not None for key in ("mode", "url", "fallback")
                 ):

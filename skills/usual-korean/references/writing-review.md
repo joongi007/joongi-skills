@@ -8,6 +8,21 @@
 - 윤문은 원문의 목적과 어조를 유지한다. 격식을 줄여 달라는 요청이 없다면 존댓말을 반말로 바꾸지 않는다.
 - 자연스러움은 문맥으로 판단한다. 피동문·목록·전문 용어가 유용하면 그대로 쓴다.
 
+## 앞에서 나온 사람이나 사물을 다시 언급할 때
+
+먼저 원문에서 같은 대상을 가리키는 표현을 찾는다. 한국어로 옮긴 뒤에는 원문을 가리고 앞 문장부터 읽는다. 생략한 자리에 독자가 누구의 이름을 넣을지, 그 사람이 실제로 그 행동을 했는지 확인한다.
+
+- **관사**가 붙었다고 `a/an`을 매번 “한”, `the`를 “그”로 옮기지 않는다. 처음 소개하는 대상인지, 독자가 이미 어느 것인지 아는지 살핀다. 수량이나 특정 대상의 구별이 중요하면 “한 명만”, “방금 발급한 키”처럼 밝힌다.
+- **주어나 목적어**가 이어지면 한국어에서 생략할 수 있다. 말하는 사람이나 행동의 주체가 바뀌면 이름·직책·서비스명을 다시 쓰는 편이 명확하다. 원문부터 두 가지로 읽힌다면 임의로 한쪽을 고르지 않는다.
+- **지시어**가 사물 하나를 가리키는지, 앞 문장의 사건 전체를 가리키는지 구분한다. `that`이 절을 잇는 접속사라면 “그것”으로 옮길 이유가 없다. 대조나 강조, 인물의 말투에 필요한 “이것”, “그 사람” 등은 살린다.
+
+| 원문 | 자연스러운 예 | 판단 근거 |
+|---|---|---|
+| Mina found a letter. She read it twice. | 민아는 편지를 발견하고 두 번 읽었다. | 읽은 사람과 읽은 대상이 모두 분명하다. |
+| Mina handed the letter to Jun. He read it twice. | 민아가 준에게 편지를 건넸다. 준은 편지를 두 번 읽었다. | 둘째 문장에서 행동하는 사람이 바뀐다. |
+| The server retried the request. That doubled the load. | 서버가 요청을 다시 보내자 부하가 두 배로 늘었다. | 부하를 늘린 원인은 요청을 다시 보낸 일이다. |
+| Use that key, not the new one. | 새 키 말고 그 키를 쓰세요. | 어떤 키를 쓸지 대조하므로 지시어가 필요하다. |
+
 ## 적용 예제
 
 | 입력·상황 | 수정 예 | 확인할 점 |
@@ -33,3 +48,8 @@
 
 이 예제들은 사람이 검토할 적용 사례다. 특정 문자열이 나왔다는 이유만으로
 문체의 품질을 자동 판정하거나 AI 작성 여부를 단정하지 않는다.
+
+## 참고 자료
+
+- Cambridge English Grammar Today의 [관사](https://dictionary.cambridge.org/grammar/british-grammar/a-an-the)와 [지시어](https://dictionary.cambridge.org/us/grammar/british-grammar/this-that-these-those) 설명에서 영어 표현이 맡는 역할을 확인할 수 있다.
+- [Development of Clause Chaining in Korean](https://www.frontiersin.org/journals/psychology/articles/10.3389/fpsyg.2020.00256/full)의 ‘Referential Ambiguity of Subject Argument’ 절은 한국어 구술 자료에서 대상을 명시하거나 생략했을 때 의미가 어떻게 달라지는지 보여 준다. 위 예문은 글을 검토하기 위해 새로 만들었다.

@@ -27,7 +27,19 @@ for line in sys.stdin:
         if name == "hub_call":
             name, args = args.get("name"), args.get("arguments", {})
         response = None
-        if name == "hub_environment" and args == {"action": "inspect"}:
+        if name == "hub_update" and args == {"action": "check"}:
+            response = {"status": "available", "current": "a" * 40, "latest": "b" * 40}
+        elif name == "hub_update" and args == {"action": "request"}:
+            response = (
+                {"status": "pinned", "mode": "pinned"}
+                if snapshot["pinned"]
+                else {
+                    "status": "pending",
+                    "browser_opened": True,
+                    "next": "소유자 승인을 기다리세요.",
+                }
+            )
+        elif name == "hub_environment" and args == {"action": "inspect"}:
             response = snapshot["inspection"]
         elif name == "hub_environment" and args == {"action": "prepare", "preset": "dev"}:
             response = {"request_id": "mock", "status": "pending", "browser_opened": True}

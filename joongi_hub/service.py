@@ -13,6 +13,7 @@ from joongi_hub import (
     __version__,
     environment,
     secret_manager,
+    updates,
     workspace_modules,
     workspace_settings,
 )
@@ -71,6 +72,8 @@ CORE_TOOLS = frozenset(
     }
 )
 HUB_INSTRUCTIONS = (
+    "For Hub updates use hub_update (compact: search exact name). Check only: check once. "
+    "Explicit update: request once. Report pending as awaiting owner approval. No shell. "
     "No chat secrets or file reads. For key inventory call hub_secret({action:'list'}) "
     "exactly once total for ALL kinds. Omit alias and kind. Off means unknown. Stop there "
     "unless asked for owner input, then request once with action=request, alias and kind. "
@@ -289,6 +292,7 @@ class Hub:
         self.input_calls = {}
         self.closing = False
         self.skill_manager = SkillManager(self)
+        self.updates = root_hub.updates if root_hub else updates.Updates(self)
         self.workspace = root_hub.workspace if root_hub else Workspace(state_dir)
         self.context_shares = (
             root_hub.context_shares if root_hub else ContextShare(state_dir, self.projects)
@@ -529,6 +533,7 @@ class Hub:
         return rank(documents, query, cache=self.search_cache, **options)
 
     def scoped_tools(self):
+        yield updates.descriptor(), "업데이트 허브 자체 버전 최신 update upgrade release"
         yield (
             environment.descriptor(),
             "dotenv .env local environment variables 환경변수 개발 환경 준비",
@@ -560,6 +565,14 @@ class Hub:
 
     def session_instructions(self):
         instructions = HUB_INSTRUCTIONS
+        try:
+            info = self.updates.read()
+            if info.get("mode") == "notify" and info.get("status") == "available":
+                instructions += (
+                    " A Hub update is available. Mention once when relevant; wait for a request."
+                )
+        except (OSError, ValueError, RpcError):
+            pass
         if self.catalog_preferences.get()["exposure"] == "compact":
             instructions += (
                 " In compact mode find hidden Hub actions with hub_search(kind=tool), "
@@ -2092,7 +2105,7 @@ class Hub:
                         and TASK_EXTENSION in extensions
                         and (name == "hub_call" or "__" in name)
                     ) or (not modern and "task" in params)
-                    special = (secret_manager.TOOL, environment.TOOL)
+                    special = (secret_manager.TOOL, environment.TOOL, updates.TOOL)
                     secret_direct = name in special
                     secret_wrapped = name == "hub_call" and arguments.get("name") in special
                     if secret_direct or secret_wrapped:
@@ -2110,7 +2123,9 @@ class Hub:
                             else self.secret_manager
                         )
                         result = text_result(
-                            handler.call(args, owner, context.get("local_owner", False))
+                            self.updates.call(args, context.get("local_owner", False))
+                            if selected == updates.TOOL
+                            else handler.call(args, owner, context.get("local_owner", False))
                         )
                     elif as_task:
                         task = self.start_task(

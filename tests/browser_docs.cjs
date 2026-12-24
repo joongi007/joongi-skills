@@ -61,6 +61,7 @@ async function main() {
     'docs/workspace',
     'docs/modules',
     'docs/secrets',
+    'docs/install',
   ]) {
     await page.goto('https://pages.example/joongi-skills/' + path + '.html');
     const shot = page.locator('img[src*="screens/"]');
@@ -194,6 +195,12 @@ async function main() {
     (await guide.locator('#details').boundingBox()).y <
       (await guide.locator('.examples').boundingBox()).y,
   );
+  await guide.getByRole('link', { name: '에이전트에게 업데이트 맡기기', exact: true }).click();
+  assert.equal(
+    await page.locator(':target').getAttribute('id'),
+    'section-에이전트에게-업데이트-맡기기',
+  );
+  await page.goto('https://pages.example/joongi-skills/guide.html');
   await guide.getByRole('link', { name: 'API 키와 비밀번호 관리', exact: true }).click();
   await page.getByRole('heading', { name: '개발용 키와 비밀번호 관리', exact: true }).waitFor();
   await page.goto('https://pages.example/joongi-skills/guide.html');
@@ -217,7 +224,7 @@ async function main() {
   await page.getByRole('heading', { name: 'MCP 목록', exact: true }).waitFor();
   assert.equal(
     await page.locator('.document-sections code').filter({ hasText: /^hub_/ }).count(),
-    28,
+    29,
   );
   await page.getByRole('link', { name: 'Code Review Graph', exact: true }).first().click();
   assert(page.url().endsWith('#section-code-review-graph'));
