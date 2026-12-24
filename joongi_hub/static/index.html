@@ -11,6 +11,7 @@
       href="/static/theme.css" /><script src="/static/apps-host.js" defer></script
     ><script src="/static/markdown.js" defer></script
     ><script src="/static/project-workspace.js" defer></script
+    ><script src="/static/secret-manager.js" defer></script
     ><script src="/static/app.js" defer></script
   ></head>
   <body
@@ -73,6 +74,12 @@
               <circle cx="9" cy="7" r="3" />
               <circle cx="15" cy="17" r="3" /></svg
             >연결 설정</button
+          >
+          <button type="button" data-view="secrets"
+            ><svg viewBox="0 0 24 24" aria-hidden="true">
+              <rect x="5" y="10" width="14" height="11" rx="2" />
+              <path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3" /></svg
+            >비밀 관리</button
           >
           <button type="button" data-view="compatibility"
             ><svg viewBox="0 0 24 24" aria-hidden="true">

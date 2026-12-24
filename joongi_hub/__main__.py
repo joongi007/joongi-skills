@@ -98,6 +98,8 @@ def serve_stdio(hub, bridge=None, profile="global"):
                     if tool_name in {
                         "hub_approval_request",
                         "hub_approval_status",
+                        "hub_environment",
+                        "hub_secret",
                         "hub_open_settings",
                         "hub_catalog_configure",
                         "hub_catalog_reset",
@@ -188,6 +190,7 @@ def main(argv=None):
     workspace.register(subparsers, default_directory())
     context_share.register(subparsers, default_directory())
     for name in (
+        "run",
         "serve",
         "stdio",
         "start",
@@ -217,6 +220,10 @@ def main(argv=None):
                 )
             ),
         )
+        if name == "run":
+            command.add_argument("--profile")
+            command.add_argument("--preset", default="dev")
+            command.add_argument("argv", nargs=argparse.REMAINDER)
         if name in {"stdio", "configure"}:
             command.add_argument("--mode", choices=["stdio", "hybrid", "http"])
             command.add_argument("--url", help="Local HTTP Hub base URL")
@@ -320,6 +327,19 @@ def main(argv=None):
         return context_share.cli(args)
     args.state_dir = args.state_dir.expanduser().resolve()
     args.skills_dir = args.skills_dir.expanduser().resolve()
+    if args.command == "run":
+        from joongi_hub.environment import cli
+
+        hub = Hub(args.skills_dir, args.state_dir)
+        try:
+            return cli(args, hub)
+        except RpcError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
+        except KeyboardInterrupt:
+            return 130
+        finally:
+            hub.close()
     if args.command == "edge-browser":
         from joongi_hub.edge_runtime import cli
 

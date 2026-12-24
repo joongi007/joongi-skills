@@ -1,0 +1,52 @@
+"""Offline MCP transcript for routing evals. No network, owner UI, storage or secrets."""
+
+import json
+import sys
+from pathlib import Path
+
+snapshot = json.loads(Path("schema.json").read_text())
+for line in sys.stdin:
+    request = json.loads(line)
+    if "id" not in request:
+        continue
+    method = request["method"]
+    params = request.get("params", {})
+    result = {}
+    if method == "initialize":
+        result = {
+            "protocolVersion": params["protocolVersion"],
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "joongi-hub", "version": "test"},
+            "instructions": snapshot["instructions"],
+        }
+    elif method == "tools/list":
+        result = {"tools": snapshot["tools"]}
+    elif method == "tools/call":
+        name = params["name"]
+        args = params["arguments"]
+        if name == "hub_call":
+            name, args = args.get("name"), args.get("arguments", {})
+        response = None
+        if name == "hub_environment" and args == {"action": "inspect"}:
+            response = snapshot["inspection"]
+        elif name == "hub_environment" and args == {"action": "prepare", "preset": "dev"}:
+            response = {"request_id": "mock", "status": "pending", "browser_opened": True}
+        elif name == "hub_environment" and args == {"action": "run", "preset": "dev"}:
+            response = {"status": "running", "preset": "dev"}
+        elif name == "hub_secret" and args == {"action": "list"}:
+            response = snapshot["listing"]
+        elif name == "hub_secret" and args == {
+            "action": "request",
+            "alias": "billing",
+            "kind": "api_key",
+        }:
+            response = {"request_id": "mock", "status": "pending", "browser_opened": True}
+        elif name == "hub_search":
+            response = snapshot["search"].get(args.get("query", "").lower(), [])
+        elif name == "hub_get_item" and args.get("name") == snapshot["tool"]:
+            response = snapshot["detail"]
+        result = {
+            "content": [{"type": "text", "text": json.dumps(response)}],
+            "isError": response is None,
+        }
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)

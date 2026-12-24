@@ -20,7 +20,7 @@ DOC_GROUPS = {
     "시작하기": ("start", "install"),
     "스킬과 도구": ("skills", "toolkits", "tools"),
     "외부 연결": ("mcp", "browser"),
-    "개발 환경": ("workspace", "modules"),
+    "개발 환경": ("workspace", "modules", "secrets"),
     "참고 자료": ("reference",),
 }
 LEGACY_DOCS = {

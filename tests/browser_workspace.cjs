@@ -84,6 +84,106 @@ async function main() {
   await page.getByLabel('작업 범위').selectOption('web');
   await page.getByRole('button', { name: '파일 용량 확인' }).click();
   await page.getByText('개인 위키 ·', { exact: false }).waitFor();
+  const launch = await mcp('hub_environment', { action: 'prepare', preset: 'dev' });
+  assert.equal(launch.status, 'pending');
+  const ticket = await mcp('hub_secret', { action: 'request', alias: 'billing', kind: 'api_key' });
+  assert.equal(ticket.status, 'pending');
+  await page.getByRole('button', { name: '비밀 관리', exact: true }).click();
+  await page.getByText('비밀 관리 켜기', { exact: true }).click();
+  const card = page.locator('.vault-section').filter({ hasText: '요청 확인' });
+  await card.getByLabel('사용 대상').fill('https://api.example.com/v1/me');
+  await card.getByLabel('API Key', { exact: true }).fill('dummy-for-browser');
+  await page.setViewportSize({ width: 360, height: 800 });
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  if (process.env.VAULT_SCREEN) {
+    await page.setViewportSize({ width: 1050, height: 1050 });
+    await page.evaluate(() => document.activeElement?.blur());
+    await card.evaluate((node) => {
+      const frame = document.createElement('div');
+      frame.id = 'vault-shot';
+      Object.assign(frame.style, { padding: '30px', background: '#f5f7fc', maxWidth: '780px' });
+      node.before(frame);
+      frame.append(node);
+    });
+    const frame = page.locator('#vault-shot');
+    await frame.screenshot({ path: process.env.VAULT_SCREEN });
+    await frame.evaluate((node) => node.replaceWith(node.firstElementChild));
+  }
+  await card.getByText('사용 승인', { exact: true }).click();
+  await page.getByText('사용 중인 권한', { exact: true }).waitFor();
+  assert(!(await page.content()).includes('dummy-for-browser'));
+  assert.equal(
+    (await mcp('hub_secret', { action: 'status', request_id: ticket.request_id })).status,
+    'approved',
+  );
+  await page.getByText('회수', { exact: true }).click();
+  await page.getByText('사용 중인 권한', { exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(
+    (await mcp('hub_secret', { action: 'status', request_id: ticket.request_id })).status,
+    'unavailable',
+  );
+  await page.getByText('dev 실행 준비', { exact: true }).waitFor();
+  const recipe = page
+    .locator('.vault-section')
+    .filter({ hasText: 'dev 실행 준비' })
+    .locator('details[open]')
+    .first();
+  await recipe
+    .getByLabel('실행 명령 (JSON 배열)')
+    .fill(JSON.stringify([process.execPath, '--version']));
+  await recipe.getByLabel('BILLING_KEY', { exact: true }).selectOption('input');
+  if (process.env.ENV_SCREEN) {
+    await page.setViewportSize({ width: 900, height: 1150 });
+    await page.evaluate(() => document.activeElement?.blur());
+    const panel = page.locator('.vault-section').filter({ hasText: 'dev 실행 준비' });
+    await panel
+      .getByText(/joongi-workspace-panel/)
+      .first()
+      .evaluate((node) => {
+        node.textContent = '/projects/demo';
+      });
+    const cmd = recipe.getByLabel('실행 명령 (JSON 배열)');
+    const previous = await cmd.inputValue();
+    await cmd.fill('["npm", "run", "dev"]');
+    await page.evaluate(() => document.activeElement?.blur());
+    await panel.evaluate((node) => {
+      node.style.margin = '24px';
+      node.style.boxShadow = '0 0 0 22px #f5f7fc';
+    });
+    const box = await panel.boundingBox();
+    const scroll = await page.evaluate(() => window.scrollY);
+    await page.screenshot({
+      path: process.env.ENV_SCREEN,
+      fullPage: true,
+      clip: {
+        x: box.x - 20,
+        y: box.y + scroll - 20,
+        width: box.width + 40,
+        height: box.height + 40,
+      },
+    });
+    await cmd.fill(previous);
+  }
+  await recipe.getByLabel('BILLING_KEY 값').fill('dev-dummy');
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  await recipe.getByText('이 구성 승인', { exact: true }).click();
+  await page.getByText('dev 실행 준비', { exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(
+    (
+      await mcp('hub_environment', {
+        action: 'status',
+        preset: 'dev',
+        request_id: launch.request_id,
+      })
+    ).status,
+    'approved',
+  );
+  assert.equal(
+    (await mcp('hub_environment', { action: 'run', preset: 'dev', request_id: launch.request_id }))
+      .status,
+    'running',
+  );
+  await page.setViewportSize({ width: 1336, height: 1000 });
   await page.getByRole('button', { name: '실행 작업', exact: true }).click();
   const settings = page.getByText('설정과 제안', { exact: true });
   await settings.click();

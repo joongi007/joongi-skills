@@ -106,3 +106,8 @@ WSL에서는 **WSL에서 확인할 Windows 드라이브**에 VHDX와 Docker 데�
 - **프로젝트 볼륨**에서 보관 중인 데이터와 용량을 확인하세요. 환경을 중지해도 영속 볼륨과 PVC는 남습니다.
 
 단일 노드 k3s, 소스 마운트, GPU, 캐시 정리와 CLI 설정은 [상세 운영 가이드](https://github.com/joongi007/joongi-skills/blob/main/docs/operations/18-local-workspaces.md)에서 확인하세요.
+
+
+## 개발용 키가 필요한 작업
+
+[프로젝트 환경](secrets.md)에서 같은 이름의 Compose 구성에 키를 연결하세요. 작업 설정에 키를 직접 넣지 마세요. 연결된 작업은 로그 수집을 끕니다.

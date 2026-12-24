@@ -194,6 +194,39 @@ class AgentPanel(unittest.TestCase):
             secret = parse_qs(urlsplit(url).fragment)["session"][0]
             self.assertNotIn(secret, output.getvalue())
 
+    def test_secret_request_stays_with_stdio_even_with_http_bridge(self):
+        for version in ("2025-11-25", "2026-07-28"):
+            message = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "hub_secret",
+                    "arguments": {"action": "request", "kind": "api_key", "alias": "demo"},
+                    "_meta": {"io.modelcontextprotocol/protocolVersion": version},
+                },
+            }
+            incoming = io.TextIOWrapper(io.BytesIO((json.dumps(message) + "\n").encode()))
+            output = io.StringIO()
+            with patch("sys.stdin", incoming), patch("sys.stdout", output):
+                serve_stdio(self.hub, SimpleNamespace(version=version))
+            self.assertNotIn("error", json.loads(output.getvalue()))
+            url = self.browser.call_args.args[0]
+            self.assertIn("view=secrets", url)
+            self.assertNotIn("session=", output.getvalue())
+            endpoint = "/api/v1/secrets"
+            self.assertEqual(self.request(url, endpoint, headers={"X-Hub-Token": ""})[0], 403)
+            status, summary = self.request(url, endpoint)
+            self.assertEqual(status, 200)
+            pending = summary["pending"][0]
+            self.assertEqual(pending["alias"], "demo")
+            self.assertEqual(
+                self.request(
+                    url, endpoint, {"profile": "global", "action": "deny", "id": pending["id"]}
+                )[0],
+                200,
+            )
+
     def test_catalog_owner_updates_are_local_even_when_stdio_uses_http_bridge(self):
         for version in ("2025-11-25", "2026-07-28"):
             self.hub.configure_catalog(reset=True)

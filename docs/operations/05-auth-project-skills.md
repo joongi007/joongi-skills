@@ -279,3 +279,21 @@ Hub의 전체 환경변수를 자식 MCP에 복사하지 않는다. PATH·홈·�
 환경변수 허용 목록은 우발적인 비밀 노출을 줄이는 조치이며, 그 자체가 파일 접근 샌드박스는 아니다.
 외부 stdio MCP에는 별도의 [OS 실행 격리](10-security-boundaries.md)를 적용한다.
 명시적으로 공유한 파일·변수의 악용이나 Hub 본체의 변조까지 막는다고 해석하지 않는다.
+
+## 개발용 비밀 관리
+
+프로필별 선택 기능이다. [사용 절차와 지원 대상](../../site/docs/secrets.md)을 확인한다. 서버 인증 설정과 독립적이며 기존 MCP 인증 정보를 가져오지 않는다.
+
+1. `hub_secret(action="list")`로 범위와 별칭을 조회한다. 꺼진 경우 items는 null이다. 등록 여부를 추측하지 않는다. compact에서는 hub_search로 hub_secret을 찾고 hub_get_item으로 스키마를 확인한 뒤 hub_call로 호출한다.
+2. 사용자 요청이 있을 때만 `request`에 alias, kind를 보낸다. 비밀이나 사용 대상은 MCP 인자에 넣지 않는다. 새 입력·사용·장기 보관은 소유자가 관리 화면에서 결정한다. enable, disable, revoke도 제안만 가능하며 revoke에는 alias가 필요하다.
+3. 같은 연결에서 request_id로 status를 확인한다. pending은 최대 10분이다. 승인 후 approved이면 use를 호출하고, 반복 권한은 release로 반납한다. unavailable이면 재사용하지 않는다. 요청 ID를 공유하거나 기록하지 않는다. 상태 없는 HTTP에서는 이 ID 자체가 일회용 권한이므로 노출하지 않는다.
+4. stdio는 동일 프로세스의 임시 패널을 사용한다. 브라우저 열기에 실패하면 에이전트에 토큰이 포함된 URL을 주지 않는다. 별도 프로세스에서는 해당 입력 요청을 승인할 수 없다. HTTP는 같은 Hub의 관리 화면에서 승인한다.
+
+별칭·사용 대상·수명과 최근 60건의 동작은 프로필의 secret-manager/index.json에 저장한다. 키 원문은 이 파일에 쓰지 않는다. 다른 프로세스에서 철회하면 다음 사용 시 공유 잠금 아래에서 확인하고 메모리 참조를 정리한다. 임시 키는 디스크에 보관하지 않지만 메모리 즉시 소거나 OS의 스왑 차단을 보장하지 않는다.
+
+## 프로젝트 환경과 로컬 실행
+
+- 프로젝트에 연결한 뒤 `hub_environment(action="inspect")`를 한 번 호출한다. 꺼져 있으면 파일을 읽지 않는다. 별칭 조회는 hub_secret, 외부 서비스 로그인은 hub_auth_start를 사용한다.
+- 사용자가 일괄 입력을 요청한 경우에만 `prepare`와 preset을 보낸다. 기본 이름은 dev다. pending이면 다시 요청하지 말고 기다린다. 같은 연결에서 preset과 request_id로 status를 확인한다. 승인과 실행은 별개다. 승인 후에도 명시적으로 실행을 요청받을 때만 같은 인자로 run을 호출한다. 요청은 생성 후 10분에 만료된다.
+- 자동 허용한 로컬 구성은 preset만으로 run을 요청할 수 있다. status와 stop은 같은 프로세스의 로컬 실행을 대상으로 한다. Compose는 hub_workspace_submit과 기존 작업 조회·중지 도구를 사용한다.
+- 명령, 매핑, 키 원문, 파일 경로는 MCP로 지정하지 않는다. 관리 화면의 GET /api/v1/environment와 POST /api/v1/environment는 소유자 전용이다. [전달 방식과 제약](../../site/docs/secrets.md)을 확인한다.

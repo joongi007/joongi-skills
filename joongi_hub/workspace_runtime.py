@@ -397,7 +397,32 @@ class Runtime:
     def __init__(self, command=run):
         self.command = command
 
-    def docker(self, entry, *args):
+    def docker(self, entry, *args, secrets=None):
+        model = compose_model(entry, check_source=args[0] == "up")
+        if secrets:
+            # Read-only services need file-backed secrets. Keep sources in tmpfs until up returns.
+            if not Path("/dev/shm").is_dir():
+                raise ValueError("Compose secrets require /dev/shm")
+            with tempfile.TemporaryDirectory(prefix="jh-compose-", dir="/dev/shm") as folder:
+                service = next(iter(model["services"].values()))
+                service["logging"] = {"driver": "none"}
+                model["secrets"] = {}
+                for key, value in secrets.items():
+                    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", key):
+                        raise ValueError("Invalid secret name")
+                    path = Path(folder) / key
+                    with os.fdopen(
+                        os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb"
+                    ) as f:
+                        f.write(value.encode())
+                    # Private 0700 parent on host. The container may run as a different UID.
+                    path.chmod(0o444)
+                    model["secrets"][key] = {"file": str(path)}
+                service["secrets"] = list(secrets)
+                return self.compose(entry, model, args)
+        return self.compose(entry, model, args)
+
+    def compose(self, entry, model, args):
         preset = entry["preset"]
         return self.command(
             [
@@ -415,7 +440,7 @@ class Runtime:
                 "-",
                 *args,
             ],
-            compose_model(entry, check_source=args[0] == "up"),
+            model,
         )
 
     def kube(self, entry, *args, payload=None):
@@ -446,7 +471,7 @@ class Runtime:
                 payload,
             )
 
-    def start(self, entry):
+    def start(self, entry, *, secrets=None):
         preset = entry["preset"]
         for name, unit in preset["components"].items():
             if unit.get("data_scope") == "project":
@@ -459,7 +484,7 @@ class Runtime:
         if entry["preset"]["backend"] == "compose":
             if preset.get("database"):
                 workspace_databases.prepare(entry)
-            self.docker(entry, "up", "--detach", "--no-build", "--pull", "never")
+            self.docker(entry, "up", "--detach", "--no-build", "--pull", "never", secrets=secrets)
         else:
             self.kube(entry, "create", "-f", "-", payload=kubernetes_model(entry))
 

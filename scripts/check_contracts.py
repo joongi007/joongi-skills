@@ -117,6 +117,7 @@ def runtime_snapshot(root):
     capabilities = json.loads(process.stdout)
     commands = {}
     for name in (
+        "run",
         "serve",
         "stdio",
         "configure",

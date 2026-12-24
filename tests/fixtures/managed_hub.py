@@ -29,6 +29,7 @@ if sys.argv[2:] == ["workspace"]:
         (directory / ".gitignore").write_text(".local/\n", encoding="utf-8")
         (directory / ".local/wiki").mkdir(parents=True)
         (directory / ".local/wiki/private.md").write_text("개인 메모", encoding="utf-8")
+        (directory / ".env.example").write_text("BILLING_KEY=\n")
         project = hub.projects.put({"id": project_name, "root": str(directory)})
         hub.workspace.configure(
             project,

@@ -278,7 +278,14 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         try:
             hub = self.active_hub()
-            if path == "/api/v1/panel":
+            if path == "/api/v1/environment":
+                manager = hub.environments
+                with manager.lock, manager.vault.lock:
+                    data = manager.inspect(manager.vault.state(), True)
+                self.send_data(200, data)
+            elif path == "/api/v1/secrets":
+                self.send_data(200, hub.secret_manager.view())
+            elif path == "/api/v1/panel":
                 self.send_data(
                     200,
                     {
@@ -472,7 +479,11 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not isinstance(body, dict):
                 raise RpcError(-32602, "Request body must be an object")
-            if self.path == "/api/v1/panel/heartbeat" or self.path == "/api/v1/panel/close":
+            if self.path == "/api/v1/environment":
+                self.send_data(200, hub.environments.manage(body))
+            elif self.path == "/api/v1/secrets":
+                self.send_data(200, hub.secret_manager.manage(body))
+            elif self.path == "/api/v1/panel/heartbeat" or self.path == "/api/v1/panel/close":
                 if not self.server.temporary or set(body) != {"page"}:
                     raise RpcError(-32602, "임시 설정 창을 확인하세요.")
                 self.server.temporary.touch(body["page"], close=self.path.endswith("/close"))
@@ -775,6 +786,9 @@ class Handler(BaseHTTPRequestHandler):
                     self.send_data(400, {"error": str(exc)})
                     return
                 self.server.sessions.pop(session_id, None)
+            if context:
+                self.server.hub.scoped(profile).environments.close(session_id)
+                self.server.hub.scoped(profile).secret_manager.close(session_id)
             self.send_data(204)
         elif self.path.startswith("/api/v1/servers/"):
             try:
