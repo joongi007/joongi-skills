@@ -9,7 +9,13 @@ import threading
 import time
 from pathlib import Path
 
-from joongi_hub import __version__, workspace_modules, workspace_settings
+from joongi_hub import (
+    __version__,
+    environment,
+    secret_manager,
+    workspace_modules,
+    workspace_settings,
+)
 from joongi_hub.agent_connections import AgentConnections
 from joongi_hub.apps import app_resource_uri, wrap_app_html
 from joongi_hub.auth import AuthManager, fingerprint
@@ -65,6 +71,14 @@ CORE_TOOLS = frozenset(
     }
 )
 HUB_INSTRUCTIONS = (
+    "No chat secrets or file reads. For key inventory call hub_secret({action:'list'}) "
+    "exactly once total for ALL kinds. Omit alias and kind. Off means unknown. Stop there "
+    "unless asked for owner input, then request once with action=request, alias and kind. "
+    "Project environment (프로젝트 환경) or .env: use hub_environment. inspect once for names, "
+    "prepare once with preset for owner input, stop at pending. Explicit approved local "
+    "launch: hub_environment({action:'run',preset:NAME}) once. "
+    "In compact mode search the exact tool name, then hub_call with arguments. "
+    "For MCP provider login use hub_auth_start. "
     "For 'check my Hub', docs or notes, search local skills first (kind=local_skill). "
     "For docs vs notes, use hub_read_skill(name='engineering-playbook', "
     "path='references/documentation-testing.md') when available. "
@@ -101,7 +115,7 @@ HUB_INSTRUCTIONS = (
     "Wait for upstream results before making dependent calls."
 )
 WORKSPACE_INSTRUCTIONS = (
-    " For dev/test requests first call hub_workspace_capacity. To use a service, "
+    " For Compose/k3s requests first call hub_workspace_capacity. To use a service, "
     "hub_workspace_submit the approved preset even for reuse. Poll by id. "
     "Use returned endpoints, never guess ports or start another runtime."
 )
@@ -257,6 +271,8 @@ class Hub:
         from joongi_hub.agent_approval import AgentApprovals
         from joongi_hub.agent_login import AgentLogins
 
+        self.secret_manager = secret_manager.SecretManager(self)
+        self.environments = environment.Environments(self)
         self.agent_logins = AgentLogins(self)
         self.agent_approvals = AgentApprovals(self)
         from joongi_hub.agent_panel import AgentPanels
@@ -308,6 +324,8 @@ class Hub:
 
     def close(self):
         self.closing = True
+        self.environments.close()
+        self.secret_manager.close()
         if self.root_hub is self:
             self.agent_panels.close()
         self.agent_logins.close()
@@ -511,6 +529,14 @@ class Hub:
         return rank(documents, query, cache=self.search_cache, **options)
 
     def scoped_tools(self):
+        yield (
+            environment.descriptor(),
+            "dotenv .env local environment variables 환경변수 개발 환경 준비",
+        )
+        yield (
+            secret_manager.descriptor(),
+            "secret manager api key access key password 키 보관 비밀 관리 액세스 키 비밀번호",
+        )
         yield from workspace_modules.catalog(self.workspace, self.project)
         yield (
             workspace_settings.descriptor(self.project),
@@ -2066,7 +2092,27 @@ class Hub:
                         and TASK_EXTENSION in extensions
                         and (name == "hub_call" or "__" in name)
                     ) or (not modern and "task" in params)
-                    if as_task:
+                    special = (secret_manager.TOOL, environment.TOOL)
+                    secret_direct = name in special
+                    secret_wrapped = name == "hub_call" and arguments.get("name") in special
+                    if secret_direct or secret_wrapped:
+                        if "task" in params or (
+                            secret_wrapped and set(arguments) != {"name", "arguments"}
+                        ):
+                            raise RpcError(
+                                -32602, "Use a direct secret operation without task storage"
+                            )
+                        args = arguments if secret_direct else arguments["arguments"]
+                        selected = name if secret_direct else arguments["name"]
+                        handler = (
+                            self.environments
+                            if selected == environment.TOOL
+                            else self.secret_manager
+                        )
+                        result = text_result(
+                            handler.call(args, owner, context.get("local_owner", False))
+                        )
+                    elif as_task:
                         task = self.start_task(
                             name, arguments, owner, local_owner=context.get("local_owner", False)
                         )

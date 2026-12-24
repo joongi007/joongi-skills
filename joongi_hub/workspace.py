@@ -16,7 +16,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from pathlib import Path
 
-from joongi_hub import workspace_databases, workspace_metrics, workspace_sessions
+from joongi_hub import environment, workspace_databases, workspace_metrics, workspace_sessions
 from joongi_hub.catalog_preferences import safe_path
 from joongi_hub.credential_lock import CredentialLock
 from joongi_hub.errors import RpcError
@@ -864,6 +864,11 @@ class Workspace:
             if not spec:
                 fail("이 프로젝트에 등록된 실행 구성을 선택하세요.")
             config = json.loads(spec["config"])
+            ref = environment.workspace_ref(self.directory.parent, project, preset)
+            if ref:
+                if limits or consumer or not environment.eligible(config):
+                    fail("비밀 연결 구성과 실행 조건을 다시 확인하세요.")
+                config["_env_ref"] = ref
             policy = self.setting(db, "policy", DEFAULTS)
             if limits is not None:
                 shape(limits, ("cpu_millicores", "memory_mib"))
@@ -917,7 +922,11 @@ class Workspace:
                 if previous:
                     if limits and json.loads(previous["config"]).get("_limits") != limits:
                         fail("이미 다른 한도로 실행 중입니다. 할당량을 확인하세요.")
-                    if original(previous) != spec["config"] or previous["target"]:
+                    if (
+                        original(previous) != spec["config"]
+                        or previous["target"]
+                        or json.loads(previous["config"]).get("_env_ref") != ref
+                    ):
                         fail("환경 구성이 변경됐거나 중지 중입니다. 정리가 끝난 뒤 시작하세요.")
                     if consumer:
                         return self.update_lease(db, previous, peer, action)
@@ -1109,6 +1118,7 @@ def finish_lease(db, row):
 
 def original(row):
     config = json.loads(row["config"])
+    config.pop("_env_ref", None)
     config.pop("_ports", None)
     config.pop("_limits", None)
     return json.dumps(config)
@@ -1291,6 +1301,19 @@ def reconcile(workspace, runtime, row):
                     (target, time.time(), identity),
                 )
             return
+        if job["preset"].get("_env_ref"):
+            try:
+                ref = environment.workspace_ref(
+                    workspace.directory.parent,
+                    {"id": row["profile"], "root": row["root"]},
+                    row["name"],
+                )
+            except (RpcError, *RUNTIME_ERRORS):
+                ref = None
+            if ref != job["preset"]["_env_ref"]:
+                with workspace.db() as db:
+                    db.execute("UPDATE jobs SET target='stopped' WHERE id=?", (identity,))
+                return
         current = runtime.state(job)
         config = json.loads(row["config"])
         if current == "running" and config["backend"] == "compose":
@@ -1319,7 +1342,7 @@ def reconcile(workspace, runtime, row):
         if current in {"succeeded", "failed", "stopped"}:
             log = None
             with suppress(*RUNTIME_ERRORS):
-                if not config.get("database"):
+                if not config.get("database") and not config.get("_env_ref"):
                     log = runtime.logs(job)[-8192:]
             with workspace.db() as db:
                 db.execute(
@@ -1422,8 +1445,13 @@ def launch(workspace, runtime, work):
         if not row or row["state"] != "starting" or row["target"]:
             return
     try:
-        runtime.start(work)
-    except RUNTIME_ERRORS:
+        if work["preset"].get("_env_ref"):
+            runtime.start(
+                work, secrets=environment.workspace_values(workspace.directory.parent, work)
+            )
+        else:
+            runtime.start(work)
+    except (RpcError, *RUNTIME_ERRORS):
         with workspace.db() as db:
             db.execute(
                 "UPDATE jobs SET state='cleaning',target=COALESCE(target,'failed'),"

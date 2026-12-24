@@ -26,13 +26,13 @@ class AgentPanels:
         self.base_callback = None
         self.last_callback = None
 
-    def open(self, profile="global", mode="temporary"):
+    def open(self, profile="global", mode="temporary", view="settings"):
         if mode not in {"temporary", "persistent"}:
             raise RpcError(-32602, "설정 화면 모드를 확인하세요.")
         with self.lock:
             if self.closed:
                 raise RpcError(-32043, "Hub가 종료 중입니다.")
-        persistent = running(self.hub.state_dir)
+        persistent = running(self.hub.state_dir) if view == "settings" else None
         if mode == "persistent" and not persistent:
             from joongi_hub.lifecycle import manage
 
@@ -72,7 +72,7 @@ class AgentPanels:
             self.pages[page] = time.monotonic() + self.idle_seconds
             url = (
                 f"http://127.0.0.1:{server.server_port}/#session={server.token}"
-                f"&panel_page={page}&profile={quote(profile, safe='')}&view=settings"
+                f"&panel_page={page}&profile={quote(profile, safe='')}&view={view}"
             )
         try:
             opened = open_browser(url)

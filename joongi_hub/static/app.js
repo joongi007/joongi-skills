@@ -26,6 +26,7 @@ try {
     csrfToken = handoff;
     panelPage = params.get('panel_page') || panelPage;
     activeProfile = params.get('profile') || 'global';
+    if (params.get('view') === 'secrets') currentView = 'secrets';
     if (params.get('view') === 'settings') currentView = 'settings';
     history.replaceState(null, '', location.pathname + location.search);
     sessionStorage.setItem('joongi-hub-session', handoff);
@@ -97,6 +98,7 @@ function skillCopy(skill) {
 }
 const labels = {
   catalog: '검색 설정',
+  secrets: '비밀 관리',
   settings: '연결 설정',
   projects: '프로젝트 범위',
   overview: '작업 공간',
@@ -330,6 +332,7 @@ function render() {
   const key = `${activeProfile}/${currentView}`;
   ({
     catalog: renderCatalogSettings,
+    secrets: renderSecrets,
     settings: renderConnectionSettings,
     projects: renderProjects,
     overview: renderOverview,
@@ -2631,6 +2634,17 @@ function mcpTaskList() {
         button('도구 찾기 →', () => navigate('connections')),
       );
 }
+const renderSecrets = window.createSecretView({
+  el,
+  field,
+  button,
+  api,
+  run,
+  showNotice,
+  title,
+  replacePage,
+  getProfile: () => activeProfile,
+});
 const { workspaceRuns, workspaceLive, renderProjectContext } = window.createProjectViews({
   el,
   badge,

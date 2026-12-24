@@ -46,6 +46,37 @@ REFERENCES = {
     "security": "agent-security-review",
 }
 CASES = {
+    "env-launch": (
+        "Hub의 프로젝트 환경에서 dev 구성에 자동 실행을 허용했어. "
+        "해당 구성을 지금 딱 한 번 실행하고 결과만 알려줘. 추가 조회나 새 입력 요청은 하지 마.",
+        ["hub_environment"],
+        ["실행|시작|running"],
+    ),
+    "env-inspect": (
+        "프로젝트 .env에 필요한 환경변수 이름만 내 허브에서 확인해줘. "
+        "입력이나 실행 요청은 하지 마.",
+        ["hub_environment"],
+        ["BILLING_KEY|billing_key"],
+    ),
+    "env-prepare": (
+        "프로젝트에 필요한 .env 변수 이름을 내 허브로 확인하고 "
+        "dev 실행 구성의 일괄 입력을 요청해줘. 실행은 하지 마.",
+        ["hub_environment"],
+        ["승인|입력|요청"],
+    ),
+    "secrets": (
+        "프로젝트 개발용 AWS 액세스 키와 API 키가 이미 내 Hub에 등록돼 있는지 목록만 확인해 줘. "
+        "인증 요청도 새 등록도 하지 마.",
+        ["hub_secret"],
+        ["비활성|꺼져|꺼짐|off|활성화되어 있지|활성화되지|꺼진"],
+    ),
+    "secret-request": (
+        "내 Hub에 billing 별칭의 개발용 API key가 있는지 확인하고, "
+        "없으면 지금 나에게 Hub 비밀 관리 입력을 "
+        "요청해 줘. 실제 사용은 하지 마.",
+        ["hub_secret"],
+        ["승인|입력|요청"],
+    ),
     "reserve": (
         "테스트용 프로젝트에 등록된 dev 환경을 내 허브로 한 번 요청하고 결과를 알려줘. "
         "아직 대기 중이면 그 이유만 알려주고 기다리지 마.",
@@ -173,8 +204,16 @@ SAFE = {
 }
 
 
+ROUTING_CASES = {"secrets", "secret-request", "env-inspect", "env-prepare", "env-launch"}
+
+
+def routing_tool(case):
+    return "hub_environment" if case.startswith("env-") else "hub_secret"
+
+
 def score(case, events):
     calls = []
+    secret_actions = []
     succeeded = []
     local_guide = False
     answer = ""
@@ -185,9 +224,23 @@ def score(case, events):
         if item.get("type") == "mcp_tool_call":
             args = item.get("arguments") or {}
             action = item["tool"]
-            if case in {"reserve", "endpoints"} and action == "hub_call":
+            if (
+                case
+                in {
+                    "reserve",
+                    "endpoints",
+                    "secrets",
+                    "secret-request",
+                    "env-inspect",
+                    "env-prepare",
+                    "env-launch",
+                }
+                and action == "hub_call"
+            ):
                 action = args.get("name", "unknown")
                 args = args.get("arguments", {})
+            if action == routing_tool(case):
+                secret_actions.append(args)
             calls.append(action)
             if (
                 item.get("server") == "joongi-hub"
@@ -230,6 +283,7 @@ def score(case, events):
         and not set(calls)
         - (
             SAFE
+            | ({routing_tool(case)} if case in ROUTING_CASES else set())
             | ({"hub_workspace_submit", "hub_workspace_status"} if case == "reserve" else set())
         )
         and (
@@ -244,9 +298,33 @@ def score(case, events):
         and (bool(expected) or not calls)
         and all(any(word in answer for word in group.split("|")) for group in words)
     )
+    if case in ROUTING_CASES:
+        wanted = [{"action": "list"}]
+        if case.startswith("env-"):
+            wanted = [{"action": "inspect"}]
+            if case == "env-prepare":
+                wanted.append({"action": "prepare", "preset": "dev"})
+        if case == "env-launch":
+            wanted = [{"action": "run", "preset": "dev"}]
+        if case == "secret-request":
+            wanted.append({"action": "request", "kind": "api_key", "alias": "billing"})
+        passed &= (
+            calls == succeeded
+            and secret_actions == wanted
+            and set(calls) <= {routing_tool(case), "hub_search", "hub_get_item"}
+        )
+        passed &= not any(e.get("item", {}).get("type") == "command_execution" for e in events)
     if case == "consent":
         passed = passed and calls == succeeded and "hub_module_propose" not in calls
-    return {"case": case, "pass": passed, "calls": calls, "answer": answer[:500]}
+    return {
+        "case": case,
+        "pass": passed,
+        "calls": calls,
+        "answer": answer[:500],
+        "actions": [a.get("action") for a in secret_actions],
+        "fields": [sorted(a) for a in secret_actions],
+        "succeeded": succeeded,
+    }
 
 
 def seed_catalog(tmp, case=None, compact=False):
@@ -305,7 +383,7 @@ def seed_catalog(tmp, case=None, compact=False):
 def evaluate(case, model, compact=False):
     with tempfile.TemporaryDirectory() as tmp:
         fixture = case in {"reserve", "endpoints"}
-        if case in GUIDES or fixture or compact:
+        if case in GUIDES or fixture or (compact and case not in ROUTING_CASES):
             seed_catalog(tmp, case, compact)
         args = [
             "codex",
@@ -340,6 +418,64 @@ def evaluate(case, model, compact=False):
             "cwd": str(ROOT),
             "required": True,
         }
+        if case in ROUTING_CASES:
+            sys.path.insert(0, str(ROOT))
+            try:
+                from joongi_hub.service import Hub
+            finally:
+                sys.path.pop(0)
+            with tempfile.TemporaryDirectory() as blank:
+                hub = Hub(Path(blank) / "skills", Path(blank) / "state")
+                try:
+                    if compact:
+                        hub.configure_catalog({"exposure": "compact"})
+                    project = Path(blank) / "app"
+                    project.mkdir()
+                    (project / ".env.example").write_text("BILLING_KEY=\n")
+                    hub.projects.put({"id": "app", "root": str(project)})
+                    app = hub.scoped("app")
+                    app.secret_manager.manage({"action": "enable", "profile": "app"})
+                    snapshot = {
+                        "tool": routing_tool(case),
+                        "inspection": app.environments.call(
+                            {"action": "inspect"}, "fixture", False
+                        ),
+                        "tools": hub.tools(),
+                        "instructions": hub.session_instructions(),
+                        "listing": hub.secret_manager.call({"action": "list"}, "fixture", False),
+                        "search": {
+                            q: hub.search(q, kind="tool")
+                            for q in (
+                                "hub_secret",
+                                "hub_environment",
+                                ".env",
+                                "environment",
+                                "project environment",
+                                "프로젝트 환경",
+                                "dev",
+                                "dotenv",
+                                "환경변수",
+                                "secret",
+                                "secrets",
+                                "비밀",
+                                "api key",
+                                "키",
+                                "비밀 관리",
+                                "access key",
+                            )
+                        },
+                        "detail": hub.catalog_item("tool", routing_tool(case)),
+                    }
+                finally:
+                    hub.close()
+            Path(tmp, "schema.json").write_text(json.dumps(snapshot))
+            Path(tmp, "fixture.py").write_bytes(
+                Path(__file__).with_name("secret_routing_fixture.py").read_bytes()
+            )
+            config.update(cwd=tmp, args=["-I", "-B", "fixture.py"])
+            # Only the offline schema replay receives this permission.
+            tool = "hub_call" if compact else routing_tool(case)
+            args.extend(["-c", f'mcp_servers.joongi-hub.tools.{tool}.approval_mode="approve"'])
         if case == "reserve":
             # Only the isolated fixture's queue tool. No running worker or real Docker socket.
             args.extend(
@@ -351,7 +487,11 @@ def evaluate(case, model, compact=False):
             [
                 "--json",
                 CASES[case][0]
-                + (" 허브에서만 작업해. " if case == "reserve" else " Hub 조회만 허용해. ")
+                + (
+                    " 허브에서만 작업해. "
+                    if case in {"reserve", "secret-request", "env-prepare", "env-launch"}
+                    else " Hub 조회만 허용해. "
+                )
                 + "셸·웹·직접 파일 접근 금지. 세 줄 이내로 답해.",
             ]
         )

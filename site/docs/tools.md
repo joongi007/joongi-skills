@@ -1,6 +1,6 @@
 # MCP 목록
 
-**Joongi Hub를 설치하면 `joongi-hub` MCP와 기본 도구 26개를 쓸 수 있습니다.** 코드 그래프와 브라우저는 필요할 때 준비하고, Notion 같은 외부 서비스는 직접 등록합니다.
+**Joongi Hub를 설치하면 `joongi-hub` MCP와 기본 도구 28개를 쓸 수 있습니다.** 코드 그래프와 브라우저는 필요할 때 준비하고, Notion 같은 외부 서비스는 직접 등록합니다.
 
 - [분야별 도구 검색과 추천 예시](toolkits.md)
 - [기본 Hub 도구](#설치하면-바로-쓰는-hub-도구)
@@ -66,6 +66,12 @@ python3 scripts/check_code_graph.py --target /path/to/project --print-config
 - **연결 확인**\
   현재 프로필과 등록 서버를 확인하고, 연결한 서버의 도구를 가져옵니다.\
   `hub_status`, `hub_list_servers`, `hub_connect`
+- **개발용 키 관리**\
+  [비밀 관리](secrets.md)에서 프로젝트별 입력을 요청하고, 승인된 검사를 실행하거나 권한을 반납합니다.\
+  `hub_secret`
+- **프로젝트 환경**\
+  [개발 서버 실행](secrets.md)에서 필요한 변수 이름을 확인하고 일괄 입력을 요청하거나 승인된 구성을 시작하고 중지합니다.\
+  `hub_environment`
 - **로그인**\
   등록한 서비스의 로그인 상태를 확인하거나 로그인 링크를 요청합니다. 사용자가 서비스에서 권한을 승인합니다.\
   `hub_auth_status`, `hub_auth_start`, `hub_auth_poll`

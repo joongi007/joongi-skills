@@ -60,12 +60,13 @@ async function main() {
     'docs/toolkits',
     'docs/workspace',
     'docs/modules',
+    'docs/secrets',
   ]) {
     await page.goto('https://pages.example/joongi-skills/' + path + '.html');
     const shot = page.locator('img[src*="screens/"]');
     assert.equal(
       await shot.count(),
-      path === 'index' ? 2 : path === 'docs/workspace' ? 3 : 1,
+      path === 'index' || path === 'docs/secrets' ? 2 : path === 'docs/workspace' ? 3 : 1,
       path,
     );
     for (const img of await shot.all()) {
@@ -193,6 +194,9 @@ async function main() {
     (await guide.locator('#details').boundingBox()).y <
       (await guide.locator('.examples').boundingBox()).y,
   );
+  await guide.getByRole('link', { name: 'API 키와 비밀번호 관리', exact: true }).click();
+  await page.getByRole('heading', { name: '개발용 키와 비밀번호 관리', exact: true }).waitFor();
+  await page.goto('https://pages.example/joongi-skills/guide.html');
   await guide.locator('label[for="see-monitor"]').click();
   assert(await guide.locator('.show-monitor').isVisible());
   assert(!(await guide.locator('.show-search').isVisible()));
@@ -213,7 +217,7 @@ async function main() {
   await page.getByRole('heading', { name: 'MCP 목록', exact: true }).waitFor();
   assert.equal(
     await page.locator('.document-sections code').filter({ hasText: /^hub_/ }).count(),
-    26,
+    28,
   );
   await page.getByRole('link', { name: 'Code Review Graph', exact: true }).first().click();
   assert(page.url().endsWith('#section-code-review-graph'));

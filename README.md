@@ -54,6 +54,8 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 **처음 설치한 Hub의 외부 MCP 목록은 비어 있습니다.** 개발자의 MCP 등록·인증은 배포하지 않습니다.
 Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설정해야 합니다.
 [첫 사용 안내](docs/getting-started/00-index.md) · [인증과 호출 승인](docs/operations/05-auth-project-skills.md).
+개발용 키를 채팅에 붙여 넣지 않고 [비밀 관리](site/docs/secrets.md)에서 검사나 프로젝트 실행에 연결할 수 있습니다. 기존 .env도 그대로 쓸 수 있습니다. 기본 설정은 꺼짐입니다.
+
 다른 PC로 옮길 때는 [MCP 설정 옮기기](site/docs/mcp.md#mcp-설정-옮기기)에서 인증 비밀을 제외한 HTTPS 등록 정보를 내보낼 수 있습니다.
 
 ## 함께 설치되는 스킬
