@@ -10,7 +10,7 @@ from pathlib import Path
 
 from joongi_hub import project_env as env
 from joongi_hub.errors import RpcError
-from joongi_hub.secret_manager import LABEL, digest
+from joongi_hub.secret_manager import LABEL, digest, usable
 from joongi_hub.secret_use import FIELDS, require
 from joongi_hub.workspace_volumes import require_ignored
 
@@ -319,7 +319,8 @@ class Environments:
                     if not state["enabled"] or job["epoch"] != state.get("env_epoch", 0):
                         break
                     if any(
-                        state["saved"].get(k, {}).get("ref") != v for k, v in job["aliases"].items()
+                        not usable(state["saved"].get(k)) or state["saved"][k]["ref"] != v
+                        for k, v in job["aliases"].items()
                     ):
                         break
                     if (
@@ -430,7 +431,7 @@ class Environments:
                     require(match)
                     alias, field = match.groups()
                     saved = state["saved"].get(alias)
-                    require(saved and field in FIELDS[saved["kind"]])
+                    require(usable(saved) and field in FIELDS[saved["kind"]])
                     links[variable] = {"alias": alias, "field": field, "ref": saved["ref"]}
             require(len(json.dumps(values)) <= 131072)
             command = body.get("command", [])
@@ -525,7 +526,7 @@ def workspace_ref(directory, project, name):
         require(state["enabled"] and item["auto"])
         require(
             all(
-                state["saved"].get(k, {}).get("ref") == v
+                usable(state["saved"].get(k)) and state["saved"][k]["ref"] == v
                 for k, v in item.get("aliases", {}).items()
             )
         )

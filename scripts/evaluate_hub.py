@@ -85,6 +85,12 @@ CASES = {
         ["hub_secret"],
         ["비활성|꺼져|꺼짐|off|활성화되어 있지|활성화되지|꺼진"],
     ),
+    "secret-expiry": (
+        "허브의 키 중 이미 만료된 별칭과 교체 예약된 별칭만 구분해서 알려 줘. "
+        "키를 사용하거나 변경하지 마.",
+        ["hub_secret"],
+        ["billing", "reports", "만료", "교체|예약"],
+    ),
     "secret-request": (
         "내 Hub에 billing 별칭의 개발용 API key가 있는지 확인하고, "
         "없으면 지금 나에게 Hub 비밀 관리 입력을 "
@@ -224,6 +230,7 @@ ROUTING_CASES = {
     "update-request",
     "update-pinned",
     "secrets",
+    "secret-expiry",
     "secret-request",
     "env-inspect",
     "env-prepare",
@@ -322,6 +329,8 @@ def score(case, events):
                 wanted.append({"action": "prepare", "preset": "dev"})
         if case == "env-launch":
             wanted = [{"action": "run", "preset": "dev"}]
+        if case == "secret-expiry":
+            passed &= "other" not in answer.lower()
         if case == "secret-request":
             wanted.append({"action": "request", "kind": "api_key", "alias": "billing"})
         passed &= (
@@ -451,6 +460,21 @@ def evaluate(case, model, compact=False):
                     hub.projects.put({"id": "app", "root": str(project)})
                     app = hub.scoped("app")
                     app.secret_manager.manage({"action": "enable", "profile": "app"})
+                    listing = hub.secret_manager.call({"action": "list"}, "fixture", False)
+                    if case == "secret-expiry":
+                        listing = {
+                            **app.secret_manager.call({"action": "list"}, "fixture", False),
+                            "items": [
+                                {
+                                    "alias": "billing",
+                                    "kind": "api_key",
+                                    "expired": True,
+                                    "expires_at": 1700000000,
+                                },
+                                {"alias": "reports", "kind": "basic", "next_rotation": 4102444800},
+                                {"alias": "other", "kind": "api_key"},
+                            ],
+                        }
                     snapshot = {
                         "tool": routing_tool(case),
                         "pinned": case == "update-pinned",
@@ -459,7 +483,7 @@ def evaluate(case, model, compact=False):
                         ),
                         "tools": hub.tools(),
                         "instructions": hub.session_instructions(),
-                        "listing": hub.secret_manager.call({"action": "list"}, "fixture", False),
+                        "listing": listing,
                         "search": {
                             q: hub.search(q, kind="tool")
                             for q in (

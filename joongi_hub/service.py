@@ -74,7 +74,8 @@ CORE_TOOLS = frozenset(
 HUB_INSTRUCTIONS = (
     "For Hub updates use hub_update (compact: search exact name). Check only: check once. "
     "Explicit update: request once. Report pending as awaiting owner approval. No shell. "
-    "No chat secrets or file reads. For key inventory call hub_secret({action:'list'}) "
+    "No chat secrets or file reads. For key inventory, expiry or rotation call "
+    "hub_secret({action:'list'}) "
     "exactly once total for ALL kinds. Omit alias and kind. Off means unknown. Stop there "
     "unless asked for owner input, then request once with action=request, alias and kind. "
     "Project environment (프로젝트 환경) or .env: use hub_environment. inspect once for names, "
