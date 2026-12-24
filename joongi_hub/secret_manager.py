@@ -27,7 +27,7 @@ def descriptor():
         "Request owner input via action=request + alias + kind, even when off. "
         "Do not ask for or send values. Poll status with request_id. "
         "Use runs only the approved check, release ends a grant. "
-        "Expired items cannot be used. Owner schedules rotation in 비밀 관리. "
+        "키 만료·교체 예약 조회: list. Owner manages rotation in 비밀 관리. "
         "Enable/disable/revoke require owner review.",
         "inputSchema": {
             "type": "object",
@@ -205,7 +205,8 @@ class SecretManager:
                     "next": (
                         "비밀 관리 꺼짐. 모든 키 등록 여부 확인 불가. 목록 조회는 여기서 끝. "
                         if not enabled
-                        else ""
+                        else "Report only requested matches. expired=true means expired, "
+                        "next_rotation means scheduled. Times are Unix seconds. "
                     )
                     + "If the user requested input, call hub_secret action=request NOW "
                     "with alias and kind (API key: api_key). This works while disabled. "

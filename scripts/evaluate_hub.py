@@ -329,6 +329,8 @@ def score(case, events):
                 wanted.append({"action": "prepare", "preset": "dev"})
         if case == "env-launch":
             wanted = [{"action": "run", "preset": "dev"}]
+        if case == "secret-expiry":
+            passed &= "other" not in answer.lower()
         if case == "secret-request":
             wanted.append({"action": "request", "kind": "api_key", "alias": "billing"})
         passed &= (
@@ -461,7 +463,7 @@ def evaluate(case, model, compact=False):
                     listing = hub.secret_manager.call({"action": "list"}, "fixture", False)
                     if case == "secret-expiry":
                         listing = {
-                            "enabled": True,
+                            **app.secret_manager.call({"action": "list"}, "fixture", False),
                             "items": [
                                 {
                                     "alias": "billing",
