@@ -41,17 +41,45 @@ for line in sys.stdin:
             )
         elif name == "hub_environment" and args == {"action": "inspect"}:
             response = snapshot["inspection"]
-        elif name == "hub_environment" and args == {"action": "prepare", "preset": "dev"}:
+        elif name == "hub_environment" and {"preset": "dev", **args} in (
+            {"action": "prepare", "preset": "dev"},
+            {"action": "prepare", "preset": "dev", "bindings": {"BILLING_KEY": "input"}},
+        ):
             response = {"request_id": "mock", "status": "pending", "browser_opened": True}
         elif name == "hub_environment" and args == {"action": "run", "preset": "dev"}:
             response = {"status": "running", "preset": "dev"}
         elif name == "hub_secret" and args == {"action": "list"}:
             response = snapshot["listing"]
-        elif name == "hub_secret" and args == {
-            "action": "request",
-            "alias": "billing",
-            "kind": "api_key",
-        }:
+        elif name == "hub_secret" and args in (
+            {
+                "action": "request",
+                "alias": "billing",
+                "kind": "api_key",
+                "mode": "project",
+                "env": {"BILLING_KEY": "key"},
+            },
+            {
+                "action": "request",
+                "alias": "billing",
+                "kind": "api_key",
+                "mode": "project",
+                "env": {"BILLING_KEY": "key"},
+                "preset": "dev",
+            },
+            {
+                "action": "request",
+                "alias": "billing",
+                "kind": "api_key",
+                "mode": "https",
+                "target": "https://api.example.org/check",
+                "lifetime": "hour",
+            },
+            {
+                "action": "request",
+                "alias": "billing",
+                "kind": "api_key",
+            },
+        ):
             response = {"request_id": "mock", "status": "pending", "browser_opened": True}
         elif name == "hub_search":
             response = snapshot["search"].get(args.get("query", "").lower(), [])

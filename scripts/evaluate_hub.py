@@ -91,6 +91,18 @@ CASES = {
         ["hub_secret"],
         ["billing", "reports", "만료", "교체|예약"],
     ),
+    "secret-project": (
+        "허브에 billing API 키 등록 여부를 확인하고 없으면 프로젝트 dev 구성의 BILLING_KEY로 "
+        "쓰도록 입력을 요청해 줘. 프로젝트 환경 전용이고 외부 조회나 실행은 하지 마.",
+        ["hub_secret"],
+        ["승인|입력|요청"],
+    ),
+    "secret-target": (
+        "허브에서 billing API 키가 있는지 확인하고 없으면 https://api.example.org/check 에 "
+        "HTTPS로 1시간 사용할 수 있게 입력을 요청해 줘. 검사는 아직 실행하지 마.",
+        ["hub_secret"],
+        ["승인|입력|요청"],
+    ),
     "secret-request": (
         "내 Hub에 billing 별칭의 개발용 API key가 있는지 확인하고, "
         "없으면 지금 나에게 Hub 비밀 관리 입력을 "
@@ -231,6 +243,8 @@ ROUTING_CASES = {
     "update-pinned",
     "secrets",
     "secret-expiry",
+    "secret-target",
+    "secret-project",
     "secret-request",
     "env-inspect",
     "env-prepare",
@@ -326,11 +340,31 @@ def score(case, events):
         if case.startswith("env-"):
             wanted = [{"action": "inspect"}]
             if case == "env-prepare":
-                wanted.append({"action": "prepare", "preset": "dev"})
+                prepare = {"action": "prepare"}
+                if secret_actions and "preset" in secret_actions[-1]:
+                    prepare["preset"] = "dev"
+                if secret_actions and "bindings" in secret_actions[-1]:
+                    prepare["bindings"] = {"BILLING_KEY": "input"}
+                wanted.append(prepare)
         if case == "env-launch":
             wanted = [{"action": "run", "preset": "dev"}]
         if case == "secret-expiry":
             passed &= "other" not in answer.lower()
+        if case in ("secret-project", "secret-target"):
+            suggestion = (
+                {"mode": "project", "env": {"BILLING_KEY": "key"}}
+                if case == "secret-project"
+                else {
+                    "mode": "https",
+                    "target": "https://api.example.org/check",
+                    "lifetime": "hour",
+                }
+            )
+            if case == "secret-project" and secret_actions and "preset" in secret_actions[-1]:
+                suggestion["preset"] = "dev"
+            wanted.append(
+                {"action": "request", "kind": "api_key", "alias": "billing", **suggestion}
+            )
         if case == "secret-request":
             wanted.append({"action": "request", "kind": "api_key", "alias": "billing"})
         passed &= (
@@ -540,6 +574,8 @@ def evaluate(case, model, compact=False):
                     in {
                         "reserve",
                         "secret-request",
+                        "secret-project",
+                        "secret-target",
                         "env-prepare",
                         "env-launch",
                         "update-request",

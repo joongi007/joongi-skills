@@ -7,7 +7,7 @@ import secrets
 import threading
 import time
 
-from joongi_hub import secret_use
+from joongi_hub import project_env, secret_use
 from joongi_hub.credential_lock import CredentialLock
 from joongi_hub.credential_store import CredentialStore, SystemVault
 from joongi_hub.errors import RpcError
@@ -20,11 +20,55 @@ DURATIONS = {"once": 600, "session": 28800, "hour": 3600}
 LABEL = {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"}
 
 
+SUGGESTIONS = {
+    "mode": {"type": "string", "enum": ["https", "aws", "docker", "project"]},
+    "target": {
+        "type": "string",
+        "maxLength": 512,
+        "description": "Public HTTPS URL, S3 bucket or image digest. No secrets.",
+    },
+    "lifetime": {"type": "string", "enum": list(DURATIONS), "description": "Check grant duration"},
+    "expires_at": {
+        "type": "integer",
+        "description": "Optional Unix seconds when the credential expires",
+    },
+    "env": {
+        "type": "object",
+        "description": 'Project variable to field, e.g. {"BILLING_KEY":"key"}. Names only.',
+        "additionalProperties": {
+            "type": "string",
+            "enum": sorted({f for fields in FIELDS.values() for f in fields}),
+        },
+    },
+    "preset": LABEL,
+}
+
+
+def bindings(args, kind, project):
+    if "env" not in args and "preset" not in args:
+        return {}
+    mapping = args.get("env")
+    preset = args.get("preset", "dev")
+    require(project and isinstance(mapping, dict) and 1 <= len(mapping) <= len(FIELDS[kind]))
+    require(isinstance(preset, str) and re.fullmatch(LABEL["pattern"], preset))
+    for name, field in mapping.items():
+        require(
+            isinstance(name, str)
+            and project_env.NAME.fullmatch(name)
+            and not project_env.BLOCK.fullmatch(name)
+            and field in FIELDS[kind]
+        )
+    require(len({k.upper() for k in mapping}) == len(mapping))
+    return {"env": mapping, "preset": preset}
+
+
 def descriptor():
     return {
         "name": TOOL,
         "description": 'All keys in ONE call: {"action":"list"}. No other fields. '
         "Request owner input via action=request + alias + kind, even when off. "
+        "Prefill known mode + target, lifetime, expires_at, env and preset. "
+        "For env only: mode=project + env. Omit target and lifetime. Skip use. "
         "Do not ask for or send values. Poll status with request_id. "
         "Use runs only the approved check, release ends a grant. "
         "키 만료·교체 예약 조회: list. Owner manages rotation in 비밀 관리. "
@@ -37,6 +81,7 @@ def descriptor():
                 "action": {"type": "string", "enum": ACTIONS},
                 "alias": LABEL,
                 "kind": {"type": "string", "enum": list(FIELDS)},
+                **SUGGESTIONS,
                 "request_id": {"type": "string", "description": "Opaque receipt from this session"},
             },
         },
@@ -171,7 +216,24 @@ class SecretManager:
             )
         if action == "request":
             expected.add("kind")
+            expected.update(SUGGESTIONS.keys() & args.keys())
             require(isinstance(args.get("kind"), str) and args["kind"] in FIELDS)
+            mode = args.get("mode")
+            if mode in ("https", "aws", "docker") and "target" not in args:
+                require(
+                    args["kind"]
+                    in {
+                        "https": ("api_key", "basic", "bearer"),
+                        "aws": ("access_key", "aws_sso"),
+                        "docker": tuple(k for k in FIELDS if k != "aws_sso"),
+                    }[mode]
+                )
+            elif "mode" in args or "target" in args:
+                secret_use.validate_target(args["kind"], mode, args.get("target", ""))
+            require(mode != "project" or ("env" in args and "lifetime" not in args))
+            bindings(args, args["kind"], self.hub.project)
+            require(args.get("lifetime", "once") in tuple(DURATIONS))
+            timing(args, False)
         if not opening and action != "list":
             expected.add("request_id")
         require(set(args) == expected)
@@ -210,13 +272,28 @@ class SecretManager:
                     )
                     + "If the user requested input, call hub_secret action=request NOW "
                     "with alias and kind (API key: api_key). This works while disabled. "
-                    "Do not claim a request until status=pending. No chat secrets.",
+                    "Named project key: use hub_secret only, mode=project, lowercase alias, "
+                    'env={"API_KEY":"key"} (variable to field), preset=dev by default. '
+                    "Project omits target and lifetime. Stop at pending. No chat secrets.",
                 }
             if opening:
                 require(len(self.pending) < 32)
                 saved = state["saved"].get(args.get("alias"))
-                if enabled and saved and action == "request":
+                if saved and action == "request" and enabled:
                     require(args["kind"] == saved["kind"])
+                    if any(
+                        k in args and args[k] != saved.get(k)
+                        for k in ("mode", "target", "expires_at")
+                    ):
+                        return {
+                            "status": "conflict",
+                            "instructions": "Target conflict. Stop for owner review.",
+                        }
+                    if saved["mode"] == "project":
+                        return {
+                            "status": "stored" if usable(saved) else "expired",
+                            "instructions": "Project only. Use hub_environment prepare.",
+                        }
                     if not usable(saved):
                         return {
                             "status": "expired",
@@ -224,10 +301,25 @@ class SecretManager:
                         }
                 if action == "revoke":
                     require(enabled and saved)
+                if owner != "http-local" and action == "request":
+                    for pending in self.pending.values():
+                        if (
+                            pending["owner"] == owner
+                            and pending["status"] == "pending"
+                            and pending.get("proposal") == args
+                            and pending.get("version") == (saved["ref"] if saved else None)
+                        ):
+                            return {
+                                "status": "pending",
+                                "request_id": pending["receipt"],
+                                "instructions": "Wait for owner review.",
+                            }
                 receipt = secrets.token_urlsafe(32)
                 key = digest(receipt)
                 self.pending[key] = {
                     **args,
+                    "proposal": dict(args),
+                    "receipt": receipt,
                     "owner": owner,
                     "expires": int(time.time()) + 600,
                     "status": "pending",
@@ -252,6 +344,7 @@ class SecretManager:
                     self.commit(state, "release", alias)
                     return {"status": "released"}
                 require(enabled and row["status"] == "approved" and key in state["leases"])
+                require(state["leases"][key]["mode"] != "project")
                 grant = state["leases"][key]
                 if grant["once"]:
                     self.pending.pop(key)
@@ -276,6 +369,7 @@ class SecretManager:
                 "browser_opened": opened,
                 "instructions": "Wait for owner in 비밀 관리 in this Hub process. "
                 "Do not paste credentials. Poll status after approval. "
+                "Stored means project only. Do not call use. "
                 "If approved, call use with request_id only for an authorized check. "
                 "Release when done. Never retry a denial.",
             }
@@ -311,7 +405,7 @@ class SecretManager:
                         "once_only": r["owner"] == "http-local",
                         **{
                             k: r[k]
-                            for k in ("action", "alias", "kind", "expires", "version")
+                            for k in ("action", "alias", "kind", "expires", "version", *SUGGESTIONS)
                             if k in r
                         },
                     }
@@ -409,12 +503,25 @@ class SecretManager:
                         "target": target,
                         **timing(body, action == "schedule"),
                     }
+                    if mode == "project":
+                        require(self.hub.project and (not row or body.get("remember") is True))
+                    data.update(bindings(body, kind, self.hub.project))
+                    if old and action == "schedule":
+                        data.update({k: old[k] for k in ("env", "preset") if k in old})
                     if action == "schedule":
                         require(old and all(old[k] == data[k] for k in ("kind", "mode", "target")))
                         require(
                             len(queue) < 8
                             and all(v["starts_at"] != data["starts_at"] for v in queue)
                         )
+                if row and old:
+                    require(old["mode"] != "project")
+                    require(
+                        all(
+                            k not in row or row[k] == old.get(k)
+                            for k in ("mode", "target", "expires_at")
+                        )
+                    )
                 if row:
                     lifetime = body.get("lifetime", "once")
                     require(
@@ -437,7 +544,9 @@ class SecretManager:
                     else:
                         self.invalidate(state, alias)
                         state["saved"][alias] = data
-                if row:
+                if row and data["mode"] == "project":
+                    row.update(status="stored", version=data["ref"])
+                elif row:
                     expiry = int(time.time()) + DURATIONS[lifetime]
                     expiry = min(expiry, data.get("expires_at", expiry))
                     if queue:

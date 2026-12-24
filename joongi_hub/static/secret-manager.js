@@ -29,6 +29,7 @@ window.createSecretView = ({
       custom: '사용자 정의',
     };
     const modes = {
+      project: '프로젝트 환경 전용',
       https: 'HTTPS GET',
       aws: 'AWS S3 버킷 접근 확인',
       docker: '격리된 Docker 검사',
@@ -180,6 +181,15 @@ window.createSecretView = ({
               for (const key of e.fields[item.kind])
                 sources['hub://project/' + alias + '/' + key] = alias + ' / ' + key;
             }
+            const suggested = new Map();
+            for (const [alias, item] of Object.entries(data.saved)) {
+              if (item.preset !== name.value || data.expired?.includes(alias)) continue;
+              for (const [key, f] of Object.entries(item.env || {})) {
+                const src = 'hub://project/' + alias + '/' + f;
+                suggested.set(key, suggested.has(key) ? null : src);
+              }
+            }
+            for (const [key, src] of Object.entries(req?.bindings || {})) suggested.set(key, src);
             const variables = new Map();
             function add(key, source) {
               if (!/^[a-zA-Z_][a-zA-Z_0-9]{0,79}$/.test(key) || variables.has(key)) return;
@@ -193,7 +203,15 @@ window.createSecretView = ({
                 'aria-label': key + ' 값',
               });
               const ref = e.references[key];
-              choice.value = 'skip';
+              const src = suggested.get(key);
+              choice.value =
+                req &&
+                src &&
+                (src === 'input' || Object.hasOwn(sources, src)) &&
+                (!ref || ref === src) &&
+                source !== 'dotenv'
+                  ? src
+                  : 'skip';
               choice.onchange = () => {
                 value.hidden = choice.value !== 'input';
                 value.value = '';
@@ -215,6 +233,7 @@ window.createSecretView = ({
               );
             }
             for (const item of e.variables) if (!item.blocked) add(item.name, item.source);
+            if (req) for (const key of suggested.keys()) add(key);
             const extra = el('input', {
               placeholder: 'API_KEY',
               'aria-label': '추가할 변수 이름',
@@ -331,7 +350,7 @@ window.createSecretView = ({
                 req.name + ' 실행 준비',
                 req.command?.length
                   ? JSON.stringify(req.command)
-                  : '에이전트가 입력을 요청했습니다.',
+                  : '에이전트가 입력을 요청했습니다. 미리 선택된 변수와 실행 명령을 확인하세요.',
                 send('요청 거절', () => ({
                   action: 'deny',
                   preset: req.name,
@@ -429,10 +448,11 @@ window.createSecretView = ({
                 : ['basic', 'api_key', 'bearer'].includes(type)
                   ? ['https', 'docker']
                   : ['docker'];
+          if (scope !== 'global' && available) options.push('project');
           const mode = select(Object.fromEntries(options.map((x) => [x, modes[x]])));
           const target = el('input', {
             autocomplete: 'off',
-            value: old?.target || '',
+            value: old?.target || req?.target || '',
           });
           const hint = el('p', { class: 'vault-hint' });
           const duration = select({
@@ -442,38 +462,115 @@ window.createSecretView = ({
           });
           const remember = el('input', { type: 'checkbox' });
           if (old) mode.value = old.mode;
+          else if (req?.mode && options.includes(req.mode)) mode.value = req.mode;
+          if (req?.lifetime) duration.value = req.lifetime;
+          const mapping = old?.env || req?.env;
+          const bind = el('input', { type: 'checkbox' });
+          const envInputs = new Map();
+          const targetField = field(
+            '사용 대상',
+            id + 'target',
+            target,
+            '대상과 별칭은 기록됩니다. 비밀을 넣지 마세요.',
+          );
+          const grantField = field('사용 기간', id + 'duration', duration);
+          const preset = el('input', { value: old?.preset || req?.preset || 'dev' });
+          const mapPanel = el(
+            'div',
+            { class: 'vault-fields' },
+            field('실행 구성', id + 'preset', preset),
+          );
+          if (mapping && !existing && !scheduled && available) {
+            bind.checked = remember.checked = true;
+            for (const [variable, key] of Object.entries(mapping)) {
+              const entry = el('input', { value: variable, autocomplete: 'off' });
+              envInputs.set(entry, key);
+              mapPanel.append(field(names[key] + ' 연결 변수', id + 'env-' + key, entry));
+            }
+          }
           const starts = el('input', { type: 'datetime-local' });
           const ends = el('input', { type: 'datetime-local' });
+          if (req?.expires_at && !existing) {
+            const dt = new Date(req.expires_at * 1000);
+            ends.step = '1';
+            ends.value = new Date(dt.getTime() - dt.getTimezoneOffset() * 60000)
+              .toISOString()
+              .slice(0, 19);
+          }
+          const summary = el('div', { class: 'vault-hint' });
+          const compact = req?.mode && (req.target || req.mode === 'project') && !existing;
+          const settings = compact ? el('div', { class: 'vault-fields' }) : body;
           if (scheduled) mode.disabled = target.disabled = true;
           function update() {
+            const project = mode.value === 'project';
+            targetField.hidden = grantField.hidden = project;
+            if (project || bind.checked) remember.checked = true;
+            remember.disabled = project || bind.checked;
+            mapPanel.hidden = !bind.checked;
             const docker = mode.value === 'docker';
             target.placeholder = docker
               ? 'sha256:…'
               : mode.value === 'aws'
                 ? 'my-bucket'
                 : 'https://api.example.com/v1/me';
-            hint.textContent = docker
-              ? '이미지의 /app/check가 원문을 읽습니다. 직접 검토한 로컬 이미지만 사용하세요. 네트워크 없이 60초간 실행합니다.'
-              : mode.value === 'aws'
-                ? 'AWS CLI로 지정한 버킷 접근만 확인합니다. SSO는 먼저 aws sso login으로 로그인하세요.'
-                : '지정한 공개 HTTPS 주소로만 키를 보냅니다. 조회 전용 경로를 사용하세요. API Key는 X-API-Key 헤더로 보냅니다.';
+            hint.textContent = project
+              ? 'OS 저장소에 보관합니다. 외부에 보내지 않으며, 실행 구성은 별도로 확인합니다.'
+              : docker
+                ? '이미지의 /app/check가 원문을 읽습니다. 직접 검토한 로컬 이미지만 사용하세요. 네트워크 없이 60초간 실행합니다.'
+                : mode.value === 'aws'
+                  ? 'AWS CLI로 지정한 버킷 접근만 확인합니다. SSO는 먼저 aws sso login으로 로그인하세요.'
+                  : '지정한 공개 HTTPS 주소로만 키를 보냅니다. 조회 전용 경로를 사용하세요. API Key는 X-API-Key 헤더로 보냅니다.';
             duration.disabled = docker || req?.once_only === true;
             if (duration.disabled) duration.value = 'once';
+            if (compact) {
+              const destination = project
+                ? '외부 전송 없음'
+                : target.value.trim() || '대상 입력 필요';
+              const variables = bind.checked
+                ? preset.value +
+                  ' → ' +
+                  Array.from(
+                    envInputs,
+                    ([entry, key]) => entry.value + ' (' + names[key] + ')',
+                  ).join(', ')
+                : '';
+              const end = ends.value
+                ? '키 만료 ' + new Date(ends.value).toLocaleString('ko-KR')
+                : '키 기한 없음';
+              summary.replaceChildren(
+                el('strong', {}, modes[mode.value] + ' · ' + destination),
+                el(
+                  'p',
+                  {},
+                  [
+                    project ? '' : duration.selectedOptions[0].textContent,
+                    end,
+                    remember.checked ? 'OS 저장소에 보관' : '임시 사용',
+                  ]
+                    .filter(Boolean)
+                    .join(' · '),
+                ),
+              );
+              if (variables) summary.append(el('p', {}, variables));
+              if (!project) summary.append(el('p', {}, '키를 전달할 대상이 맞는지 확인하세요.'));
+            }
           }
-          mode.onchange = update;
+          settings.oninput = update;
+          bind.onchange = () => {
+            if (!bind.checked && mode.value !== 'project') remember.checked = false;
+            update();
+          };
+          mode.onchange = () => {
+            target.value = '';
+            update();
+            if (req) send.textContent = mode.value === 'project' ? '프로젝트에 저장' : '사용 승인';
+          };
           update();
           body.replaceChildren();
           if (existing) body.append(line(modes[old.mode], old.target));
           else {
-            body.append(
-              field('사용 방식', id + 'mode', mode),
-              field(
-                '사용 대상',
-                id + 'target',
-                target,
-                '대상과 별칭은 기록됩니다. 비밀을 넣지 마세요.',
-              ),
-            );
+            if (compact) body.append(summary);
+            settings.append(field('사용 방식', id + 'mode', mode), targetField);
             for (const key of data.fields[type]) {
               const multi = ['json', 'private_key'].includes(key);
               inputs[key] = el(multi ? 'textarea' : 'input', {
@@ -486,10 +583,10 @@ window.createSecretView = ({
           }
           if (!existing) {
             if (scheduled)
-              body.append(
+              settings.append(
                 field('교체 시각', id + 'start', starts, '이 기기의 현지 시각으로 입력하세요.'),
               );
-            body.append(
+            settings.append(
               field(
                 '사용 만료 시각 (선택)',
                 id + 'end',
@@ -498,11 +595,17 @@ window.createSecretView = ({
               ),
             );
           }
-          body.append(hint);
+          if (envInputs.size)
+            settings.append(
+              el('label', { class: 'vault-remember' }, bind, '실행 구성에 이 연결을 미리 선택'),
+              mapPanel,
+            );
+          if (compact && mode.value === 'docker') body.append(hint);
+          else settings.append(hint);
           if (req) {
-            body.append(field('사용 기간', id + 'duration', duration));
+            settings.append(grantField);
             if (!existing && available)
-              body.append(
+              settings.append(
                 el(
                   'label',
                   { class: 'vault-remember' },
@@ -511,11 +614,15 @@ window.createSecretView = ({
                 ),
               );
           }
+          if (compact)
+            body.append(el('details', {}, el('summary', {}, '사용 설정 변경'), settings));
           const send = submit(
             scheduled
               ? '예약 저장'
               : req
-                ? '사용 승인'
+                ? mode.value === 'project'
+                  ? '프로젝트에 저장'
+                  : '사용 승인'
                 : old
                   ? '교체하고 기존 권한 회수'
                   : 'OS 저장소에 등록',
@@ -524,8 +631,16 @@ window.createSecretView = ({
               const end = ends.value ? new Date(ends.value).getTime() : null;
               if (scheduled && !(start > Date.now()))
                 throw new Error('미래의 교체 시각을 선택하세요.');
+              if (!existing && mode.value !== 'project' && !target.value.trim())
+                throw new Error('사용 설정에서 대상 주소를 입력하세요.');
               if (ends.value && !(end > (start || Date.now())))
                 throw new Error('만료 시각은 사용 시작 이후로 선택하세요.');
+              const pairs = Array.from(envInputs, ([entry, key]) => [entry.value.trim(), key]);
+              if (
+                bind.checked &&
+                new Set(pairs.map(([name]) => name.toUpperCase())).size !== pairs.length
+              )
+                throw new Error('변수 이름이 중복됩니다.');
               const values = {};
               for (const [key, input] of Object.entries(inputs)) {
                 values[key] = input.value;
@@ -539,7 +654,10 @@ window.createSecretView = ({
                 alias: fixed ? alias : nickname.value,
                 kind: type,
                 mode: mode.value,
-                target: target.value,
+                target: mode.value === 'project' ? '' : target.value.trim(),
+                ...(bind.checked
+                  ? { env: Object.fromEntries(pairs), preset: preset.value.trim() }
+                  : {}),
                 values,
                 version: old?.ref,
                 lifetime: duration.value,
@@ -583,7 +701,7 @@ window.createSecretView = ({
         const old = Object.hasOwn(data.saved, req.alias) ? data.saved[req.alias] : null;
         const card = section(
           '요청 확인 · ' + (req.alias || events[req.action]),
-          el('p', {}, (kinds[req.kind] || events[req.action]) + ' · ' + at(req.expires) + '까지'),
+          el('p', {}, (kinds[req.kind] || events[req.action]) + ' · 요청 만료 ' + at(req.expires)),
         );
         const reject = submit('거절', () => ({ action: 'deny', id: req.id }));
         if (req.action === 'request' && !data.enabled)
@@ -599,6 +717,8 @@ window.createSecretView = ({
             el('p', {}, '키가 만료되었거나 변경됐습니다. 유효한 키를 확인한 뒤 다시 요청하세요.'),
             reject,
           );
+        else if (req.mode === 'project' && !available)
+          card.append(el('p', {}, '프로젝트 전용 등록에는 OS 저장소가 필요합니다.'), reject);
         else if (req.action === 'request') card.append(editor(req, req.alias, old));
         else
           card.append(
@@ -614,7 +734,7 @@ window.createSecretView = ({
               reject,
             ),
           );
-        root.append(card);
+        root.insertBefore(card, root.querySelector('.vault-section:nth-child(2)') || null);
       }
       if (data.enabled) {
         const grants = Object.entries(data.leases);
@@ -650,7 +770,8 @@ window.createSecretView = ({
           list.append(
             line(
               alias + ' · ' + kinds[old.kind],
-              old.target +
+              (old.target || modes[old.mode]) +
+                (old.env ? ' · ' + old.preset + ' → ' + Object.keys(old.env).join(', ') : '') +
                 (old.expires_at
                   ? ' · ' +
                     at(old.expires_at) +

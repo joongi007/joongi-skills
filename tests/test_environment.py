@@ -52,6 +52,52 @@ class EnvironmentTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail("timeout")
 
+    def test_owner_confirmed_project_only_secret(self):
+        vault = self.m.vault
+        request = dict(
+            action="request",
+            kind="api_key",
+            alias="billing",
+            mode="project",
+            env={"BILLING_KEY": "key"},
+            preset="dev",
+            expires_at=int(time.time()) + 600,
+        )
+        receipt = vault.call(request, "client", False)["request_id"]
+        self.assertEqual(vault.call(request, "client", False)["request_id"], receipt)
+        pending = vault.view()["pending"]
+        self.assertEqual(len(pending), 1)
+        self.assertNotIn(receipt, str(pending))
+        self.assertFalse(vault.state()["saved"])
+        args = dict(
+            request,
+            action="approve",
+            profile="web",
+            id=pending[0]["id"],
+            target="",
+            values={"key": "fake"},
+        )
+        vault.manage(dict(args, remember=True))
+        self.assertFalse(vault.state()["leases"])
+        self.assertEqual(
+            vault.call(dict(action="status", request_id=receipt), "client", False)["status"],
+            "stored",
+        )
+        with self.assertRaises(RpcError):
+            vault.call(dict(action="use", request_id=receipt), "client", False)
+        mappings = {"BILLING_KEY": "hub://project/billing/key", "OTHER": "input"}
+        self.call("prepare", bindings=mappings)
+        self.assertEqual(self.m.inspect(vault.state(), True)["requests"][0]["bindings"], mappings)
+        self.assertFalse(self.call("inspect")["presets"])
+        self.assertEqual(self.file.read_text(), "TOKEN=dummy-private\n")
+        for bad in [
+            {"PATH": "input"},
+            {"EXTRA": "actual-value"},
+            {"EXTRA": "hub://project/billing/password"},
+        ]:
+            with self.assertRaises(RpcError):
+                self.call("prepare", bindings=bad)
+
     def test_names(self):
         (self.root / "compose.yaml").write_text("image: ${IMAGE:-demo}")
         (self.root / ".env.example").write_text("PATH=\nAPI_KEY=\n")
