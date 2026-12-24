@@ -191,6 +191,7 @@ class EnvironmentTests(unittest.TestCase):
                 "presets": {
                     "dev": {
                         "backend": "compose",
+                        "docker_socket": str(self.root / "fixture.sock"),
                         "kind": "job",
                         "components": {"test": {"image": "fixture@sha256:" + "a" * 64}},
                     }
