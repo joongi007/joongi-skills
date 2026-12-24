@@ -34,6 +34,8 @@ def serve_stdio(hub, bridge=None, profile="global"):
     def send(value):
         print(json.dumps(value, ensure_ascii=False), flush=True)
 
+    if hub:
+        hub.updates.startup()
     channel = StdioChannel(sys.stdin.buffer, send, MAX_MESSAGE)
     while True:
         line = channel.next()
@@ -98,6 +100,7 @@ def serve_stdio(hub, bridge=None, profile="global"):
                     if tool_name in {
                         "hub_approval_request",
                         "hub_approval_status",
+                        "hub_update",
                         "hub_environment",
                         "hub_secret",
                         "hub_open_settings",

@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "channel": "joongi007/joongi-skills@main",
+  "write": ["managed-runtime", "managed-launchers", "managed-common-skills"],
+  "windows": "same-wsl-backend",
+  "newAgent": "owner-review"
+}

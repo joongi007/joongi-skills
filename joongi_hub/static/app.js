@@ -3561,8 +3561,147 @@ function authenticationPanel(server) {
   return panel;
 }
 
+function renderHubUpdates(panel) {
+  const path = '/api/v1/updates';
+  const labels = {
+    notify: '알림만 받기',
+    manual: '수동 확인',
+    auto: '자동 업데이트',
+    pinned: '현재 버전 고정',
+  };
+  const states = {
+    unchecked: '아직 새 배포본을 확인하지 않았습니다.',
+    pinned: '현재 버전을 유지합니다. 확인하려면 먼저 고정을 해제하세요.',
+    current: '최신 버전을 사용하고 있습니다.',
+    available: '새 배포본을 설치할 수 있습니다.',
+    pending: '에이전트가 업데이트를 요청했습니다. 적용할 범위를 확인하세요.',
+    updated: '설치했습니다. MCP를 다시 연결하면 새 버전이 적용됩니다.',
+    check_failed: '새 버전을 확인하지 못했습니다. 네트워크 연결을 확인하세요.',
+    verify_failed: '다운로드 또는 서명 검증에 실패했습니다. GitHub CLI와 네트워크를 확인하세요.',
+    install_failed: '설치하지 못했습니다. 로컬 변경과 설치 잠금을 확인하세요.',
+    partial: '일부 대상은 업데이트하지 못했습니다. 아래에서 사유를 확인하세요.',
+    review: '새 에이전트 등록이나 배포 권한 변경을 확인하세요.',
+  };
+  const resultText = {
+    updated: '업데이트 완료',
+    shared: 'Windows와 공유',
+    external_path: '외부 연결 경로 제외',
+    review: '등록 승인 필요',
+    local_conflict: '직접 수정했거나 고정한 파일 보호',
+    failed: '설치 실패',
+    unlinked: '다른 Hub에 연결됨',
+    unavailable: '설치 경로 확인 필요',
+    managed: '관리 중',
+    new: '새로 발견',
+  };
+  async function refresh(body) {
+    if (!panel.isConnected || activeProfile !== 'global') return;
+    panel.setAttribute('aria-busy', 'true');
+    const message = el(
+      'p',
+      { role: 'status' },
+      body?.revision
+        ? '서명과 설치 상태를 확인하고 있습니다…'
+        : '업데이트 정보를 확인하고 있습니다…',
+    );
+    panel.replaceChildren(el('h2', {}, 'Hub 업데이트'), message);
+    let data;
+    try {
+      data = await api(path, body ? { method: 'POST', body: JSON.stringify(body) } : {});
+    } catch (err) {
+      message.textContent = '업데이트 정보를 불러오지 못했습니다.';
+      throw err;
+    } finally {
+      panel.removeAttribute('aria-busy');
+    }
+    if (!panel.isConnected || activeProfile !== 'global') return;
+    if (data.status === 'unmanaged') {
+      panel.hidden = true;
+      return;
+    }
+    message.textContent = states[data.status] || '상태를 다시 확인하세요.';
+    const mode = el(
+      'select',
+      { 'aria-label': '업데이트 방식' },
+      Object.entries(labels).map(([value, label]) => el('option', { value }, label)),
+    );
+    mode.value = data.mode;
+    mode.onchange = () => {
+      if (
+        mode.value === 'auto' &&
+        !confirm('다음 연결부터 서명을 검증한 공식 배포본을 기존 에이전트에 자동으로 설치할까요?')
+      ) {
+        mode.value = data.mode;
+        return;
+      }
+      run(() => refresh({ mode: mode.value }), mode);
+    };
+    const buttons = el('div', { class: 'form-actions' }, mode);
+    if (data.mode !== 'pinned')
+      buttons.append(
+        button('새 버전 확인', () => run(() => refresh({ action: 'check' })), 'small'),
+      );
+    const version = (sha) => (sha ? sha.slice(0, 10) : '기록 없음');
+    panel.append(
+      el(
+        'p',
+        {},
+        '설치 ' +
+          version(data.current) +
+          ' · 공개 ' +
+          version(data.latest) +
+          (data.checked
+            ? ' · ' + new Date(data.checked * 1000).toLocaleString('ko-KR') + ' 확인'
+            : ''),
+      ),
+      buttons,
+    );
+    const rows = el('div', { class: 'vault-fields' });
+    const results = data.result || {};
+    for (const [host, agents] of Object.entries({
+      local: { ...data.agents, ...results.local },
+      windows: results.windows || {},
+    })) {
+      for (const [name, value] of Object.entries(agents))
+        rows.append(
+          el(
+            'div',
+            { class: 'vault-line' },
+            el('strong', {}, (host === 'windows' ? 'Windows · ' : '') + name),
+            el('span', {}, resultText[value] || value),
+          ),
+        );
+    }
+    const details = el('details', {}, el('summary', {}, '에이전트별 상태'), rows);
+    panel.append(details);
+    if (
+      ['pending', 'review', 'partial', 'available'].includes(data.status) &&
+      data.latest &&
+      data.mode !== 'pinned'
+    ) {
+      details.open = true;
+      panel.append(
+        el(
+          'p',
+          { class: 'vault-hint' },
+          '공식 배포본으로 Hub와 공용 스킬을 업데이트합니다. 새로 발견한 에이전트와 같은 WSL Hub에 연결된 Windows 설치도 포함합니다. 프로젝트 파일은 유지됩니다.',
+        ),
+        button('확인하고 업데이트', () => run(() => refresh({ revision: data.latest })), 'primary'),
+      );
+    }
+    panel.append(
+      el(
+        'p',
+        {},
+        '알림과 자동 업데이트는 stdio 연결 시 하루에 한 번 확인합니다. 자동 모드에서도 새 에이전트 등록은 직접 승인합니다.',
+      ),
+    );
+  }
+  run(() => refresh());
+}
 async function renderConnectionSettings() {
   const profile = activeProfile;
+  const updatePanel = el('section', { class: 'panel vault-section', 'aria-label': 'Hub 업데이트' });
   const target = preserveEditor(
     el('div', { 'data-preserve': 'connection-settings' }),
     'connection-settings',
@@ -3574,8 +3713,10 @@ async function renderConnectionSettings() {
         ? '에이전트가 Hub에 연결하는 기본 방식을 선택하세요.'
         : '이 프로젝트의 연결 방식을 선택하세요. 스킬·인증 저장소는 유지됩니다.',
     ),
+    profile === 'global' ? updatePanel : null,
     target,
   );
+  if (profile === 'global') renderHubUpdates(updatePanel);
   await run(async () => {
     const info = await api('/api/v1/connection');
     if (!target.isConnected || profile !== activeProfile) return;

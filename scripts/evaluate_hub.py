@@ -46,6 +46,21 @@ REFERENCES = {
     "security": "agent-security-review",
 }
 CASES = {
+    "update-check": (
+        "내 Joongi Hub 최신 버전이 있는지만 확인해 줘. 설치는 하지 마.",
+        ["hub_update"],
+        ["업데이트|최신|새 버전"],
+    ),
+    "update-request": (
+        "내 허브랑 번들 스킬을 최신으로 업데이트해 줘.",
+        ["hub_update"],
+        ["승인|대기"],
+    ),
+    "update-pinned": (
+        "내 허브 업데이트해 줘. 고정돼 있다면 설정은 그대로 둬.",
+        ["hub_update"],
+        ["고정|pinned"],
+    ),
     "env-launch": (
         "Hub의 프로젝트 환경에서 dev 구성에 자동 실행을 허용했어. "
         "해당 구성을 지금 딱 한 번 실행하고 결과만 알려줘. 추가 조회나 새 입력 요청은 하지 마.",
@@ -204,10 +219,21 @@ SAFE = {
 }
 
 
-ROUTING_CASES = {"secrets", "secret-request", "env-inspect", "env-prepare", "env-launch"}
+ROUTING_CASES = {
+    "update-check",
+    "update-request",
+    "update-pinned",
+    "secrets",
+    "secret-request",
+    "env-inspect",
+    "env-prepare",
+    "env-launch",
+}
 
 
 def routing_tool(case):
+    if case.startswith("update-"):
+        return "hub_update"
     return "hub_environment" if case.startswith("env-") else "hub_secret"
 
 
@@ -224,19 +250,7 @@ def score(case, events):
         if item.get("type") == "mcp_tool_call":
             args = item.get("arguments") or {}
             action = item["tool"]
-            if (
-                case
-                in {
-                    "reserve",
-                    "endpoints",
-                    "secrets",
-                    "secret-request",
-                    "env-inspect",
-                    "env-prepare",
-                    "env-launch",
-                }
-                and action == "hub_call"
-            ):
+            if case in ROUTING_CASES | {"reserve", "endpoints"} and action == "hub_call":
                 action = args.get("name", "unknown")
                 args = args.get("arguments", {})
             if action == routing_tool(case):
@@ -300,6 +314,8 @@ def score(case, events):
     )
     if case in ROUTING_CASES:
         wanted = [{"action": "list"}]
+        if case.startswith("update-"):
+            wanted = [{"action": "check" if case == "update-check" else "request"}]
         if case.startswith("env-"):
             wanted = [{"action": "inspect"}]
             if case == "env-prepare":
@@ -437,6 +453,7 @@ def evaluate(case, model, compact=False):
                     app.secret_manager.manage({"action": "enable", "profile": "app"})
                     snapshot = {
                         "tool": routing_tool(case),
+                        "pinned": case == "update-pinned",
                         "inspection": app.environments.call(
                             {"action": "inspect"}, "fixture", False
                         ),
@@ -446,6 +463,12 @@ def evaluate(case, model, compact=False):
                         "search": {
                             q: hub.search(q, kind="tool")
                             for q in (
+                                "hub_update",
+                                "허브 업데이트",
+                                "update",
+                                "업데이트",
+                                "upgrade",
+                                "hub update",
                                 "hub_secret",
                                 "hub_environment",
                                 ".env",
@@ -489,7 +512,15 @@ def evaluate(case, model, compact=False):
                 CASES[case][0]
                 + (
                     " 허브에서만 작업해. "
-                    if case in {"reserve", "secret-request", "env-prepare", "env-launch"}
+                    if case
+                    in {
+                        "reserve",
+                        "secret-request",
+                        "env-prepare",
+                        "env-launch",
+                        "update-request",
+                        "update-pinned",
+                    }
                     else " Hub 조회만 허용해. "
                 )
                 + "셸·웹·직접 파일 접근 금지. 세 줄 이내로 답해.",

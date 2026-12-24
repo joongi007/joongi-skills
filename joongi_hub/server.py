@@ -278,7 +278,9 @@ class Handler(BaseHTTPRequestHandler):
         query = parse_qs(parsed.query)
         try:
             hub = self.active_hub()
-            if path == "/api/v1/environment":
+            if path == "/api/v1/updates":
+                self.send_data(200, hub.updates.status())
+            elif path == "/api/v1/environment":
                 manager = hub.environments
                 with manager.lock, manager.vault.lock:
                     data = manager.inspect(manager.vault.state(), True)
@@ -479,7 +481,19 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if not isinstance(body, dict):
                 raise RpcError(-32602, "Request body must be an object")
-            if self.path == "/api/v1/environment":
+            if self.path == "/api/v1/updates":
+                if hub.project:
+                    raise RpcError(-32602, "공용 범위에서 업데이트를 관리하세요.")
+                if set(body) == {"mode"}:
+                    result = hub.updates.mode(body["mode"])
+                elif set(body) == {"revision"} and isinstance(body["revision"], str):
+                    result = hub.updates.check(approval=body["revision"])
+                elif body == {"action": "check"}:
+                    result = hub.updates.check()
+                else:
+                    raise RpcError(-32602, "업데이트 설정을 확인하세요.")
+                self.send_data(200, result)
+            elif self.path == "/api/v1/environment":
                 self.send_data(200, hub.environments.manage(body))
             elif self.path == "/api/v1/secrets":
                 self.send_data(200, hub.secret_manager.manage(body))
