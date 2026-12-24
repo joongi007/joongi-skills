@@ -2,6 +2,7 @@
 
 import json
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -47,6 +48,77 @@ class SecretTests(unittest.TestCase):
         self.assertNotEqual(ticket["request_id"], key)
         self.ui(action="approve", id=key, **self.data, **opts)
         return {"request_id": ticket["request_id"]}
+
+    def test_deadline_includes_environment_and_existing_lease(self):
+        from joongi_hub.environment import resolve
+
+        end = int(time.time()) + 200
+        grant = self.grant(lifetime="session", remember=True, expires_at=end)
+        self.assertEqual(self.agent("status", **grant)["expires"], end)
+        saved = self.manager.view()["saved"]["billing"]
+        plan = {
+            "values": {},
+            "links": {"KEY": {"alias": "billing", "ref": saved["ref"], "field": "key"}},
+        }
+        with patch("joongi_hub.secret_manager.time.time", return_value=end):
+            self.assertTrue(self.agent("list")["items"][0]["expired"])
+            self.assertEqual(self.agent("use", **grant)["status"], "unavailable")
+            self.assertEqual(
+                self.agent("request", alias="billing", kind="api_key")["status"], "expired"
+            )
+            with self.assertRaises(RpcError):
+                resolve(self.manager, self.manager.state(), plan)
+
+    def test_rotation_order_restart_and_stale_grants(self):
+        old = self.grant(remember=True, lifetime="session")
+        start = int(time.time()) + 200
+        version = self.manager.state()["saved"]["billing"]["ref"]
+        for at in [start + 200, start]:
+            self.ui(
+                action="schedule",
+                version=version,
+                starts_at=at,
+                **{**self.data, "values": {"key": "dummy-only-" + str(at)}},
+            )
+        self.assertEqual(self.agent("list")["items"][0]["next_rotation"], start)
+        self.assertNotIn("dummy-only", json.dumps(self.manager.view()))
+        other = self.make().secret_manager
+        with patch("joongi_hub.secret_manager.time.time", return_value=start + 200):
+            item = other.view()["saved"]["billing"]
+            self.assertEqual(item["starts_at"], start + 200)
+            self.assertEqual(
+                other.open_saved({**item, "alias": "billing"})["key"],
+                "dummy-only-" + str(start + 200),
+            )
+            self.assertEqual(self.agent("use", **old)["status"], "unavailable")
+            self.assertFalse(other.view()["rotations"])
+            self.assertFalse(self.manager.store(version).path.exists())
+
+    def test_rotation_requires_owner_and_same_target(self):
+        self.ui(action="save", **self.data)
+        version = self.manager.state()["saved"]["billing"]["ref"]
+        start = int(time.time()) + 200
+        args = dict(action="schedule", version=version, starts_at=start, **self.data)
+        for bad in [
+            {"target": "https://other.example.org/"},
+            {"expires_at": start},
+            {"starts_at": True},
+            {"starts_at": -5},
+            {"version": "stale"},
+        ]:
+            with self.assertRaises(RpcError):
+                self.ui(**{**args, **bad})
+        with self.assertRaises(RpcError):
+            self.agent(**args)
+        self.ui(**args)
+        with self.assertRaises(RpcError):
+            self.ui(**args)
+        ref = self.manager.state()["rotations"]["billing"][0]["ref"]
+        self.ui(action="cancel_rotation", alias="billing", version=version, scheduled_ref=ref)
+        self.assertFalse(self.manager.store(ref).path.exists())
+        self.ui(**args)
+        self.ui(action="revoke", alias="billing", version=version)
+        self.assertFalse(self.manager.state()["rotations"])
 
     def test_one_shot_and_owner(self):
         ref = self.grant()

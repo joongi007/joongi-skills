@@ -27,6 +27,7 @@ def descriptor():
         "Request owner input via action=request + alias + kind, even when off. "
         "Do not ask for or send values. Poll status with request_id. "
         "Use runs only the approved check, release ends a grant. "
+        "Expired items cannot be used. Owner schedules rotation in 비밀 관리. "
         "Enable/disable/revoke require owner review.",
         "inputSchema": {
             "type": "object",
@@ -46,6 +47,27 @@ def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def usable(item):
+    now = time.time()
+    return bool(item and item.get("starts_at", 0) <= now < item.get("expires_at", float("inf")))
+
+
+def timing(body, scheduled):
+    now = time.time()
+    start = body.get("starts_at")
+    end = body.get("expires_at")
+    fields = {}
+    if scheduled:
+        require(type(start) is int and now < start < 253402300800)
+        fields["starts_at"] = start
+    else:
+        require(start is None)
+    if end is not None:
+        require(type(end) is int and (start or now) < end < 253402300800)
+        fields["expires_at"] = end
+    return fields
+
+
 class SecretManager:
     def __init__(self, hub):
         self.hub = hub
@@ -59,7 +81,23 @@ class SecretManager:
     def state(self):
         if not self.path.exists():
             return {"enabled": False, "saved": {}, "leases": {}, "history": []}
-        return json.loads(self.path.read_bytes())
+        # Resolve overdue versions under the same lock as grants and project runs.
+        with self.lock:
+            state = json.loads(self.path.read_bytes())
+            for alias, queue in list(state.get("rotations", {}).items()):
+                if queue[0]["starts_at"] > time.time():
+                    continue
+                retired = []
+                while queue and queue[0]["starts_at"] <= time.time():
+                    retired.append(state["saved"][alias])
+                    state["saved"][alias] = queue.pop(0)
+                if not queue:
+                    del state["rotations"][alias]
+                self.invalidate(state, alias)
+                self.commit(state, "rotate", alias)
+                for item in retired:
+                    self.store(item["ref"]).save({})
+            return state
 
     def store(self, ref):
         require(re.fullmatch("[a-f0-9]{32}", ref))
@@ -146,7 +184,21 @@ class SecretManager:
                     "enabled": enabled,
                     "profile": self.hub.profile_id,
                     "items": [
-                        {"alias": name, "kind": row["kind"]} for name, row in state["saved"].items()
+                        {
+                            "alias": name,
+                            "kind": row["kind"],
+                            **(
+                                {"expires_at": row["expires_at"], "expired": not usable(row)}
+                                if "expires_at" in row
+                                else {}
+                            ),
+                            **(
+                                {"next_rotation": state["rotations"][name][0]["starts_at"]}
+                                if state.get("rotations", {}).get(name)
+                                else {}
+                            ),
+                        }
+                        for name, row in state["saved"].items()
                     ]
                     if enabled
                     else None,
@@ -164,6 +216,11 @@ class SecretManager:
                 saved = state["saved"].get(args.get("alias"))
                 if enabled and saved and action == "request":
                     require(args["kind"] == saved["kind"])
+                    if not usable(saved):
+                        return {
+                            "status": "expired",
+                            "instructions": "Owner must replace in 비밀 관리.",
+                        }
                 if action == "revoke":
                     require(enabled and saved)
                 receipt = secrets.token_urlsafe(32)
@@ -228,7 +285,12 @@ class SecretManager:
         return {"status": "completed" if outcome["ok"] else "failed", **outcome}
 
     def open_saved(self, grant):
+        require(usable(grant))
         record = self.store(grant["ref"]).load()
+        require(
+            usable(record)
+            and all(record.get(k) == grant.get(k) for k in ("starts_at", "expires_at"))
+        )
         require(all(record[k] == grant[k] for k in ("alias", "kind", "mode", "target", "ref")))
         return record["values"]
 
@@ -238,6 +300,7 @@ class SecretManager:
             self.sweep(state)
             return {
                 **state,
+                "expired": [name for name, item in state["saved"].items() if not usable(item)],
                 "profile": self.hub.profile_id,
                 "storage": SystemVault().name or "temporary",
                 "fields": FIELDS,
@@ -264,7 +327,18 @@ class SecretManager:
             action = body.get("action")
             require(
                 action
-                in {"enable", "disable", "clear", "save", "revoke", "release", "approve", "deny"}
+                in {
+                    "schedule",
+                    "cancel_rotation",
+                    "enable",
+                    "disable",
+                    "clear",
+                    "save",
+                    "revoke",
+                    "release",
+                    "approve",
+                    "deny",
+                }
             )
             key = body.get("id", "")
             alias = body.get("alias", "")
@@ -281,6 +355,17 @@ class SecretManager:
             else:
                 row = None
             old = state["saved"].get(alias)
+            queue = state.get("rotations", {}).get(alias, [])
+            if action == "cancel_rotation":
+                require(old and old["ref"] == body.get("version") and queue)
+                item = next((v for v in queue if v["ref"] == body.get("scheduled_ref")), None)
+                require(item)
+                queue.remove(item)
+                if not queue:
+                    del state["rotations"][alias]
+                self.commit(state, action, alias)
+                self.store(item["ref"]).save({})
+                return {"ok": True}
             if action in ("enable", "disable", "clear"):
                 if action != "clear":
                     state["enabled"] = action == "enable"
@@ -298,7 +383,7 @@ class SecretManager:
                 require(old and old["ref"] == (row["version"] if row else body.get("version")))
                 del state["saved"][alias]
                 self.invalidate(state, alias)
-            elif action in ("request", "save"):
+            elif action in ("request", "save", "schedule"):
                 require(state["enabled"] and re.fullmatch(LABEL["pattern"], alias))
                 require((action == "request") == bool(row))
                 require(
@@ -308,7 +393,7 @@ class SecretManager:
                 kind = row["kind"] if row else body.get("kind")
                 require(isinstance(kind, str) and kind in FIELDS)
                 if row and old:
-                    require(kind == old["kind"])
+                    require(kind == old["kind"] and usable(old))
                     data = old
                 else:
                     mode, target = body.get("mode"), body.get("target")
@@ -317,7 +402,18 @@ class SecretManager:
                         secret_use.validate(kind, values, mode, target)
                     except Exception:
                         raise RpcError(-32602, "입력값과 대상 형식을 확인하세요.") from None
-                    data = {"kind": kind, "mode": mode, "target": target}
+                    data = {
+                        "kind": kind,
+                        "mode": mode,
+                        "target": target,
+                        **timing(body, action == "schedule"),
+                    }
+                    if action == "schedule":
+                        require(old and all(old[k] == data[k] for k in ("kind", "mode", "target")))
+                        require(
+                            len(queue) < 8
+                            and all(v["starts_at"] != data["starts_at"] for v in queue)
+                        )
                 if row:
                     lifetime = body.get("lifetime", "once")
                     require(
@@ -333,10 +429,18 @@ class SecretManager:
                     require(len(state["saved"]) < 128 or old)
                     data = {**data, "ref": secrets.token_hex(16)}
                     self.store(data["ref"]).save({**data, "alias": alias, "values": values})
-                    self.invalidate(state, alias)
-                    state["saved"][alias] = data
+                    if action == "schedule":
+                        queue = state.setdefault("rotations", {}).setdefault(alias, [])
+                        queue.append(data)
+                        queue.sort(key=lambda v: v["starts_at"])
+                    else:
+                        self.invalidate(state, alias)
+                        state["saved"][alias] = data
                 if row:
                     expiry = int(time.time()) + DURATIONS[lifetime]
+                    expiry = min(expiry, data.get("expires_at", expiry))
+                    if queue:
+                        expiry = min(expiry, queue[0]["starts_at"])
                     state["leases"][key] = {
                         **data,
                         "alias": alias,
@@ -348,18 +452,21 @@ class SecretManager:
                         row["values"] = values
             else:
                 require(False)
+            if old and action in ("save", "revoke"):
+                state.get("rotations", {}).pop(alias, None)
             try:
                 self.commit(state, action, alias)
             except Exception:
                 if row:
                     self.pending.pop(key, None)
-                if action in ("request", "save") and saving:
+                if action in ("request", "save", "schedule") and saving:
                     self.store(data["ref"]).save({})
                 raise
             if row and action != "request":
                 self.pending[key] = {**row, "status": "completed"}
             if old and action in ("save", "revoke"):
-                self.store(old["ref"]).save({})
+                for item in [old, *queue]:
+                    self.store(item["ref"]).save({})
             return {"ok": True}
 
     def invalidate(self, state, alias):

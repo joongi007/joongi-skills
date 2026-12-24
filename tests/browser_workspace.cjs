@@ -88,6 +88,14 @@ async function main() {
   assert.equal(launch.status, 'pending');
   const ticket = await mcp('hub_secret', { action: 'request', alias: 'billing', kind: 'api_key' });
   assert.equal(ticket.status, 'pending');
+  await page.route('**/api/v1/secrets*', async (route) => {
+    if (route.request().method() !== 'GET') return route.continue();
+    const response = await route.fetch();
+    await route.fulfill({
+      response,
+      json: { ...(await response.json()), storage: 'linux-secret-service' },
+    });
+  });
   await page.getByRole('button', { name: '비밀 관리', exact: true }).click();
   await page.getByText('비밀 관리 켜기', { exact: true }).click();
   const card = page.locator('.vault-section').filter({ hasText: '요청 확인' });
@@ -109,6 +117,8 @@ async function main() {
     await frame.screenshot({ path: process.env.VAULT_SCREEN });
     await frame.evaluate((node) => node.replaceWith(node.firstElementChild));
   }
+  await card.getByLabel('사용 만료 시각 (선택)').fill('2098-05-01T09:00');
+  await card.getByRole('checkbox').check();
   await card.getByText('사용 승인', { exact: true }).click();
   await page.getByText('사용 중인 권한', { exact: true }).waitFor();
   assert(!(await page.content()).includes('dummy-for-browser'));
@@ -122,6 +132,20 @@ async function main() {
     (await mcp('hub_secret', { action: 'status', request_id: ticket.request_id })).status,
     'unavailable',
   );
+  await page.getByRole('button', { name: '교체 예약' }).click();
+  const editor = page.locator('.vault-editor').filter({ hasText: '예약 저장' });
+  await editor.getByLabel('API Key', { exact: true }).fill('dummy-next');
+  await editor.getByLabel('교체 시각').fill('2098-04-30T09:00');
+  page.once('dialog', (d) => d.accept());
+  await editor.getByText('예약 저장').click();
+  const cancel = page.getByRole('button', { name: '예약 취소' });
+  await cancel.waitFor();
+  assert((await mcp('hub_secret', { action: 'list' })).items[0].next_rotation);
+  assert(!(await page.content()).includes('dummy-next'));
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  page.once('dialog', (d) => d.accept());
+  await cancel.click();
+  await cancel.waitFor({ state: 'hidden' });
   await page.getByText('dev 실행 준비', { exact: true }).waitFor();
   const recipe = page
     .locator('.vault-section')

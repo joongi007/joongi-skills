@@ -60,6 +60,9 @@ window.createSecretView = ({
       revoke: '저장 항목 삭제',
       request: '사용 승인',
       save: '저장·교체',
+      schedule: '교체 예약',
+      rotate: '예약 교체',
+      cancel_rotation: '예약 취소',
       use: '사용 시도',
       release: '권한 회수',
       disconnect: '연결 종료',
@@ -160,7 +163,10 @@ window.createSecretView = ({
                 ? { compose: '실행 작업 · Compose secrets' }
                 : {}),
             });
-            const argv = el('input', { autocomplete: 'off', placeholder: '["npm","run","dev"]' });
+            const argv = el('input', {
+              autocomplete: 'off',
+              placeholder: '["npm","run","dev"]',
+            });
             if (req?.command?.length) {
               argv.value = JSON.stringify(req.command);
               argv.readOnly = true;
@@ -170,6 +176,7 @@ window.createSecretView = ({
             const rows = el('div', { class: 'vault-fields' });
             const sources = { skip: '사용 안 함', input: '직접 입력' };
             for (const [alias, item] of Object.entries(data.saved)) {
+              if (data.expired?.includes(alias)) continue;
               for (const key of e.fields[item.kind])
                 sources['hub://project/' + alias + '/' + key] = alias + ' / ' + key;
             }
@@ -208,7 +215,10 @@ window.createSecretView = ({
               );
             }
             for (const item of e.variables) if (!item.blocked) add(item.name, item.source);
-            const extra = el('input', { placeholder: 'API_KEY', 'aria-label': '추가할 변수 이름' });
+            const extra = el('input', {
+              placeholder: 'API_KEY',
+              'aria-label': '추가할 변수 이름',
+            });
             const command = field(
               '실행 명령 (JSON 배열)',
               id + 'argv',
@@ -322,7 +332,11 @@ window.createSecretView = ({
                 req.command?.length
                   ? JSON.stringify(req.command)
                   : '에이전트가 입력을 요청했습니다.',
-                send('요청 거절', () => ({ action: 'deny', preset: req.name, id: req.id })),
+                send('요청 거절', () => ({
+                  action: 'deny',
+                  preset: req.name,
+                  id: req.id,
+                })),
               ),
             );
             if (old?.command?.length)
@@ -332,7 +346,12 @@ window.createSecretView = ({
                   old.mode + ' · ' + old.variables.join(', '),
                   send(
                     '기존 구성으로 한 번 허용',
-                    () => ({ action: 'allow', preset: req.name, id: req.id, ref: old.ref }),
+                    () => ({
+                      action: 'allow',
+                      preset: req.name,
+                      id: req.id,
+                      ref: old.ref,
+                    }),
                     risk,
                   ),
                 ),
@@ -388,11 +407,14 @@ window.createSecretView = ({
           panel.append(button('환경 새로고침', renderSecrets, 'small'));
         });
       }
-      function editor(req = null, alias = '', old = null) {
+      function editor(req = null, alias = '', old = null, scheduled = false) {
         const id = 'secret-' + ++seq + '-';
         const fixed = !!(old || req);
         const kind = select(kinds),
-          nickname = el('input', { autocomplete: 'off', placeholder: 'billing' });
+          nickname = el('input', {
+            autocomplete: 'off',
+            placeholder: 'billing',
+          });
         const body = el('div', { class: 'vault-fields' });
         if (fixed) kind.value = req?.kind || old.kind;
         function draw() {
@@ -408,7 +430,10 @@ window.createSecretView = ({
                   ? ['https', 'docker']
                   : ['docker'];
           const mode = select(Object.fromEntries(options.map((x) => [x, modes[x]])));
-          const target = el('input', { autocomplete: 'off', value: old?.target || '' });
+          const target = el('input', {
+            autocomplete: 'off',
+            value: old?.target || '',
+          });
           const hint = el('p', { class: 'vault-hint' });
           const duration = select({
             once: '한 번만 · 10분 안에 사용',
@@ -417,6 +442,9 @@ window.createSecretView = ({
           });
           const remember = el('input', { type: 'checkbox' });
           if (old) mode.value = old.mode;
+          const starts = el('input', { type: 'datetime-local' });
+          const ends = el('input', { type: 'datetime-local' });
+          if (scheduled) mode.disabled = target.disabled = true;
           function update() {
             const docker = mode.value === 'docker';
             target.placeholder = docker
@@ -456,6 +484,20 @@ window.createSecretView = ({
               body.append(field(names[key], id + key, inputs[key]));
             }
           }
+          if (!existing) {
+            if (scheduled)
+              body.append(
+                field('교체 시각', id + 'start', starts, '이 기기의 현지 시각으로 입력하세요.'),
+              );
+            body.append(
+              field(
+                '사용 만료 시각 (선택)',
+                id + 'end',
+                ends,
+                '비워 두면 Hub에서 기한을 제한하지 않습니다. 발급처의 만료일은 바뀌지 않습니다.',
+              ),
+            );
+          }
           body.append(hint);
           if (req) {
             body.append(field('사용 기간', id + 'duration', duration));
@@ -470,15 +512,29 @@ window.createSecretView = ({
               );
           }
           const send = submit(
-            req ? '사용 승인' : old ? '교체하고 기존 권한 회수' : 'OS 저장소에 등록',
+            scheduled
+              ? '예약 저장'
+              : req
+                ? '사용 승인'
+                : old
+                  ? '교체하고 기존 권한 회수'
+                  : 'OS 저장소에 등록',
             () => {
+              const start = starts.value ? new Date(starts.value).getTime() : null;
+              const end = ends.value ? new Date(ends.value).getTime() : null;
+              if (scheduled && !(start > Date.now()))
+                throw new Error('미래의 교체 시각을 선택하세요.');
+              if (ends.value && !(end > (start || Date.now())))
+                throw new Error('만료 시각은 사용 시작 이후로 선택하세요.');
               const values = {};
               for (const [key, input] of Object.entries(inputs)) {
                 values[key] = input.value;
                 input.value = '';
               }
               return {
-                action: req ? 'approve' : 'save',
+                action: scheduled ? 'schedule' : req ? 'approve' : 'save',
+                starts_at: start ? start / 1000 : undefined,
+                expires_at: end ? end / 1000 : undefined,
                 id: req?.id,
                 alias: fixed ? alias : nickname.value,
                 kind: type,
@@ -490,7 +546,11 @@ window.createSecretView = ({
                 remember: remember.checked,
               };
             },
-            old && !req ? '기존 비밀을 교체하고 이전 사용 권한을 회수할까요?' : '',
+            scheduled
+              ? '지정한 시각에 기존 권한을 회수하고 키를 교체할까요?'
+              : old && !req
+                ? '지금 교체하고 이전 사용 권한과 모든 교체 예약을 취소할까요?'
+                : '',
             'primary',
           );
           body.append(
@@ -529,6 +589,14 @@ window.createSecretView = ({
         if (req.action === 'request' && !data.enabled)
           card.append(
             el('p', {}, '위에서 비밀 관리를 켠 뒤 이 요청을 승인할 수 있습니다.'),
+            reject,
+          );
+        else if (
+          req.action === 'request' &&
+          (data.expired?.includes(req.alias) || req.version !== (old?.ref ?? null))
+        )
+          card.append(
+            el('p', {}, '키가 만료되었거나 변경됐습니다. 유효한 키를 확인한 뒤 다시 요청하세요.'),
             reject,
           );
         else if (req.action === 'request') card.append(editor(req, req.alias, old));
@@ -582,16 +650,45 @@ window.createSecretView = ({
           list.append(
             line(
               alias + ' · ' + kinds[old.kind],
-              old.target,
+              old.target +
+                (old.expires_at
+                  ? ' · ' +
+                    at(old.expires_at) +
+                    (data.expired?.includes(alias) ? ' 만료됨' : ' 만료 예정')
+                  : ' · 기한 없음'),
+              available && (data.rotations?.[alias]?.length || 0) < 8
+                ? button(
+                    '교체 예약',
+                    () => slot.replaceChildren(editor(null, alias, old, true)),
+                    'small',
+                  )
+                : null,
               button('교체', () => slot.replaceChildren(editor(null, alias, old)), 'small'),
               submit(
                 '삭제',
                 () => ({ action: 'revoke', alias, version: old.ref }),
-                '저장한 비밀과 사용 권한을 제거할까요?',
+                '저장한 비밀과 교체 예약, 사용 권한을 모두 제거할까요?',
               ),
             ),
             slot,
           );
+          for (const next of data.rotations?.[alias] || [])
+            list.append(
+              line(
+                alias + ' · ' + at(next.starts_at) + ' 교체',
+                next.expires_at ? at(next.expires_at) + ' 만료' : '기한 없음',
+                submit(
+                  '예약 취소',
+                  () => ({
+                    action: 'cancel_rotation',
+                    alias,
+                    version: old.ref,
+                    scheduled_ref: next.ref,
+                  }),
+                  '예약한 키를 삭제할까요?',
+                ),
+              ),
+            );
         }
         if (available) list.append(el('details', {}, el('summary', {}, '새 비밀 등록'), editor()));
         root.append(list);
