@@ -152,6 +152,7 @@ def runtime_snapshot(root):
             cwd=root,
             capture_output=True,
             text=True,
+            encoding="utf-8",
             timeout=10,
         )
         if command.returncode:

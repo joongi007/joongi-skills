@@ -86,7 +86,9 @@ def check_fixed_ports(preset):
             continue
         # Check only explicitly requested ports. Docker still decides the actual binding.
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # Winsock can reuse a port that a different listener still owns.
+            if os.name != "nt":
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             try:
                 probe.bind(("127.0.0.1", port))
             except OSError as exc:

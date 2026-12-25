@@ -198,6 +198,7 @@ class Connections(unittest.TestCase):
                 command,
                 input="".join(json.dumps(x) + "\n" for x in messages),
                 text=True,
+                encoding="utf-8",
                 capture_output=True,
                 timeout=20,
                 check=True,

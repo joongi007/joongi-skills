@@ -464,8 +464,16 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(self.runtime.states)
 
     def test_worker_exit_and_policy_activation_wake_existing_queue(self):
-        from joongi_hub.workspace import worker
+        from joongi_hub.workspace import _run_worker, worker
         from joongi_hub.workspace_settings import owner
+
+        def run_once():
+            if sys.platform.startswith("linux"):
+                worker(self.workspace, once=True)
+                return
+            with self.assertRaisesRegex(RpcError, "Linux"):
+                worker(self.workspace, once=True)
+            _run_worker(self.workspace, self.runtime, once=True, idle_exit=False)
 
         self.workspace.configure(self.a, self.config)
         with (
@@ -476,11 +484,11 @@ class WorkspaceTests(unittest.TestCase):
             ),
         ):
             self.workspace.apply_policy({"auto_worker": True})
-            worker(self.workspace, once=True)
+            run_once()
             self.workspace.invoke(self.a, NAMES[1], {"preset": "dev"})
             self.assertEqual(popen.call_count, 1)
             self.workspace.apply_policy({"auto_worker": False})
-            worker(self.workspace, once=True)
+            run_once()
             revision = owner(self.workspace, None)["revision"]
             owner(
                 self.workspace,
