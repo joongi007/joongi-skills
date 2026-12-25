@@ -302,6 +302,10 @@ footer a:hover {
   font-size: 0.8125rem;
   line-height: 1.7;
 }
+.install-box:not(.interactive) .copy,
+.install-box:not(.interactive) .install-tabs {
+  display: none;
+}
 .install-hint,
 .install-noscript,
 .security-install {

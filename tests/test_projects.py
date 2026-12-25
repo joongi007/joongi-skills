@@ -151,6 +151,34 @@ class ProjectScopes(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.hub.scoped("b").tasks.get(task["taskId"], "same-client")
 
+    def test_live_project_follows_selection_and_rejects_reregistration(self):
+        config = {"id": "server", "transport": "stdio", "command": "not-executed"}
+        self.hub.register(config)
+        project = {"id": "a", "root": str(self.a), "common_servers": ["server"]}
+        self.hub.projects.put(project)
+        child = self.hub.scoped("a")
+        other = Hub(self.common, self.root / "state")
+        self.addCleanup(other.close)
+        context = {"profile": "a", "version": "2025-11-25", "ready": True, "owner": "test"}
+        request = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "hub_list_servers", "arguments": {}},
+        }
+        self.assertIn("server", child.rpc(request, context)["result"]["content"][0]["text"])
+        self.hub.register({**config, "id": "unused"})
+        self.assertIs(self.hub.scoped("a"), child)
+        other.projects.put({**project, "common_servers": []})
+        self.assertEqual(
+            json.loads(child.rpc(request, context)["result"]["content"][0]["text"]), []
+        )
+        other.projects.delete("a")
+        self.assertIn("error", child.rpc(request, context))
+        other.projects.put(project)
+        self.assertIn("error", child.rpc(request, context))
+        self.assertIn("error", self.hub.rpc(request, context))
+
     def test_protocol_profile_is_bound_to_context(self):
         request = {
             "jsonrpc": "2.0",

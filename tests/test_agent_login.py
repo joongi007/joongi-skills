@@ -114,7 +114,7 @@ class AgentLogin(unittest.TestCase):
     def test_listener_closes_on_expiry_and_hub_shutdown(self):
         flow = self.call("hub_auth_start", {"server": "protected"})
         callback = parse_qs(urlsplit(flow["url"]).query)["redirect_uri"][0]
-        with patch("joongi_hub.agent_login.time.time", return_value=time.time() + 601):
+        with patch("joongi_hub.auth.time.time", return_value=time.time() + 601):
             deadline = time.monotonic() + 3
             while self.hub.agent_logins.server and time.monotonic() < deadline:
                 time.sleep(0.05)
@@ -124,6 +124,14 @@ class AgentLogin(unittest.TestCase):
         self.call("hub_auth_start", {"server": "protected"})
         self.hub.close()
         self.assertIsNone(self.hub.agent_logins.server)
+
+    def test_device_start_does_not_reuse_cancelled_flow(self):
+        config = {**self.config, "auth": {"type": "device_code", "client_id": "registered-client"}}
+        self.hub.register(config)
+        first = self.call("hub_auth_start", {"server": "protected"})
+        self.hub.auth.consent_epoch(config, rotate=True)
+        second = self.call("hub_auth_start", {"server": "protected"})
+        self.assertNotEqual(first["login_id"], second["login_id"])
 
     def test_device_login_polls_without_opening_callback_or_leaking_device_secret(self):
         config = {**self.config, "auth": {"type": "device_code", "client_id": "registered-client"}}

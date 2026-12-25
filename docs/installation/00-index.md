@@ -34,6 +34,11 @@ Windows는 아래 [Windows](#windows)의 PowerShell 명령을 사용합니다.
 
 ```bash
 curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- install --dry-run
+```
+
+Codex에만 설치하려면 다음 명령을 실행하세요.
+
+```bash
 curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- install --agent codex
 ```
 
@@ -47,6 +52,11 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 git clone https://github.com/joongi007/joongi-skills.git
 cd joongi-skills
 bash install.sh install --dry-run
+```
+
+설치 경로를 확인한 뒤 아래 명령으로 적용하고 결과를 확인하세요.
+
+```bash
 bash install.sh install
 ~/.local/bin/joongi-skills status
 ```
@@ -60,21 +70,21 @@ bash install.sh install
 추가한다. 6개 지원 에이전트 모두 MCP 등록도 자동 적용한다. 에이전트가 없으면 Hub만 설치하며,
 나중에 설치를 다시 실행하면 된다.
 
-```bash
-bash install.sh install --agent claude --agent codex
-bash install.sh install --all       # 미설치 에이전트 경로도 만들겠다는 명시적 선택
-bash install.sh status
-```
+| 설치 대상 | 명령 |
+|---|---|
+| Claude와 Codex만 | `bash install.sh install --agent claude --agent codex` |
+| 6종 전체, 없는 에이전트의 경로도 생성 | `bash install.sh install --all` |
+| 설치 상태 확인 | `bash install.sh status` |
 
 기본 묶음의 native 설치를 제외할 수 있다. `--exclude-category`는 반복 가능하며 제외를 설치 manifest에 저장한다.
-이후 업데이트·새 에이전트 설치에도 적용하고, `--reset-skill-selection`은 기존 제외를 비운 뒤 새 제외를 적용한다.
+이후 업데이트·새 에이전트 설치에도 적용하고, `--reset-skill-selection`은 저장한 이름·제외 목록과 에이전트별 선택을 모두 초기화한 뒤 새 선택을 적용한다.
 여러 분류에 속한 스킬은 하나의 제외에만 해당해도 설치하지 않는다. 예를 들어 문서 제외는 engineering-playbook도 제외한다.
 
-```bash
-bash install.sh install --exclude-category design
-bash install.sh update --exclude-category documentation --exclude-category tools
-bash install.sh update --reset-skill-selection
-```
+| 선택을 바꾸려면 | 명령 |
+|---|---|
+| 처음부터 디자인 제외 | `bash install.sh install --exclude-category design` |
+| 문서와 도구도 제외 | `bash install.sh update --exclude-category documentation --exclude-category tools` |
+| 모든 선택을 초기화하고 전체 설치 | `bash install.sh update --reset-skill-selection` |
 
 위 옵션은 Windows PowerShell 명령에도 전달한다. 기존 관리된 제외 사본은 수정되지 않았을 때만 제거하고
 회사·다른 도구 소유 사본과 수정본은 보호한다. Hub 원본과 카탈로그 선호는 바꾸지 않는다.
@@ -90,37 +100,40 @@ bash install.sh update --reset-skill-selection
 ```bash
 bash install.sh install --skills-only --agent codex --skill usual-korean
 ~/.local/bin/joongi-skills status
-~/.local/bin/joongi-skills update
-~/.local/bin/joongi-skills uninstall
 ```
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install --skills-only --agent codex --skill usual-korean
 & "$HOME/.local/bin/joongi-skills.cmd" status
-& "$HOME/.local/bin/joongi-skills.cmd" update
-& "$HOME/.local/bin/joongi-skills.cmd" uninstall
 ```
 
-- `--skill`로 이름을 지정하면 업데이트와 새 에이전트 감지에도 선택이 유지된다. 여러 스킬은 `--skill`을 반복해 선택한다. 지정 없이 처음 설치하면 기본 제공 스킬 전체를 선택한다. `--reset-skill-selection`은 이름 선택과 카테고리 제외를 초기화한다.
+- 최초 설치에서 `--skill`을 생략하면 전체를 선택한다. 처음으로 `--skill`을 쓰면 지정한 이름만 기본 업데이트 대상이 된다. 이후 `--skill`을 반복하면 이름이 누적되며 새 에이전트에도 적용된다.
+- `--reset-skill-selection`으로 이름·제외 목록과 에이전트별 선택을 비운다. 같은 명령에 `--skill`을 붙여 새 목록을 정하거나 생략해 전체를 선택한다. 이름을 줄여도 다른 사본은 남는다. 카테고리 제외에 따른 제거 대상은 `--dry-run`으로 확인한다.
 - Hub가 이미 설치된 환경에서 스킬만 갱신하거나 제거하려면 `update --skills-only`, `uninstall --skills-only`를 사용한다. 기존 Hub 실행 파일·MCP 등록은 계속 사용하며 설치 계약상 수정된 사본과 타 도구 소유 파일은 보호한다.
 - 스킬만 설치한 뒤 Hub를 추가하려면 클론 또는 다운로드 설치의 `install` 명령에 `--with-hub`를 붙인다.
 
 ## 업데이트
 
-클론에서 최신 소스를 받은 뒤 다시 설치한다. `install`과 `update`는 같은 멱등 작업이다.
+클론에서 최신 소스를 받은 뒤 업데이트한다. `install`은 명시적으로 설치할 때, `update`는 기존 선택과 설치 출처를 유지하면서 갱신할 때 사용한다. Hub를 남기고 `uninstall --skills-only`를 실행한 경우 일반 업데이트에서 네이티브 스킬을 다시 설치하지 않는다. 다시 설치하려면 `install` 또는 `update --skills-only`를 사용한다.
+
+클론 루트에서 새 버전을 받고 변경 계획을 확인한다.
 
 ```bash
 git pull --ff-only
-bash install.sh update
+bash install.sh update --dry-run
 ```
 
-설치된 관리 명령으로도 가능하다.
+계획을 확인한 뒤 `bash install.sh update`를 실행한다.
 
-```bash
-~/.local/bin/joongi-skills update --source /path/to/joongi-skills
-~/.local/bin/joongi-skills update --download-base https://joongi007.github.io/joongi-skills
-~/.local/bin/joongi-skills update    # 원래 설치 출처에서 갱신하고 새 에이전트 재탐지
-```
+**이전 버전에서 처음 갱신할 때** 에이전트마다 설치할 스킬을 다르게 골랐거나 Hub 연결 경로를 따로 지정했다면 최신 설치 스크립트의 `update`를 사용한다. 다운로드 설치는 새 버전이 배포된 후 [설치 명령](#클론-없이-설치) 끝의 `install`을 `update --dry-run`으로 바꿔 계획을 확인한 뒤 `update`로 실행한다. 이전에 설치한 관리 명령은 이전 버전의 규칙으로 선택을 덮어쓸 수 있다. 이미 잃어버린 설정은 다시 지정해야 한다.
+
+일반 `update`는 기존 관리 대상의 에이전트 등록과 직접 수정하거나 삭제한 등록을 그대로 둔다. 새로 발견한 에이전트는 저장한 기본 연결 방식으로 등록한다. 연결을 바꾸려면 [연결 설정](../operations/06-connection-modes.md#설치와-함께-고르기)을 확인한다.
+
+| 이후 업데이트 출처 | 설치된 관리 명령 |
+|---|---|
+| 기존 출처 | `~/.local/bin/joongi-skills update` |
+| 지정한 클론으로 변경 | `~/.local/bin/joongi-skills update --source /path/to/joongi-skills` |
+| 공식 배포본으로 변경 | `~/.local/bin/joongi-skills update --download-base https://joongi007.github.io/joongi-skills` |
 
 업데이트할 때 기존 에이전트와 새로 발견된 에이전트에 현재 스킬을 설치한다.
 스킬 디렉터리는 교체하므로 소스에서 삭제한 참조 파일이 설치본에 남지 않는다.
@@ -131,10 +144,16 @@ Pages 설치는 다운로드 주소를 기억하므로 이후 `joongi-skills upd
 
 ## 제거
 
+먼저 제거 대상을 확인한다. Hub를 계속 사용하려면 두 단계 모두 `--skills-only`를 붙인다.
+
 ```bash
 ~/.local/bin/joongi-skills uninstall --dry-run
+```
+
+확인한 항목을 제거할 때만 다음을 실행한다. 클론에서는 `bash install.sh uninstall`을 사용할 수도 있다.
+
+```bash
 ~/.local/bin/joongi-skills uninstall
-# 클론이 있다면 bash install.sh uninstall 도 동일
 ```
 
 이 도구가 설치한 변경되지 않은 스킬·실행 파일·런타임과 관리 중인 MCP 등록만 제거한다.
@@ -146,13 +165,12 @@ Pages 설치는 다운로드 주소를 기억하므로 이후 `joongi-skills upd
 
 ## 충돌과 복구
 
-- 기존 이름의 스킬·MCP가 다른 도구 소유이면 덮어쓰지 않고 전체 설치를 중단한다.
-- 설치 후 수정한 파일이 있으면 업데이트도 중단한다. 원본 저장소에 변경을 옮기거나
-  해당 설치본을 다른 경로로 이동한 뒤 다시 실행한다.
+- 최초 설치나 대상 에이전트를 지정한 설치·갱신에서는 다른 도구 소유의 파일이나 수정된 관리 파일과 충돌하면 적용을 중단한다.
+- 에이전트를 지정하지 않은 Hub 전체 업데이트는 충돌한 에이전트를 건너뛰고 나머지를 갱신할 수 있다. 로컬 수정과 충돌하면 CLI는 `local_conflict`를 표시하고 종료 코드 2를 반환한다. `status`의 `skipped_agents`에서 대상을 확인하고 수정한 내용을 따로 보존한 뒤 다시 갱신한다. 설치 계획이 만들어진 뒤 대상이 바뀌면 전체 적용을 중단한다.
 - 심볼릭 링크 대상에는 쓰지 않는다. 기존 `build.sh --link` 설치를 사용했다면 링크를
   다른 곳에 보관하거나 제거한 후 새 설치기를 사용한다.
-- 설치 중 파일 쓰기가 실패하면 이미 교체한 파일은 되돌린다. 프로세스 강제 종료나
-  전원 장애까지 아우르는 파일시스템 트랜잭션은 아니다.
+- 쓰기나 실행 점검에 실패하면 이번 변경을 되돌린다. 설치 중 설정 파일을 다른 곳에서 저장했다면 새 편집본을 덮어쓰지 않고 복구가 필요한 경로를 알린다. 강제 종료나 전원 장애까지 복구할 수는 없다.
+- **자동 복구를 완료하지 못했습니다**가 표시되면 재설치 전에 현재 파일과 같은 폴더의 `.joongi-backup-*/original`을 확인한다. CLI 오류에 나온 위치에 원본이 있으면 두 파일을 따로 보관한 뒤 차이를 대조해 복원한다. 설정에는 인증 정보가 있을 수 있으므로 백업 원문을 채팅이나 이슈에 올리지 않는다. Hub에서 업데이트 중이었다면 `recovery_required` 상태로 바뀌고 이후 업데이트 방식은 **수동 확인**이 된다.
 - 동시 설치를 막는 `install.lock`이 남았다면 다른 설치 프로세스가 없는지 확인한 후
   해당 파일만 제거한다. 실행 중인 설치기의 잠금은 지우지 않는다.
 
@@ -170,18 +188,23 @@ PowerShell에서 간편 설치합니다. 전역 실행 정책은 바꾸지 않�
 클론에서 설치하는 경우에는 저장소 루트에서 다음을 실행합니다.
 
 ```powershell
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install --dry-run
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install
-& "$HOME/.local/bin/joongi-skills.cmd" update
-& "$HOME/.local/bin/joongi-skills.cmd" uninstall
 ```
+
+계획만 보려면 위 명령 끝에 `--dry-run`을 붙인다. 설치한 후 필요한 작업만 선택한다.
+
+| 작업 | PowerShell |
+|---|---|
+| 상태 확인 | `& "$HOME/.local/bin/joongi-skills.cmd" status` |
+| 업데이트 | `& "$HOME/.local/bin/joongi-skills.cmd" update` |
+| 제거 대상 확인 | `& "$HOME/.local/bin/joongi-skills.cmd" uninstall --dry-run` |
+| 설치 파일 제거 | `& "$HOME/.local/bin/joongi-skills.cmd" uninstall` |
 
 자식 PowerShell의 실행 정책만 지정하며 사용자 전역 정책은 바꾸지 않는다.
 세부 옵션은 Python 진입점을 직접 호출하면 셸별 인수 해석 차이가 없다.
 
 ```powershell
 py -3 -B scripts/install_manager.py install --agent codex --dry-run
-& "$HOME/.local/bin/joongi-skills.cmd" status
 ```
 
 PowerShell은 `py -3`, `python3`, `python` 순으로 Python 3.10 이상을 찾는다.
@@ -215,9 +238,16 @@ Windows 에이전트도 이미 설치된 WSL Hub 하나를 사용하려면 Windo
 
 ## 테스트용 경로
 
+Bash에서 임시 홈을 만들고 Claude용 설치를 확인한다.
+
 ```bash
-python3 -B scripts/install_manager.py install --home /tmp/joongi-test-home --agent claude
-python3 -B scripts/install_manager.py uninstall --home /tmp/joongi-test-home
+test_home=$(mktemp -d) && python3 -B scripts/install_manager.py install --home "$test_home" --agent claude
+```
+
+같은 터미널에서 확인을 마친 뒤 아래 명령으로 테스트 설치를 제거한다.
+
+```bash
+python3 -B scripts/install_manager.py uninstall --home "${test_home:?임시 홈을 먼저 만드세요}"
 ```
 
 `--home`을 지정하면 탐지·설치·상태 기록 모두 해당 경로 아래에만 생성한다.

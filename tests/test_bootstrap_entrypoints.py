@@ -57,19 +57,26 @@ class BashBootstrapEntrypoints(unittest.TestCase):
             (folder / "scripts").mkdir()
             manager = folder / "scripts/install_manager.py"
             manager.write_text("reviewed local installer")
-            result = subprocess.run(
-                ["bash", str(script), "install", "--dry-run"],
-                cwd=caller,
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(
-                json.loads(capture.read_text())["args"],
-                ["-I", "-B", str(manager), "install", "--dry-run"],
-            )
+            for label, text, expected in (
+                ("published", source, ["-I", "-B", "-", BASE, "install", "--dry-run"]),
+                (
+                    "clone",
+                    (ROOT / "install.sh").read_text(encoding="utf-8"),
+                    ["-I", "-B", str(manager), "install", "--dry-run"],
+                ),
+            ):
+                with self.subTest(source=label):
+                    script.write_text(text)
+                    result = subprocess.run(
+                        ["bash", str(script), "install", "--dry-run"],
+                        cwd=caller,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(capture.read_text())["args"], expected)
 
 
 @unittest.skipUnless(os.name == "nt", "Native PowerShell entrypoints run on Windows")

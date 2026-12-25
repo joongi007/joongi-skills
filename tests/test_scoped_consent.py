@@ -57,6 +57,49 @@ class ScopedConsent(unittest.TestCase):
         self.pending(args={"page": "two"})
         self.assertEqual(self.policy.grants(), [])
 
+    def test_server_policy_cycle_revokes_existing_grants_including_inherited(self):
+        hub = Hub(ROOT / "skills", self.root, credential_store_factory=test_store)
+        self.addCleanup(hub.close)
+        self.config["url"] = "http://127.0.0.1:12345/mcp"
+        hub.register(self.config)
+        hub.projects.put({"id": "consumer", "root": str(self.root), "common_servers": ["notion"]})
+        child = hub.scoped("consumer")
+        for selected in (hub, child):
+            config = selected.registry.list()[0]
+            policy = selected.tool_policy
+            with self.assertRaises(RpcError) as error:
+                policy.authorize(config, self.tool, {})
+            policy.decide(error.exception.data["approval_id"], True, "always")
+            self.assertTrue(policy.grants())
+        hub.register({**self.config, "policy": {"denied_tools": [self.tool["name"]]}})
+        hub.register(self.config)
+        self.assertFalse(hub.tool_policy.grants())
+        self.assertFalse(child.tool_policy.grants())
+
+    def test_edits_merge_disjoint_sections_and_reject_stale_submissions(self):
+        hub = Hub(ROOT / "skills", self.root, credential_store_factory=test_store)
+        self.addCleanup(hub.close)
+        hub.register({**self.config, "url": "http://127.0.0.1:12345/mcp"})
+        initial = hub.state()["servers"][0]["section_revisions"]
+
+        def patch_section(section, value):
+            return hub.update_section(
+                "notion", {"section": section, "revision": initial[section], "value": value}
+            )
+
+        patch_section("auth", {"type": "oauth"})
+        saved = patch_section("policy", {"denied_tools": ["send"]})
+        self.assertEqual(saved["auth"]["type"], "oauth")
+        self.assertEqual(saved["protocol_version"], "auto")
+        with self.assertRaises(RpcError):
+            patch_section("policy", {})
+        self.assertEqual(hub.registry.list()[0]["policy"], {"denied_tools": ["send"]})
+
+    def test_denied_calls_do_not_consume_pending_slots(self):
+        for n in range(32):
+            self.policy.decide(self.pending({"page": str(n)}), False)
+        self.assertTrue(self.pending({"page": "next"}))
+
     def test_permanent_grant_survives_reload_but_revocation_removes_unused_approvals(self):
         identity = self.grant("always")
         grant = ToolPolicy(self.root).grants()[0]
@@ -133,6 +176,30 @@ class ScopedConsent(unittest.TestCase):
                 hub.auth.logout(config, revoke=False)
             self.assertEqual(self.policy.grants(), [])
             self.pending()
+
+    def test_denied_arguments_stay_blocked_across_sync_and_task_calls(self):
+        with self.assertRaises(RpcError) as first:
+            self.policy.authorize(self.config, self.tool, {"id": "a"}, task_id="one")
+        self.policy.decide(first.exception.data["approval_id"], False)
+        self.policy.withdraw_task("one")
+        self.policy.decide(self.pending({"id": "b"}), True, "hour")
+        for task_id in (None, "two"):
+            with self.assertRaises(RpcError) as error:
+                self.policy.authorize(self.config, self.tool, {"id": "a"}, task_id=task_id)
+            self.assertEqual(error.exception.data["status"], "denied")
+
+    def test_explicit_automatic_read_selection_replaces_a_temporary_grant(self):
+        tool = {**self.tool, "annotations": {"readOnlyHint": True}}
+        self.policy.decide(self.pending(tool=tool), True, "hour")
+        self.policy.enable_reads(self.config, [tool], [tool], "")
+        self.assertEqual([g["scope"] for g in self.policy.grants()], ["auto"])
+        for action in (
+            "get_or_create_user",
+            "list_and_publish",
+            "search_and_replace",
+            "set_read_access",
+        ):
+            self.assertFalse(self.policy.eligible(self.config, {**tool, "name": action}))
 
     def test_untrusted_read_only_hint_does_not_create_auto_consent(self):
         self.pending(tool={**self.tool, "annotations": {"readOnlyHint": True}})

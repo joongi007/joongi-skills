@@ -17,7 +17,7 @@ class SkillManagement(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
+        self.root = Path(self.temp.name).resolve()
         self.source = self.root / "source"
         skill(self.source / "skills", "demo", "version one")
         (self.source / "VERSION").write_text("1.0.0")
@@ -38,6 +38,78 @@ class SkillManagement(unittest.TestCase):
         plan = manager.plan("install", ["demo"], ["codex"])
         self.assertFalse((self.home / ".agents/skills/demo").exists())
         return manager.apply(plan["id"])
+
+    def test_cli_update_refreshes_the_installed_skill_version(self):
+        manager = self.hub.skill_manager
+        self.install(manager)
+        before = manager.status()["installed"][0]["version"]
+        (self.source / "VERSION").write_text("2.0.0")
+        skill(self.source / "skills", "demo", "version two")
+        Installer(self.home, self.source).install(["codex"])
+        after = manager.status()["installed"][0]["version"]
+        self.assertEqual(after["version"], "2.0.0")
+        self.assertNotEqual(before["digest"], after["digest"])
+
+    def test_later_choice_overrides_a_saved_category_for_one_agent(self):
+        skill(self.source / "skills", "applying-design-systems", "design")
+        (self.home / ".claude").mkdir()
+        Installer(self.home, self.source).install(exclude_categories=["design"])
+        manager = self.hub.skill_manager
+        plan = manager.plan("install", ["applying-design-systems"], ["codex"])
+        manager.apply(plan["id"])
+        updater = Installer(self.home, self.source)
+        updater.updating = True
+        updater.install()
+        design = self.home / ".agents/skills/applying-design-systems"
+        self.assertTrue(design.is_dir())
+        self.assertFalse((self.home / ".claude/skills/applying-design-systems").exists())
+        Installer(self.home, self.source).install(exclude_categories=["design"])
+        self.assertFalse(design.exists())
+
+    def test_recheck_registration_and_skill_selection_before_copy(self):
+        manager = self.project.skill_manager
+        with self.assertRaises(RpcError):
+            manager.plan("install", [], ["codex"])
+        for recreate in [False, True]:
+            original = {"id": "project", "root": str(self.project_root), "common_skills": ["demo"]}
+            self.hub.projects.put(original)
+            plan = manager.plan("install", ["demo"], ["codex"])
+            if recreate:
+                self.hub.projects.delete("project")
+                self.hub.projects.put(original)
+            else:
+                self.hub.projects.put({**original, "common_skills": []})
+            with self.assertRaises(RpcError):
+                manager.apply(plan["id"])
+            self.assertFalse((self.project_root / ".agents/skills/demo").exists())
+
+    def test_agent_skill_choices_survive_updates_and_skills_only_uninstall(self):
+        (self.home / ".claude").mkdir()
+        skill(self.source / "skills", "second", "second")
+        installer = Installer(self.home, self.source)
+        installer.install()
+        manager = self.hub.skill_manager
+        plan = manager.plan("remove", ["demo"], ["codex"])
+        manager.apply(plan["id"])
+
+        def update():
+            updater = Installer(self.home, self.source)
+            updater.updating = True
+            updater.install()
+
+        update()
+        self.assertFalse((self.home / ".agents/skills/demo").exists())
+        self.assertTrue((self.home / ".claude/skills/demo").exists())
+        self.install(manager)
+        manager.apply(manager.plan("pin", ["demo"], ["codex"])["id"])
+        Installer(self.home, self.source).uninstall(skills_only=True)
+        self.install(manager)
+        update()
+        self.assertTrue((self.home / ".agents/skills/demo").exists())
+        self.assertFalse((self.home / ".agents/skills/second").exists())
+        self.assertFalse((self.home / ".claude/skills/demo").exists())
+        Installer(self.home, self.source).install(reset_skill_selection=True)
+        self.assertTrue((self.home / ".claude/skills/demo").exists())
 
     def test_project_copy_is_pinned_and_common_update_does_not_touch_it(self):
         manager = self.project.skill_manager
@@ -165,7 +237,9 @@ class SkillManagement(unittest.TestCase):
         manager = self.project.skill_manager
         self.install(manager)
         manifest = manager._installer().manifest_path
-        self.assertTrue(manifest.is_relative_to(self.project.state_dir))
+        owner = self.project.projects.installation_directory(self.project.project)
+        self.assertEqual(manifest, owner / "managed-installations/skills/installation.json")
+        self.assertTrue(owner.is_relative_to(self.project.root_hub.state_dir / "projects"))
         self.assertFalse((self.project_root / ".joongi/private").exists())
         legacy = self.project_root / ".joongi/private/installation.json"
         legacy.parent.mkdir(parents=True)
@@ -186,6 +260,13 @@ class SkillManagement(unittest.TestCase):
         state.mkdir(parents=True)
         with self.assertRaises(RpcError):
             _grant(str(state), write=True, state=self.project.state_dir)
+        for private in (
+            self.project.root_hub.state_dir / "secret-manager",
+            self.project.state_dir.parent,
+            self.project.root_hub.state_dir / "projects",
+        ):
+            with self.assertRaises(RpcError):
+                _grant(str(private), write=True, state=self.project.state_dir)
 
     def test_external_state_cannot_be_redirected_into_checkout_or_outside_state(self):
         with self.assertRaises(InstallError):
@@ -212,6 +293,26 @@ class SkillManagement(unittest.TestCase):
                 self.assertEqual(data["installed"][0]["name"], "demo")
         self.assertIn("path", manager.status()["installed"][0])
         self.assertIn("source", manager.status())
+
+    def test_refresh_keeps_source_and_collects_completed_and_expired_plans(self):
+        manager = self.hub.skill_manager
+        installer = manager._installer()
+        installer.manifest["download_base"] = "https://example.invalid/bundle"
+        installer.install(["codex"], skills_only=True)
+
+        def download(base, directory):
+            return Path(shutil.copytree(self.source, directory / "joongi-skills"))
+
+        with patch("scripts.install_manager.download_bundle", side_effect=download):
+            plan = manager.plan("update", ["demo"], ["codex"], refresh=True)
+            self.assertFalse(list(manager.directory.glob("download-*")))
+            manager.apply(plan["id"])
+        self.assertFalse((manager.directory / "plans" / plan["id"]).exists())
+        self.assertEqual(manager._installer().manifest["source"], str(self.source))
+        with patch("joongi_hub.skill_management.time.time", return_value=1):
+            old = manager.plan("update", ["demo"], ["codex"])
+        manager.plan("update", ["demo"], ["codex"])
+        self.assertFalse((manager.directory / "plans" / old["id"]).exists())
 
     def test_scope_cannot_apply_other_project_plan(self):
         plan = self.project.skill_manager.plan("install", ["demo"], ["codex"])

@@ -31,7 +31,9 @@ bash "$install_dir/install.sh" install)
 
 ```powershell
 $ErrorActionPreference='Stop'
-$installDir=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ('joongi-install-'+[Guid]::NewGuid().ToString())
+$localData = [Environment]::GetFolderPath('LocalApplicationData')
+if (-not $localData) { throw 'Windows LocalApplicationData is unavailable. Check your user profile.' }
+$installDir=Join-Path $localData ('joongi-install-'+[Guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $installDir | Out-Null
 try {
   Invoke-WebRequest 'https://joongi007.github.io/joongi-skills/install.ps1' -OutFile "$installDir\install.ps1"

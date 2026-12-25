@@ -1,10 +1,12 @@
 """Local workload adapters and passive admission samples."""
 
+import errno
 import json
 import os
 import re
 import selectors
 import shutil
+import socket
 import subprocess
 import tempfile
 import time
@@ -73,6 +75,32 @@ def run(args, payload=None, timeout=20, limit=256 * 1024):
         return data.decode(encoding).lstrip("\ufeff").strip()
 
 
+class HostPortInUse(ValueError):
+    """A fixed loopback port is already occupied before Compose starts."""
+
+
+def check_fixed_ports(preset):
+    for unit in preset["components"].values():
+        port = unit.get("host_port")
+        if not isinstance(port, int):
+            continue
+        # Check only explicitly requested ports. Docker still decides the actual binding.
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+            # Winsock can reuse a port that a different listener still owns.
+            if os.name != "nt":
+                probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError as exc:
+                if exc.errno == errno.EADDRINUSE:
+                    raise HostPortInUse from exc
+                raise
+
+
+class KubeConfigChanged(ValueError):
+    """The approved cluster credentials no longer match the dedicated file."""
+
+
 def kube_credentials(path, context, namespace, expected=None):
     """Compile one verified local context with self-contained credentials."""
     if path.is_symlink() or not path.is_file():
@@ -83,7 +111,7 @@ def kube_credentials(path, context, namespace, expected=None):
         raise ValueError("전용 kubeconfig는 64KiB까지 지원합니다.")
     digest = sha256(data).hexdigest()
     if expected is not None and digest != expected:
-        raise ValueError("등록된 kubeconfig가 변경되었습니다.")
+        raise KubeConfigChanged("등록된 kubeconfig가 변경되었습니다.")
     try:
         config = yaml.safe_load(data)
         selected = next(row["context"] for row in config["contexts"] if row["name"] == context)
@@ -473,6 +501,8 @@ class Runtime:
 
     def start(self, entry, *, secrets=None):
         preset = entry["preset"]
+        if preset["backend"] == "compose":
+            check_fixed_ports(preset)
         for name, unit in preset["components"].items():
             if unit.get("data_scope") == "project":
                 root = Path(entry["root"])
@@ -541,6 +571,10 @@ class Runtime:
             )
             if not items:
                 return "missing"
+            if not isinstance(items, list) or any(
+                not isinstance(i, dict) or not isinstance(i.get("State"), str) for i in items
+            ):
+                raise ValueError("Invalid Compose state")
             if preset["kind"] == "job" and items[0]["State"] in {"exited", "dead"}:
                 return "succeeded" if items[0].get("ExitCode") == 0 else "failed"
             if any(
@@ -558,6 +592,10 @@ class Runtime:
         found = json.loads(
             self.kube(entry, "get", kind, "-l", f"{LABEL}={entry['id']}", "-o", "json")
         )["items"]
+        if not isinstance(found, list) or any(
+            not isinstance(i, dict) or not isinstance(i.get("status", {}), dict) for i in found
+        ):
+            raise ValueError("Invalid Kubernetes state")
         if not found:
             return "missing"
         if kind == "job":

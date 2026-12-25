@@ -15,7 +15,7 @@ foreach ($candidate in $candidates) {
     if (-not (Get-Command $candidate -ErrorAction SilentlyContinue)) { continue }
     $prefix = @()
     if ($candidate -eq "py") { $prefix = @("-3") }
-    & $candidate @prefix -c "import sys; raise SystemExit(sys.version_info < (3, 10))" *> $null
+    & $candidate @prefix -I -c "import sys; raise SystemExit(sys.version_info < (3, 10))" *> $null
     if ($LASTEXITCODE -eq 0) {
         $python = $candidate
         $pythonArgs = @($prefix)
@@ -26,7 +26,7 @@ if (-not $python) { throw "Python 3.10+ is required. Set JOONGI_PYTHON to its ex
 # Inline scriptblocks have no script file. Do not trust an inherited PSScriptRoot/cwd.
 $scriptFile = $MyInvocation.MyCommand.Path
 $manager = if ($scriptFile) { Join-Path (Split-Path -Parent $scriptFile) "scripts/install_manager.py" } else { $null }
-if ($manager -and (Test-Path $manager)) {
+if ('@INSTALL_SOURCE@' -ne 'release' -and $manager -and (Test-Path $manager)) {
     & $python @pythonArgs -I -B $manager $Action @InstallArgs
     exit $LASTEXITCODE
 }
@@ -34,7 +34,9 @@ if (-not $DownloadBase) { $DownloadBase = "@DOWNLOAD_BASE@" }
 if (-not $DownloadBase.StartsWith("https://")) {
     throw "Set -DownloadBase to your HTTPS GitHub Pages URL, or run from a clone."
 }
-$temporary = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ([Guid]::NewGuid().ToString())
+$localData = [Environment]::GetFolderPath('LocalApplicationData')
+if (-not $localData) { throw 'Windows LocalApplicationData is unavailable. Check your user profile.' }
+$temporary = Join-Path $localData ([Guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $temporary | Out-Null
 try {
     # The same bounded, verified extraction code used by the POSIX bootstrap.
@@ -76,6 +78,7 @@ with tarfile.open(fileobj=io.BytesIO(unpacked), mode='r:') as archive:
         else:
             out.parent.mkdir(parents=True, exist_ok=True)
             with archive.extractfile(m) as stream: out.write_bytes(stream.read())
+(target / '.verified-revision').write_text(verified['revision'], encoding='ascii')
 manager = target / 'joongi-skills/scripts/install_manager.py'
 if not manager.is_file(): raise SystemExit('Bundle has no installer')
 environment = dict(os.environ, JOONGI_INSTALL_DOWNLOAD_BASE=base.rstrip('/'))

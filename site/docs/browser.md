@@ -25,6 +25,13 @@ joongi-hub browser --register --image sha256:ACTUAL_IMAGE_ID --origin https://ex
 
 에이전트에게 “격리 Playwright로 이 사이트 화면을 확인해줘”라고 요청합니다. 로그인 중 다른 도메인으로 이동하면 그 도메인도 허용해야 합니다. 이 방식은 내부망과 localhost에 접속할 수 없습니다.
 
+이미 등록한 사이트를 변경하려면 `--register --replace`를 함께 쓰세요. 기존 목록 전체를 교체하므로 계속 쓸 사이트도 `--origin`으로 하나씩 지정합니다. 이미지와 화면 모드도 다시 확인하세요.
+
+```bash
+joongi-hub browser --register --replace --image sha256:ACTUAL_IMAGE_ID \
+  --origin https://example.com --origin https://login.example.com
+```
+
 ## 개인 Windows Edge
 
 Edge에 [Playwright 확장](https://chromewebstore.google.com/detail/playwright-extension/mmlmfjhmonkocbjadbfplnigmagldckm)을 설치합니다. Windows에 Hub를 설치했다면 PowerShell에서 허용할 사이트를 지정합니다.

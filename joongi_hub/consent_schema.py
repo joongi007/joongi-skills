@@ -1,4 +1,4 @@
-"""Proxy output contract: original structured result or explicit consent waiting."""
+"""Proxy output contract: original structured result or a consent decision before execution."""
 
 import copy
 import hashlib
@@ -7,7 +7,7 @@ import json
 APPROVAL_SCHEMA = {
     "type": "object",
     "properties": {
-        "status": {"const": "approval_required"},
+        "status": {"enum": ["approval_required", "denied", "unavailable"]},
         "execution": {"const": "not_started"},
         "approval_id": {"type": "string", "minLength": 40, "maxLength": 40},
     },

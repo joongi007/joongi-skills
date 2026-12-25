@@ -62,9 +62,9 @@ jobs:
           python - <<'PY'
           import subprocess
           from pathlib import Path
-          from scripts.build_pages import public_file
+          from scripts.install_manager import public_file
           paths = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
-          bad = [p for p in paths if p and (not public_file(Path(p)) or Path(p).parts[0] in {'dist', 'build', '_site'})]
+          bad = [p for p in paths if p and (not public_file(Path(p), repository=True) or Path(p).parts[0] in {'dist', 'build', '_site'})]
           if bad:
               raise SystemExit('Local-only files are tracked: ' + ', '.join(bad))
           PY
@@ -91,6 +91,9 @@ jobs:
           tar -xzf "$RUNNER_TEMP/pages-audit/joongi-skills.tar.gz" -C "$RUNNER_TEMP/bundle-audit"
           "$RUNNER_TEMP/gitleaks" dir "$RUNNER_TEMP/bundle-audit" --redact=100 --no-banner
           "$RUNNER_TEMP/gitleaks" dir "$RUNNER_TEMP/pages-audit" --redact=100 --no-banner
+          cd "$RUNNER_TEMP/bundle-audit/joongi-skills"
+          python -B scripts/check_docs.py
+          bash build.sh
 
   windows-installer:
     runs-on: windows-latest
@@ -123,7 +126,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        # The hosted arm64 pool repeatedly timed out before the Keychain test started.
+        os: [ubuntu-latest, windows-latest, macos-26-intel]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -166,6 +170,7 @@ jobs:
           npm ci
           python -m pip install --require-hashes --only-binary=:all: -r requirements-docs.txt
           npm run build:apps
+          git diff --exit-code -- joongi_hub/static
           # GitHub's image already includes Chrome and its shared libraries.
           npx playwright install chromium --only-shell
       - name: Install pinned Korean test font

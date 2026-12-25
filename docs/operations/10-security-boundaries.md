@@ -30,12 +30,7 @@ Docker의 기본 seccomp, 메모리·PID·CPU 제한이 꺼져 있으면 실행�
 별도 32비트 ELF fixture로 검사한다. 이 프로필에서 legacy socketcall을 요구하는 프로그램은 지원하지 않는다.
 컨테이너는 non-root·read-only rootfs·capability 제거·no-new-privileges를 사용한다.
 
-```bash
-joongi-hub sandbox
-joongi-hub sandbox --prepare
-```
-
-두 번째 명령은 코드에 digest로 고정한 Debian 이미지만 준비한다.
+먼저 `joongi-hub sandbox`로 현재 환경을 확인한다. Docker가 필요한 경우에만 `joongi-hub sandbox --prepare`를 실행한다. 코드에 digest로 고정한 Debian 이미지만 준비한다.
 자동 image pull, 임의 이미지 태그, Docker socket·OS 서비스 socket 공유는 허용하지 않는다.
 Windows/macOS의 네이티브 프로그램을 Linux 프로필로 실행하지 않는다.
 Windows에서는 WSL에 Hub를 먼저 설치한 뒤 Windows 설치기에 `--wsl-distribution Ubuntu`를 지정하면

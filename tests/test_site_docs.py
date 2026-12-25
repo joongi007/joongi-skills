@@ -134,7 +134,7 @@ class SiteDocsTests(unittest.TestCase):
             )
             (docs / "links.md").write_text(
                 "# 안내\n<!-- contract: hidden -->\n## 한글 제목\n## 한글 제목\n"
-                "| 열 | 값 |\n| --- | --- |\n| a | b |\n"
+                '| 열 | 값 | "따옴표" <설명> |\n| --- | --- | --- |\n| a | b | c |\n'
                 "```html\n<script>example</script>\n```\n"
                 "<script>alert(1)</script>\n\n[bad](javascript:alert(1))\n"
                 "[처음](start.md)\n[파일](../../LICENSE)\n",
@@ -149,6 +149,8 @@ class SiteDocsTests(unittest.TestCase):
             self.assertNotIn("contract: hidden", page)
             self.assertIn("&lt;script&gt;example&lt;/script&gt;", page)
             self.assertIn("table", parsed.tags)
+            self.assertIn('scope="col"', page)
+            self.assertIn('data-column="&quot;따옴표&quot; &lt;설명&gt;"', page)
             self.assertIn("section-한글-제목", parsed.ids)
             self.assertIn("section-한글-제목-1", parsed.ids)
             self.assertIn("start.html", parsed.links)

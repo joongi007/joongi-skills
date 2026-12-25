@@ -27,7 +27,48 @@ for line in sys.stdin:
         if name == "hub_call":
             name, args = args.get("name"), args.get("arguments", {})
         response = None
-        if name == "hub_update" and args == {"action": "check"}:
+        if (
+            name == "hub_project_setup"
+            and snapshot.get("setup")
+            and args.get("action") == "propose"
+        ):
+            response = {
+                "request_id": "fixture-receipt",
+                "intent": args.get("intent"),
+                "browser_opened": True,
+                **{
+                    "setup-register": {
+                        "status": "registered",
+                        "started": False,
+                        "scope": "선택한 공용 항목만 연결하며 새 항목은 자동 추가하지 않습니다.",
+                    },
+                    "setup-preview": {
+                        "status": "reviewed",
+                        "changed": False,
+                        "started": False,
+                        "cost": {"hub_fee_krw": 0, "external_api": "unknown"},
+                    },
+                    "setup-launch": {
+                        "status": "completed",
+                        "registered": True,
+                        "exit_code": 0,
+                        "bindings_scope": "this_run_only",
+                        "started": True,
+                        "cost": {
+                            "hub_fee_krw": 0,
+                            "external_api": "estimate_only",
+                            "estimate": {
+                                "currency": "KRW",
+                                "per_call": 2.5,
+                                "calls": 60,
+                                "estimated_total": "150",
+                            },
+                        },
+                    },
+                    "setup-denied": {"status": "denied"},
+                }[snapshot["setup"]],
+            }
+        elif name == "hub_update" and args == {"action": "check"}:
             response = {"status": "available", "current": "a" * 40, "latest": "b" * 40}
         elif name == "hub_update" and args == {"action": "request"}:
             response = (

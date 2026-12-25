@@ -10,6 +10,9 @@ class ResourceProxyTests(unittest.TestCase):
     def test_uri_round_trip_preserves_opaque_and_hierarchical_identifiers(self):
         for uri in (
             "urn:manual:7",
+            "urn:test?a=https://example.org",
+            "https://api.example.test/api/v1;edition=4?lang=ko",
+            "https://example.com/test;?#",
             "https://docs.example/a?q=one#part",
             "skill://review/SKILL.md",
             "file:///a/b.md",

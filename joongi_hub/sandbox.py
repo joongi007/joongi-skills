@@ -128,7 +128,16 @@ def _grant(path, write=False, state=None):
             "Library/Keychains",
         )
     ]
-    for root in {home / ".local/share/joongi-hub", *([Path(state).resolve()] if state else [])}:
+    roots = {home / ".local/share/joongi-hub"}
+    if state:
+        scope = Path(state).resolve()
+        roots.add(scope)
+        if scope.parent.name == "registrations":
+            scope = scope.parent.parent
+            roots.add(scope)
+        if scope.parent.name == "projects":
+            roots.add(scope.parent.parent)
+    for root in roots:
         protected += [
             root / p
             for p in (
@@ -141,6 +150,15 @@ def _grant(path, write=False, state=None):
                 "security-events.jsonl",
                 "security-events.previous.jsonl",
                 "managed-installations",
+                "projects",
+                "projects.json",
+                "secret-manager",
+                "skill-management",
+                "connection-plans",
+                "workspace",
+                "catalog-settings.json",
+                "connection.json",
+                "http-auth.json.lock",
             )
         ]
     if write:
@@ -174,6 +192,24 @@ def _grant(path, write=False, state=None):
     if not path.exists() or not (path.is_file() or path.is_dir()):
         raise RpcError(-32046, "샌드박스 경로는 존재하는 파일 또는 디렉터리여야 합니다.")
     return str(path)
+
+
+def _runtime_prefixes(program, state):
+    prefixes = {
+        Path(sys.prefix),
+        Path(program).parent.parent,
+        Path(program).resolve().parent.parent,
+    }
+    for prefix in prefixes:
+        if prefix == Path(prefix.anchor) or not (
+            (prefix / "pyvenv.cfg").is_file() or (prefix / "lib").is_dir()
+        ):
+            continue
+        try:
+            yield _grant(prefix, state=state)
+        except RpcError:
+            # Never expand a runtime executable into access to the user's home or Hub state.
+            continue
 
 
 def _entry_script(config):
@@ -336,13 +372,7 @@ class Execution:
             assets = Path(__file__).parent.parent / "examples/apps"
             if assets.is_dir():
                 reads.append(str(assets.resolve()))
-            for prefix in {
-                Path(sys.prefix),
-                Path(program).parent.parent,
-                Path(program).resolve().parent.parent,
-            }:
-                if (prefix / "pyvenv.cfg").is_file() or (prefix / "lib").is_dir():
-                    reads.append(str(prefix.resolve()))
+            reads.extend(_runtime_prefixes(program, state))
             entry = _entry_script(config)
             if entry:
                 reads.append(_grant(entry, state=state))
@@ -384,15 +414,7 @@ class Execution:
         assets = Path(__file__).parent.parent / "examples/apps"
         if assets.is_dir():
             reads.append(str(assets.resolve()))
-        for prefix in {
-            Path(sys.prefix),
-            Path(program).parent.parent,
-            Path(program).resolve().parent.parent,
-        }:
-            if prefix != Path("/") and (
-                (prefix / "pyvenv.cfg").is_file() or (prefix / "lib").is_dir()
-            ):
-                reads.append(str(prefix.resolve()))
+        reads.extend(_runtime_prefixes(program, state))
         entry = _entry_script(config)
         if entry:
             reads.append(_grant(entry, state=state))

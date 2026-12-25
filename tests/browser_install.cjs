@@ -8,7 +8,7 @@ async function main() {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
   const errors = [];
-  await context.route('**/*', async (route) => {
+  const localAssets = async (route) => {
     const url = new URL(route.request().url());
     const allowed = {
       'index.html': 'text/html',
@@ -17,6 +17,7 @@ async function main() {
       'install.js': 'application/javascript',
       'screens/search.png': 'image/png',
       'screens/budget.png': 'image/png',
+      'screens/project-setup.png': 'image/png',
     };
     const name = url.pathname.slice('/joongi-skills/'.length) || 'index.html';
     if (!['pages.example', 'preview.local'].includes(url.hostname) || !Object.hasOwn(allowed, name))
@@ -25,7 +26,24 @@ async function main() {
       contentType: allowed[name],
       body: readFileSync(resolve(__dirname, '../site', name)),
     });
-  });
+  };
+  await context.route('**/*', localAssets);
+  const plain = await browser.newContext({ javaScriptEnabled: false });
+  await plain.route('**/*', localAssets);
+  const fallback = await plain.newPage();
+  await fallback.goto('https://pages.example/joongi-skills/');
+  assert.equal(await fallback.locator('.install-box .copy:visible').count(), 0);
+  assert.equal(await fallback.locator('.install-panel:visible').count(), 2);
+  for (const os of ['shell', 'windows']) {
+    await fallback.locator('#panel-' + os + ' summary').click();
+    const block = fallback.locator('#' + os + '-verified-command');
+    assert(await block.isVisible());
+    const text = await block.innerText();
+    assert(text.includes('gh attestation verify'));
+    assert(text.includes('https://joongi007.github.io/joongi-skills/joongi-skills.sigstore.jsonl'));
+    assert(text.includes('--source-digest'));
+  }
+  await plain.close();
   const page = await context.newPage();
   page.on('pageerror', (error) => errors.push(error.message));
   await page.goto('https://pages.example/joongi-skills/');
@@ -101,7 +119,9 @@ async function main() {
   );
   assert((await page.locator('#copy-notice').textContent()).includes('키보드로 복사'));
   await page.goto('http://preview.local/joongi-skills/');
-  assert((await shell.textContent()).includes('bash install.sh install'));
+  assert.equal((await shell.textContent()).trim(), 'bash install.sh install');
+  assert(await page.locator('.install-box > .install-hint').isVisible());
+  assert((await panel.locator('.install-hint').innerText()).includes('--dry-run'));
   assert.equal(await page.locator('[data-copy="shell-verified-command"]').isEnabled(), false);
   assert(!(await shell.textContent()).includes('curl'));
   assert.equal(errors.length, 0, errors.join('\n'));

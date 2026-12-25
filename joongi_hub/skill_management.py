@@ -5,14 +5,24 @@ import json
 import os
 import re
 import secrets
-import threading
+import shutil
+import tempfile
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
+from joongi_hub.credential_lock import CredentialLock
 from joongi_hub.errors import RpcError
 from joongi_hub.skills import NAME_PATTERN, Skills
 from joongi_hub.storage import atomic_json
-from scripts.install_manager import AGENTS, Installer, InstallError, copy_tree, tree_files
+from scripts.install_manager import (
+    AGENTS,
+    Installer,
+    InstallError,
+    RollbackError,
+    copy_tree,
+    tree_files,
+)
 
 PROJECT_DESTINATIONS = {
     "claude": ".claude/skills",
@@ -33,14 +43,15 @@ class SkillManager:
         self.hub = hub
         self.home = Path(home or os.environ.get("JOONGI_HUB_MANAGED_HOME") or Path.home()).resolve()
         self.directory = hub.state_dir / "skill-management"
-        self.lock = threading.RLock()
+        self.lock = CredentialLock(self.directory / "plans.lock")
 
     def _installer(self, source=None):
         root = Path(self.hub.project["root"]) if self.hub.project else self.home
         installer = Installer(
             root,
             source or self.hub.common_skills.directory.parent,
-            state_dir=self.hub.state_dir / "managed-installations/skills"
+            state_dir=self.hub.projects.installation_directory(self.hub.project)
+            / "managed-installations/skills"
             if self.hub.project
             else None,
         )
@@ -57,21 +68,37 @@ class SkillManager:
         # Only the approved common source is installable. Project-authored skills
         # remain where they are and are never promoted or copied to user scope.
         available = {s["name"] for s in self.hub.common_skills.list()}
-        return available & set(self.hub.project["common_skills"]) if self.hub.project else available
+        project = self.hub.ensure_registered()
+        return available & set(project["common_skills"]) if project else available
 
-    def _source(self, installer, refresh=False):
+    def _collect_plans(self):
+        root = self.directory / "plans"
+        if root.is_symlink():
+            raise RpcError(-32602, "설치 계획 경로를 확인하세요.")
+        if not root.is_dir():
+            return
+        for folder in root.iterdir():
+            if not re.fullmatch(r"[a-f0-9]{40}", folder.name) or folder.is_symlink():
+                continue
+            path = folder / "plan.json"
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                plan = json.loads(path.read_text(encoding="utf-8"))
+                if plan.get("id") != folder.name or plan.get("scope") != self.hub.profile_id:
+                    continue
+                if plan.get("status") == "planned" and plan["expires_at"] >= time.time():
+                    continue
+            except (ValueError, KeyError, TypeError, OSError, AttributeError):
+                continue
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def _source(self, installer):
         source = self.hub.common_skills.directory.parent
         manifest = installer.manifest
         saved = manifest.get("source")
         if saved and (Path(saved) / "skills").is_dir():
             source = Path(saved)
-        if refresh and manifest.get("download_base"):
-            from scripts.install_manager import download_bundle
-
-            self.directory.mkdir(parents=True, exist_ok=True)
-            source = download_bundle(
-                manifest["download_base"], self.directory / ("download-" + secrets.token_hex(12))
-            )
         if not (source / "skills").is_dir():
             raise RpcError(-32602, "등록된 스킬 출처를 찾을 수 없습니다.")
         return source
@@ -115,10 +142,21 @@ class SkillManager:
             or type(refresh) is not bool
         ):
             raise RpcError(-32602, "지원하지 않는 스킬 작업입니다.")
-        with self.lock:
+        with self.lock, ExitStack() as stack:
+            self._collect_plans()
+            directory = None
+            committed = False
             try:
                 installer = self._installer()
-                source = self._source(installer, refresh)
+                origin = self._source(installer)
+                source = origin
+                if refresh and installer.manifest.get("download_base"):
+                    from scripts.install_manager import download_bundle
+
+                    target = stack.enter_context(
+                        tempfile.TemporaryDirectory(prefix="download-", dir=self.directory)
+                    )
+                    source = download_bundle(installer.manifest["download_base"], Path(target))
                 catalog = Skills(source / "skills")
                 available = self._available() & {s["name"] for s in catalog.list()}
                 if operation in {"remove", "pin", "unpin"}:
@@ -129,9 +167,11 @@ class SkillManager:
                             for key, entry in installer.manifest["entries"].items()
                             if key.startswith(prefix) and entry.get("kind") == "tree"
                         )
+                only_installed = names is None and operation != "install"
                 names = sorted(available) if names is None else names
                 if (
                     not isinstance(names, list)
+                    or not names
                     or len(names) > 100
                     or not all(
                         isinstance(n, str) and NAME_PATTERN.fullmatch(n) and n in available
@@ -172,6 +212,8 @@ class SkillManager:
                         installer._check_path(target)
                         key = installer._key(target)
                         previous = installer.manifest["entries"].get(key)
+                        if only_installed and not previous:
+                            continue
                         pinned = installer.manifest.get("skill_pins", {}).get(key, False)
                         current = tree_files(target) if target.is_dir() else None
                         incoming = (
@@ -213,12 +255,15 @@ class SkillManager:
                                 ),
                             }
                         )
+                if not actions:
+                    raise RpcError(-32602, "선택한 에이전트에 관리 중인 스킬이 없습니다.")
                 plan = {
                     "id": identity,
                     "scope": self.hub.profile_id,
+                    "registration": self.hub.registration,
                     "expires_at": time.time() + 900,
                     "operation": operation,
-                    "source": str(source),
+                    "source": str(origin),
                     "snapshot": str(snapshot),
                     "manifest_digest": digest(installer.original_manifest),
                     "version": version,
@@ -226,15 +271,23 @@ class SkillManager:
                     "status": "planned",
                 }
                 atomic_json(directory / "plan.json", plan)
+                committed = True
                 return self.public(plan)
             except (InstallError, OSError, ValueError) as exc:
                 raise RpcError(
                     -32602, "스킬 계획을 만들 수 없습니다. 출처·경로·소유권을 확인하세요."
                 ) from exc
+            finally:
+                if not committed and directory is not None and not directory.is_symlink():
+                    shutil.rmtree(directory, ignore_errors=True)
 
     @staticmethod
     def public(plan):
-        return {k: v for k, v in plan.items() if k not in {"snapshot", "manifest_digest"}} | {
+        return {
+            k: v
+            for k, v in plan.items()
+            if k not in {"snapshot", "manifest_digest", "registration"}
+        } | {
             "actions": [
                 {k: v for k, v in action.items() if k not in {"incoming", "current", "key"}}
                 for action in plan["actions"]
@@ -245,17 +298,28 @@ class SkillManager:
         if not isinstance(identity, str) or not re.fullmatch(r"[a-f0-9]{40}", identity):
             raise RpcError(-32602, "설치 계획 ID가 올바르지 않습니다.")
         with self.lock:
+            self._collect_plans()
             directory = self.directory / "plans" / identity
             path = directory / "plan.json"
             if path.is_symlink() or directory.is_symlink() or not path.is_file():
                 raise RpcError(-32602, "설치 계획을 찾을 수 없습니다.")
             plan = json.loads(path.read_text(encoding="utf-8"))
             if (
-                plan["scope"] != self.hub.profile_id
+                plan.get("id") != identity
+                or plan.get("snapshot") != str(directory / "source")
+                or plan["scope"] != self.hub.profile_id
+                or plan.get("registration") != self.hub.registration
+                or not plan.get("actions")
                 or plan["expires_at"] < time.time()
                 or plan["status"] != "planned"
             ):
                 raise RpcError(-32602, "설치 계획의 범위·유효 기간·상태를 확인하세요.")
+            self.hub.ensure_registered()
+            if (
+                plan["operation"] in {"install", "update"}
+                and not {a["name"] for a in plan["actions"]} <= self._available()
+            ):
+                raise RpcError(-32602, "허용된 공용 스킬이 바뀌었습니다. 계획을 다시 만드세요.")
             if any(a["action"] == "blocked" for a in plan["actions"]):
                 raise RpcError(
                     -32602, "보호할 파일이 있어 적용하지 않았습니다. 대상과 충돌을 확인하세요."
@@ -276,6 +340,10 @@ class SkillManager:
                     if action["incoming"] is not None and tree_files(source) != action["incoming"]:
                         raise RpcError(-32602, "출처 스냅샷이 계획 이후 변경되었습니다.")
                     key = action["key"]
+                    if not self.hub.project and plan["operation"] in {"install", "remove"}:
+                        installer.manifest.setdefault("skill_overrides", {})[key] = (
+                            plan["operation"] == "install"
+                        )
                     if action["action"] in {"install", "update"}:
                         installer._stage(target, source, "tree")
                         pins[key] = pins.get(key, bool(self.hub.project))
@@ -283,9 +351,13 @@ class SkillManager:
                             "version": plan["version"],
                             "digest": action["source_digest"],
                         }
+                    elif action["action"] == "unchanged" and not pins.get(key):
+                        versions[key] = {
+                            "version": plan["version"],
+                            "digest": action["source_digest"],
+                        }
                     elif action["action"] == "remove":
-                        installer.operations.append((target, None, None))
-                        installer.manifest["entries"].pop(key, None)
+                        installer.stage_removal(target)
                         pins.pop(key, None)
                         versions.pop(key, None)
                     elif action["action"] in {"pin", "unpin"}:
@@ -316,11 +388,14 @@ class SkillManager:
                         (json.dumps(lock, ensure_ascii=False, indent=2) + "\n").encode(),
                         "file",
                     )
-                installer._apply()
+                installer._apply(record_source=not installer.manifest.get("source"))
                 plan["status"] = "applied"
                 atomic_json(path, plan)
+                shutil.rmtree(directory, ignore_errors=True)
                 return self.public(plan)
+            except RollbackError as exc:
+                raise RpcError(-32602, exc.notice) from exc
             except (InstallError, OSError, ValueError) as exc:
                 raise RpcError(
-                    -32602, "설치를 완료하지 못했습니다. 수정한 파일은 보존합니다."
+                    -32602, "설치를 완료하지 못했습니다. 설치 상태와 대상 파일을 확인하세요."
                 ) from exc

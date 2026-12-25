@@ -53,6 +53,10 @@ async function main() {
           assert.equal(result.isError, false);
           assert.equal(result.structuredContent.execution, 'not_started');
           assert.equal(
+            result.structuredContent.status,
+            action === 'defer' ? 'approval_required' : 'denied',
+          );
+          assert.equal(
             result.structuredContent.host_consent,
             action === 'defer' ? 'not_selected' : action,
           );

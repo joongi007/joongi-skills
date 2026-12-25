@@ -29,6 +29,8 @@ def build(output: Path, base_url: str) -> None:
         raise ValueError("Output already exists; choose a new staging directory")
     output.mkdir(parents=True)
     site = ROOT / "site"
+    if site.is_symlink():
+        raise ValueError("The Pages source must not be a symlink")
     if site.is_dir():
         for file in sorted(site.rglob("*")):
             relative = file.relative_to(site)

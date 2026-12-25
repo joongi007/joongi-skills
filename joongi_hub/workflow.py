@@ -1,6 +1,7 @@
 """Local workflow selection and bounded project context for coding sessions."""
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -129,7 +130,12 @@ def selected_method(root):
     if not path.exists():
         return None
     value = json.loads(bounded_text(path, 1024))
-    if type(value) is not dict or set(value) != {"method"} or value["method"] not in METHODS:
+    if (
+        type(value) is not dict
+        or set(value) != {"method"}
+        or not isinstance(value["method"], str)
+        or value["method"] not in METHODS
+    ):
         raise ValueError("프로젝트의 개발 방식 설정에서 method를 확인하세요.")
     return value["method"]
 
@@ -144,7 +150,15 @@ def instruction_preview(checkout, target):
     if re.search(r"(?im)^\s*<!--\s*generated\b", original[:4096]):
         return {**result, "action": "generated"}
     if INSTRUCTION_MARKER in original.splitlines():
-        return {**result, "action": "unchanged", "approval_required": False}
+        if proposal.rstrip() in original.replace("\r\n", "\n"):
+            return {**result, "action": "unchanged", "approval_required": False}
+        return {
+            **result,
+            "action": "review",
+            "message": (
+                "지침 표시와 실제 내용이 다릅니다. 기존 내용을 확인한 뒤 수정안을 제시하세요."
+            ),
+        }
     newline = "\r\n" if "\r\n" in original else "\n"
     separator = ""
     if original and not original.endswith(newline * 2):
@@ -193,6 +207,7 @@ def read_checkpoint(path):
 
 
 def checkpoint_lock(root):
+    ignored(root, CHECKPOINTS + "/.lock")
     return CredentialLock(confined(root, CHECKPOINTS + "/.lock"))
 
 
@@ -288,15 +303,17 @@ def storage_usage(root, checkout=None):
     return result
 
 
-def cleanup(root, days, apply):
+def cleanup(root, days, apply, preview_id=None):
+    if apply and not preview_id:
+        raise ValueError(
+            "먼저 정리 후보를 확인하고 --apply --preview-id에 확인한 preview_id를 지정하세요."
+        )
     cutoff = time.time() - days * 86400
     directory = confined(root, CHECKPOINTS)
     candidates = []
-    if not directory.is_dir():
-        return {"applied": apply, "older_than_days": days, "checkpoints": candidates, "bytes": 0}
-    if apply:
-        ignored(root, CHECKPOINTS + "/.lock")
-    with checkpoint_lock(root) if apply else nullcontext():
+    files = []
+    proof = []
+    with checkpoint_lock(root) if apply and directory.is_dir() else nullcontext():
         for path in sorted(directory.glob("*.json")):
             if not PROFILE_ID.fullmatch(path.stem) or path.is_symlink() or not path.is_file():
                 continue
@@ -304,15 +321,30 @@ def cleanup(root, days, apply):
                 info = path.stat()
                 if info.st_mtime >= cutoff or read_checkpoint(path)["status"] != "complete":
                     continue
+                content = bounded_text(path)
             except (ValueError, OSError):
                 continue
             if not git_ignored(root, path.relative_to(root).as_posix()):
                 continue
-            if apply:
-                path.unlink()
+            files.append(path)
+            proof.append(
+                (
+                    path.stem,
+                    info.st_mtime_ns,
+                    info.st_size,
+                    hashlib.sha256(content.encode()).hexdigest(),
+                )
+            )
             candidates.append({"task": path.stem, "bytes": info.st_size})
+        token = hashlib.sha256(json.dumps([str(root), days, proof]).encode()).hexdigest()
+        if apply:
+            if preview_id != token:
+                raise ValueError("정리할 파일 또는 기간이 달라졌습니다. 다시 확인하세요.")
+            for path in files:
+                path.unlink()
     return {
         "applied": apply,
+        "preview_id": token,
         "older_than_days": days,
         "checkpoints": candidates,
         "bytes": sum(item["bytes"] for item in candidates),
@@ -407,6 +439,10 @@ def context(root, checkout, method, task, query):
                 continue
             pages.extend(records)
             result["skipped_pages"] += skipped
+            if skipped:
+                result["warnings"].append(
+                    f"{relative}에서 크기나 인코딩 등의 문제로 {skipped}개 문서를 읽지 못했습니다."
+                )
         result["wiki"] = rank(pages, query, limit=5, detail="full")
         for page in result["wiki"]:
             if commit := page.get("verified_commit"):
@@ -447,6 +483,7 @@ def register(subparsers):
     prune = operations.add_parser("cleanup")
     prune.add_argument("--older-than", type=int, default=30, metavar="DAYS")
     prune.add_argument("--apply", action="store_true")
+    prune.add_argument("--preview-id", help="Identifier from a prior cleanup preview")
 
 
 def run(args):
@@ -480,7 +517,9 @@ def run_operation(args, checkout):
     if args.operation == "cleanup":
         if not 1 <= args.older_than <= 3650:
             raise ValueError("정리 기간은 1~3650일 사이로 지정하세요.")
-        return cleanup(root, args.older_than, args.apply)
+        return cleanup(root, args.older_than, args.apply, args.preview_id)
+    if args.operation in ("select", "clear"):
+        selected_method(root)
     if args.operation == "select":
         ignored(root, SELECTION)
         atomic_json(confined(root, SELECTION), {"method": args.method})
@@ -489,9 +528,17 @@ def run_operation(args, checkout):
         if selected.exists():
             ignored(root, SELECTION)
             selected.unlink()
-    method = selected_method(root)
     if args.operation == "context":
+        try:
+            method = selected_method(root)
+        except (ValueError, OSError, RpcError):
+            result = context(root, checkout, None, args.task or checkout_task(checkout), args.query)
+            result["warnings"].append(
+                "개발 방식 설정을 읽지 못했습니다. .local/joongi-workflow.json을 확인하세요."
+            )
+            return result
         return context(root, checkout, method, args.task or checkout_task(checkout), args.query)
+    method = selected_method(root)
     if args.operation == "worktree":
         relative = f".local/worktrees/{args.task}"
         ignored(root, relative)

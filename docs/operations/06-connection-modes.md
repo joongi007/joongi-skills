@@ -19,9 +19,13 @@ Hub에서 Compose·k3s로 개발 서비스를 실행하려면 [로컬 개발 환
 임시 UI는 MCP HTTP 서버로 사용할 수 없으며 `endpoint.json`에도 등록하지 않는다.
 
 계속 관리하려면 `hub_open_settings({"mode":"persistent"})` 또는 로컬 터미널의 `joongi-hub open`을
-사용한다. 이미 같은 저장소의 상시 웹이 실행 중이면 임시 요청도 그 웹을 재사용하며,
+사용한다. 이미 같은 저장소의 상시 웹이 실행 중이면 일반 설정 요청은 그 웹을 재사용하며,
 이때는 화면에 상시 모드를 안내하고 창을 닫아도 서버를 중지하지 않는다. 종료는 `joongi-hub stop`이다.
 공용·프로젝트·연결 설정 변경은 같은 저장소에 저장되므로 두 화면 사이에서 유지된다.
+
+비밀과 프로젝트 환경의 입력 요청은 해당 연결에서만 유지한다. 소유자가 입력 창을 닫았거나 브라우저가 열리지 않았다면 같은 stdio 또는 로컬 브리지에서 `hub_open_settings({"view":"secrets"})`로 임시 창을 다시 연다. 이때 `persistent`는 사용할 수 없다. HTTP URL과 인증 헤더를 에이전트에 직접 등록했다면 연결한 HTTP Hub의 **비밀 관리**에서 요청을 확인한다.
+
+프로젝트 등록과 첫 실행 요청은 **프로젝트 범위**에서 확인한다. 같은 stdio 연결에서 `hub_open_settings({"view":"projects"})`로 다시 열 수 있다. 직접 HTTP 연결은 해당 웹의 프로젝트 범위에서 **내용 확인**을 누른다. [단건 승인과 상태 조회](05-auth-project-skills.md#프로젝트-첫-실행과-단건-승인)
 
 ## 세 가지 방식
 
@@ -29,7 +33,7 @@ Hub에서 Compose·k3s로 개발 서비스를 실행하려면 [로컬 개발 환
 |---|---|---|
 | stdio | 자체 Hub 프로세스. HTTP 탐색도 하지 않음 | 정상 실행 |
 | stdio + HTTP (`hybrid`) | stdio 접점을 통해 같은 저장소의 HTTP Hub 공유 | 기본은 stdio 자체 실행, 오류로 중단하도록 선택 가능 |
-| HTTP (`http`) | 에이전트의 native Streamable HTTP 연결 | 오류. HTTP Hub를 별도로 시작해야 함 |
+| HTTP (`http`) | 자동 등록은 stdio 브리지를 거쳐 HTTP Hub에 연결. URL과 인증 헤더를 직접 등록한 경우에만 Streamable HTTP로 직접 연결 | 오류. HTTP Hub를 별도로 시작해야 함 |
 
 혼합 모드의 결정은 연결 시작 시 한 번만 한다. 초기 health 검사로 같은 상태 저장소·실행 인스턴스를
 확인한다. 연결된 HTTP Hub가 나중에 종료돼도 요청을 stdio에서 다시 실행하지 않는다.
@@ -53,11 +57,13 @@ Hub가 실행한 MCP 프로세스도 정리한다. Windows의 강제 TerminatePr
 CLI에서도 같은 설정을 쓴다. `joongi-hub state`에서는 실제 저장 경로·백업 위치를 확인한다.
 MCP의 `hub_status`는 절대 경로 없이 등록 수·임시 저장소 경고·백업 유무를 반환한다. [저장소 일관성과 복구](07-state-consistency.md)를 참고한다.
 
-```bash
-joongi-hub configure --mode stdio
-joongi-hub configure --mode hybrid --fallback stdio
-joongi-hub configure --profile my-project --mode http --url http://127.0.0.1:8765
-```
+다음 중 저장할 설정 하나만 선택한다. `my-project`는 등록한 프로젝트 ID로 바꾼다.
+
+| 저장할 설정 | 명령 |
+|---|---|
+| 공용 stdio | `joongi-hub configure --mode stdio` |
+| 공용 hybrid, HTTP 연결 실패 시 stdio | `joongi-hub configure --mode hybrid --fallback stdio` |
+| 특정 프로젝트의 HTTP 연결 | `joongi-hub configure --profile my-project --mode http --url http://127.0.0.1:8765` |
 
 `--state-dir`을 지정했다면 모든 명령과 에이전트 연결에서 동일하게 지정한다. 연결 설정 파일은
 공용 `connection.json`, 프로젝트는 해당 프로젝트의 Hub 상태 폴더 아래 `connection.json`이다.
@@ -65,13 +71,17 @@ joongi-hub configure --profile my-project --mode http --url http://127.0.0.1:876
 
 일회성 실행에서는 저장값보다 CLI 인자가 우선한다.
 
-```bash
-joongi-hub stdio --mode stdio
-joongi-hub stdio --mode hybrid --fallback error
-joongi-hub stdio --mode http --url http://127.0.0.1:8765
-```
+| 이번 연결에 쓸 방식 | 에이전트가 실행할 명령 |
+|---|---|
+| stdio | `joongi-hub stdio --mode stdio` |
+| hybrid, HTTP 연결 실패 시 오류 반환 | `joongi-hub stdio --mode hybrid --fallback error` |
+| HTTP 전용 브리지 | `joongi-hub stdio --mode http --url http://127.0.0.1:8765` |
 
-마지막 명령은 stdio 접점을 통한 HTTP 전용 bridge다. 설치기와 관리 화면의 자동 등록은
+프로젝트 연결에는 현재 등록을 식별하는 `--registration` 값이 포함된다. 프로젝트를 지우고 같은 ID로 다시 등록하면 이전 연결은 종료하고 이 프로젝트에서 다시 등록한다. `--profile`만 있고 `--registration`이 없는 기존 설정은 다시 적용하기 전까지 같은 ID의 새 프로젝트에 연결될 수 있다.
+
+`configure`는 기본적으로 토큰이 없는 명령과 인수만 표시한다. HTTP 주소와 헤더를 직접 입력해야 하는 클라이언트에 한해 `configure --mode http --direct-http`를 사용한다. 출력에는 유효한 Bearer 토큰이 있으므로 채팅·로그·저장소에 남기지 않는다.
+
+HTTP 전용 브리지도 에이전트와는 stdio로 통신한다. 설치기와 관리 화면의 자동 등록은
 현재 토큰을 읽는 stdio credential bridge를 사용해 HTTP Hub에 연결한다.
 사용자가 직접 native HTTP 설정을 작성할 때만 URL과 범위별 Authorization 헤더를 함께 등록한다.
 만료 시 해당 헤더를 갱신해야 한다. Hub 주소는 loopback HTTP만 허용하며,
@@ -121,33 +131,33 @@ Windows↔WSL localhost 전달은 사용자 WSL 네트워크 설정에 따라 �
 
 ## 설치와 함께 고르기
 
-```bash
-bash install.sh install --mode stdio
-bash install.sh install --mode hybrid --start
-bash install.sh update --mode http --url http://127.0.0.1:8765 --start
-```
+| 하려는 일 | 클론 루트에서 실행할 명령 |
+|---|---|
+| stdio로 설치 | `bash install.sh install --mode stdio` |
+| hybrid로 설치하고 관리 웹 시작 | `bash install.sh install --mode hybrid --start` |
+| HTTP로 바꾸고 관리 웹 시작 | `bash install.sh update --mode http --url http://127.0.0.1:8765 --start` |
 
 Windows PowerShell에서는 동일한 인자를 `install.ps1`에 전달한다. `--dry-run`은 설정·런타임을
 쓰거나 서버를 시작하지 않는다. `--start --port 8766`으로 포트를 바꿀 때 HTTP 등록 주소도
 `--url http://127.0.0.1:8766`으로 맞춘다. 시작 실패가 이미 완료한 설치를 제거하지는 않는다.
 다운로드 설치의 `--start`도 임시 다운로드 폴더가 아닌 설치된 런타임에서 실행한다.
-설치 후 `joongi-skills update`는 저장한 연결 방식을 읽어 에이전트 등록도 갱신한다.
+일반 `joongi-skills update`는 기존 에이전트의 등록을 유지하고, 새 에이전트에는 저장한 연결 방식을 적용한다. `--mode`, `--url`, `--fallback`, `--wsl-distribution`을 지정하면 등록을 다시 생성할 수 있다. 별도 상태 경로나 스킬 경로를 사용한다면 해당 Hub의 **연결 설정**에서 대상과 경로를 먼저 확인한다.
 
 ## 필요할 때 켜고 끄기
 
-```bash
-joongi-hub start                 # 백그라운드 실행. 이미 실행 중이면 중복 실행하지 않음
-joongi-hub status
-joongi-hub open                  # 필요하면 시작하고 브라우저 열기
-joongi-hub stop
-joongi-hub restart
-joongi-hub serve                 # 터미널에서 직접 실행, Ctrl+C로 종료
-```
+| 하려는 일 | 명령 |
+|---|---|
+| 백그라운드 실행 | `joongi-hub start` |
+| 실행 상태 확인 | `joongi-hub status` |
+| 브라우저 열기, 필요하면 시작 | `joongi-hub open` |
+| 백그라운드 서버 종료 | `joongi-hub stop` |
+| 서버 다시 시작 | `joongi-hub restart` |
+| 터미널에서 직접 실행하고 Ctrl+C로 종료 | `joongi-hub serve` |
 
 브라우저 탭을 닫는 것과 HTTP Hub를 종료하는 것은 다르다. 웹에서도 **웹 UI 실행·종료**를 펼쳐
 확인 후 중지할 수 있다. HTTP 연결과 진행 중인 작업은 종료의 영향을 받는다.
 Hub가 시작한 stdio upstream은 정리하지만 외부 HTTP 서버까지 종료하지 않는다.
-정상 종료·재시작은 설정·인증·기록을 보존하며 진행 중 작업을 자동 재개하지 않는다.
+공용 연결 주소를 바꾼 뒤 `restart`를 실행하면 새 포트를 사용한다. `--port`를 지정하면 해당 값이 우선한다. 정상 종료·재시작은 설정·인증·기록을 보존하며 진행 중 작업을 자동 재개하지 않는다.
 stdout은 stdio 모드에서 JSON-RPC 전용이다. daemon의 시작 오류는 상태 폴더의 `runtime.log`에 기록한다.
 
 ## 공식 에이전트 형식 근거

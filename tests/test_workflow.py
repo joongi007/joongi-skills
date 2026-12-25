@@ -285,7 +285,20 @@ class WorkflowLocalTest(unittest.TestCase):
         self.assertEqual([row["task"] for row in preview["checkpoints"]], ["old"])
         self.assertTrue((self.root / ".local/checkpoints/old.json").is_file())
         self.assertEqual(self.invoke("storage")[".local/sessions"]["bytes"], memo.stat().st_size)
-        applied = self.invoke("cleanup", "--older-than", "30", "--apply")
+        self.assertNotEqual(self.invoke("cleanup", "--apply", check=False).returncode, 0)
+        candidate = self.root / ".local/checkpoints/recent.json"
+        previous = candidate.stat()
+        os.utime(candidate, (past, past))
+        stale = self.invoke(
+            "cleanup", "--apply", "--preview-id", preview["preview_id"], check=False
+        )
+        self.assertNotEqual(stale.returncode, 0)
+        self.assertTrue(candidate.exists())
+        self.assertTrue((self.root / ".local/checkpoints/old.json").exists())
+        os.utime(candidate, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+        applied = self.invoke(
+            "cleanup", "--older-than", "30", "--apply", "--preview-id", preview["preview_id"]
+        )
         self.assertTrue(applied["applied"])
         self.assertEqual(preview["checkpoints"], applied["checkpoints"])
         self.assertEqual(self.invoke("cleanup")["checkpoints"], [])
@@ -306,6 +319,15 @@ class WorkflowLocalTest(unittest.TestCase):
         self.assertEqual(result["wiki"][0]["name"], "Shared transport")
         self.assertEqual(len(result["warnings"]), 2)
         self.assertIn(".local/wiki", result["warnings"][1])
+
+    def test_invalid_selection_is_preserved_and_context_still_recovers(self):
+        file = self.write(".local/joongi-workflow.json", '{"method":[]}')
+        self.write(".local/sessions/sample.md", "recover this")
+        state = self.invoke("context", "--task", "sample")
+        self.assertTrue(state["warnings"])
+        self.assertEqual(state["handoff"]["content"], "recover this")
+        self.assertNotEqual(self.invoke("clear", check=False).returncode, 0)
+        self.assertEqual(file.read_text(), '{"method":[]}')
 
     def test_wiki_reports_verified_commit_as_advisory_metadata(self):
         head = self.invoke("context")["checkout_head"]
@@ -335,6 +357,8 @@ class WorkflowLocalTest(unittest.TestCase):
         self.assertEqual(preview["action"], "append")
         self.assertIn("+## 프로젝트 위키와 작업 인계", preview["diff"])
         self.assertEqual(agents.read_bytes(), before)
+        self.write("AGENTS.md", preview["proposal"].splitlines()[0] + "\n")
+        self.assertEqual(self.invoke("instructions")["action"], "review")
         existing = "# Existing project instructions\n\n" + preview["proposal"]
         self.write("AGENTS.md", existing)
         self.assertEqual(self.invoke("instructions")["action"], "unchanged")

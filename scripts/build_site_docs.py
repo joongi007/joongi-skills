@@ -66,6 +66,35 @@ def content(source: str) -> str:
     return "\n".join(lines)
 
 
+def label_tables(tokens):
+    """Keep column headings attached to cells when narrow screens stack a row."""
+    headings = []
+    column = 0
+    for index, token in enumerate(tokens):
+        if token.type == "table_open":
+            headings = []
+        elif token.type == "tr_open":
+            column = 0
+            token.attrSet("role", "row")
+        elif token.type in {"thead_open", "tbody_open"}:
+            token.attrSet("role", "rowgroup")
+        elif token.type == "th_open":
+            token.attrSet("role", "columnheader")
+            token.attrSet("scope", "col")
+            headings.append(
+                "".join(
+                    child.content
+                    for child in tokens[index + 1].children or []
+                    if child.type in {"text", "code_inline"}
+                )
+            )
+        elif token.type == "td_open":
+            token.attrSet("role", "cell")
+            if column < len(headings):
+                token.attrSet("data-column", headings[column])
+            column += 1
+
+
 def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int:
     directory = root / "site" / "docs"
     if directory.is_symlink() or directory.parent.is_symlink():
@@ -127,9 +156,15 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
         )
 
     parser.renderer.rules["fence"] = render_fence
+    parser.renderer.rules["table_open"] = lambda *_: (
+        '<div class="table-scroll" role="region" aria-label="문서 표" tabindex="0">'
+        '<table role="table">'
+    )
+    parser.renderer.rules["table_close"] = lambda *_: "</table></div>\n"
     pages = {}
     for source in sources:
         tokens = parser.parse(content((root / source).read_text(encoding="utf-8")))
+        label_tables(tokens)
         headings = []
         counts = {}
         for i, token in enumerate(tokens):
@@ -266,14 +301,7 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
         )
         intro = parser.renderer.render(page["tokens"][:split], parser.options, {"current": current})
         body = parser.renderer.render(page["tokens"][split:], parser.options, {"current": current})
-        intro = intro.replace(
-            "<table>",
-            '<div class="table-scroll" role="region" aria-label="문서 표" tabindex="0"><table>',
-        ).replace("</table>", "</table></div>")
-        body = body.replace(
-            "<table>",
-            '<div class="table-scroll" role="region" aria-label="문서 표" tabindex="0"><table>',
-        ).replace("</table>", "</table></div>")
+
         title = html.escape(page["title"])
         home = relative("index.html", current)
         doc_home = relative("guide.html", current) if has_guide else home

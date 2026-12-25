@@ -6,6 +6,7 @@ import sqlite3
 import stat
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -163,6 +164,46 @@ class StorageContracts(unittest.TestCase):
             self.assertEqual(error.exception.code, -32602)
             save.assert_not_called()
 
+    def test_expiration_boundary_only_applies_to_terminal_tasks(self):
+        now = datetime(2026, 1, 4, tzinfo=timezone.utc)
+        task = {"lastUpdatedAt": (now - timedelta(days=1)).isoformat()}
+        with patch("joongi_hub.storage.datetime", wraps=datetime) as clock:
+            clock.now.return_value = now
+            for status in ("working", "input_required"):
+                self.assertFalse(TaskStore.expired({**task, "status": status}))
+            for status in ("completed", "failed", "cancelled"):
+                self.assertTrue(TaskStore.expired({**task, "status": status}))
+                self.assertFalse(TaskStore.expired({**task, "status": status, "ttlMs": 86400001}))
+            clock.now.return_value = now - timedelta(milliseconds=1)
+            self.assertFalse(TaskStore.expired({**task, "status": "completed"}))
+
+    def test_reading_live_jobs_needs_no_cleanup_write_and_unknown_update_fails(self):
+        store = TaskStore(self.root)
+        active = store.create("status", "owner")
+        with patch.object(store, "connection") as connection:
+            db = connection.return_value.__enter__.return_value
+            db.execute.return_value = [(json.dumps(active),)]
+            self.assertEqual(store.list(), [active])
+            db.executemany.assert_not_called()
+        with self.assertRaises(RpcError) as failed:
+            store.update("missing", status="failed")
+        self.assertEqual(failed.exception.code, -32602)
+
+    def test_expired_task_not_readable_and_removed_from_history(self):
+        store = TaskStore(self.root)
+        task = store.create("sample", "owner")
+        completed = store.update(task["taskId"], status="completed")
+        completed["lastUpdatedAt"] = "2000-01-01T00:00:00Z"
+        with store.connection() as db:
+            db.execute(
+                "UPDATE tasks SET body=? WHERE id=?", (json.dumps(completed), task["taskId"])
+            )
+        with self.assertRaises(RpcError):
+            store.get(task["taskId"])
+        self.assertFalse(store.list())
+        with store.connection() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM tasks").fetchone()[0], 0)
+
     def test_tasks_creation_owner_filter_lookup_and_unknown_owner(self):
         directory = self.root / "private/nested"
         store = TaskStore(directory)
@@ -196,17 +237,33 @@ class StorageContracts(unittest.TestCase):
             with self.subTest(state=terminal):
                 task = store.create("operation", "alice")
                 updated = store.update(
-                    task["taskId"], status="input_required", statusMessage="wait"
+                    task["taskId"],
+                    status="input_required",
+                    statusMessage="wait",
+                    inputRequests={"q": {}},
+                    _meta={"pending": True},
                 )
                 self.assertEqual(updated["status"], "input_required")
                 self.assertEqual(updated["statusMessage"], "wait")
+                self.assertEqual(updated["inputRequests"], {"q": {}})
+                self.assertEqual(updated["_meta"], {"pending": True})
                 completed = store.update(task["taskId"], status=terminal, result={"value": 7})
                 self.assertEqual(completed["status"], terminal)
+                self.assertNotIn("inputRequests", completed)
+                self.assertNotIn("_meta", completed)
+                self.assertNotIn("statusMessage", completed)
                 self.assertEqual(completed["result"], {"value": 7})
                 self.assertEqual(
                     store.update(task["taskId"], status="working", result={}), completed
                 )
                 self.assertEqual(store.get(task["taskId"]), completed)
+
+    def test_explicit_terminal_message_replaces_waiting_prompt(self):
+        store = TaskStore(self.root)
+        key = store.create("operation", "owner")["taskId"]
+        store.update(key, status="input_required", statusMessage="awaiting input")
+        store.update(key, status="cancelled", statusMessage="cancelled by user")
+        self.assertEqual(store.get(key)["statusMessage"], "cancelled by user")
 
     def test_database_context_closes_on_success_and_on_failure_and_rolls_back(self):
         store = TaskStore(self.root)

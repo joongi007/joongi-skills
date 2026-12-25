@@ -21,7 +21,7 @@ LABEL = {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"}
 
 
 SUGGESTIONS = {
-    "mode": {"type": "string", "enum": ["https", "aws", "docker", "project"]},
+    "mode": {"type": "string", "enum": ["https", "aws", "docker", "project", "store"]},
     "target": {
         "type": "string",
         "maxLength": 512,
@@ -62,12 +62,20 @@ def bindings(args, kind, project):
     return {"env": mapping, "preset": preset}
 
 
+def matches(proposal, saved):
+    fields = ("kind", "mode", "target", "expires_at", "env", "preset")
+    return all(k not in proposal or proposal[k] == saved.get(k) for k in fields) and (
+        "env" not in proposal or proposal.get("preset", "dev") == saved.get("preset")
+    )
+
+
 def descriptor():
     return {
         "name": TOOL,
         "description": 'All keys in ONE call: {"action":"list"}. No other fields. '
         "Request owner input via action=request + alias + kind, even when off. "
         "Prefill known mode + target, lifetime, expires_at, env and preset. "
+        "For storage without a check use mode=store. Bind a global key via hub_environment. "
         "For env only: mode=project + env. Omit target and lifetime. Skip use. "
         "Do not ask for or send values. Poll status with request_id. "
         "Use runs only the approved check, release ends a grant. "
@@ -88,8 +96,40 @@ def descriptor():
     }
 
 
+def review_hint(local):
+    if local:
+        return ' If the owner asks to reopen, use hub_open_settings(view="secrets") here.'
+    return " Use 비밀 관리 on the connected HTTP Hub."
+
+
+def open_review(hub, local):
+    if not local:
+        return False
+    try:
+        return hub.agent_panels.open(hub.profile_id, view="secrets")["browser_opened"]
+    except (RpcError, OSError, RuntimeError):
+        # The request is pending even when the temporary browser cannot be opened.
+        return False
+
+
+def reserve_request(rows, limit):
+    if len(rows) < limit:
+        return
+    for key, row in rows.items():
+        if row["status"] not in {"pending", "approved"}:
+            del rows[key]
+            return
+    raise RpcError(
+        -32045, "진행 중인 요청이 많습니다. 먼저 비밀 관리에서 대기 중인 요청을 처리하세요."
+    )
+
+
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
+
+
+def absence(state, alias):
+    return "absent:" + state.get("revocations", {}).get(alias, state.get("revocation_epoch", "0"))
 
 
 def usable(item):
@@ -139,20 +179,46 @@ class SecretManager:
                 if not queue:
                     del state["rotations"][alias]
                 self.invalidate(state, alias)
-                self.commit(state, "rotate", alias)
-                for item in retired:
-                    self.store(item["ref"]).save({})
+                self.commit(state, "rotate", alias, retire=retired)
             return state
 
     def store(self, ref):
         require(re.fullmatch("[a-f0-9]{32}", ref))
         return (self.hub.credential_store_factory or CredentialStore)(self.root / (ref + ".json"))
 
-    def commit(self, state, action, alias=""):
+    def cleanup_retired(self, state):
+        active = {
+            v["ref"] for group in ("saved", "environments") for v in state.get(group, {}).values()
+        }
+        active.update(v["ref"] for queue in state.get("rotations", {}).values() for v in queue)
+        pending = state.get("retired", [])
+        remaining = []
+        for ref in pending:
+            if ref in active:
+                continue
+            try:
+                if self.store(ref).save({}):
+                    remaining.append(ref)
+            except (OSError, RpcError, ValueError):
+                remaining.append(ref)
+        if remaining != pending:
+            state["retired"] = remaining
+            try:
+                atomic_json(self.path, state)
+            except OSError:
+                # The durable queue can safely retry removal of an already absent entry.
+                state["retired"] = pending
+        return len(state.get("retired", []))
+
+    def commit(self, state, action, alias="", *, retire=()):
+        if retire:
+            state.setdefault("retired", []).extend(item["ref"] for item in retire)
         state["history"] = (
             state["history"] + [{"event": action, "alias": alias, "time": int(time.time())}]
         )[-60:]
         atomic_json(self.path, state)
+        if retire:
+            self.cleanup_retired(state)
 
     def sweep(self, state):
         now = time.time()
@@ -160,10 +226,31 @@ class SecretManager:
             if lease["expires"] <= now:
                 del state["leases"][key]
         for key, row in list(self.pending.items()):
-            if row["expires"] <= now or (
-                row["status"] == "approved" and key not in state["leases"]
+            if (
+                row.get("epoch") != state.get("env_epoch", 0)
+                or row["expires"] <= now
+                or (
+                    row["status"] == "stored"
+                    and row["version"] != state["saved"].get(row["alias"], {}).get("ref")
+                )
+                or (row["status"] == "approved" and key not in state["leases"])
             ):
                 self.pending.pop(key)
+            elif row["status"] == "pending" and row["action"] in ("request", "revoke"):
+                saved = state["saved"].get(row["alias"])
+                if row["version"] != (saved["ref"] if saved else None) or (
+                    not saved and row.get("absence") != absence(state, row["alias"])
+                ):
+                    row["status"] = "conflict"
+                    continue
+                if not saved or not state["enabled"] or row["action"] == "revoke":
+                    continue
+                if not matches(row, saved):
+                    row["status"] = "conflict"
+                elif not usable(saved):
+                    row["status"] = "expired"
+                elif saved["mode"] in ("project", "store"):
+                    row["status"] = "stored"
 
     def watch(self):
         while not self.stopped.wait(2):
@@ -230,6 +317,7 @@ class SecretManager:
                 )
             elif "mode" in args or "target" in args:
                 secret_use.validate_target(args["kind"], mode, args.get("target", ""))
+            require(mode != "store" or "lifetime" not in args)
             require(mode != "project" or ("env" in args and "lifetime" not in args))
             bindings(args, args["kind"], self.hub.project)
             require(args.get("lifetime", "once") in tuple(DURATIONS))
@@ -277,22 +365,22 @@ class SecretManager:
                     "Project omits target and lifetime. Stop at pending. No chat secrets.",
                 }
             if opening:
-                require(len(self.pending) < 32)
                 saved = state["saved"].get(args.get("alias"))
                 if saved and action == "request" and enabled:
                     require(args["kind"] == saved["kind"])
-                    if any(
-                        k in args and args[k] != saved.get(k)
-                        for k in ("mode", "target", "expires_at")
-                    ):
+                    if not matches(args, saved):
                         return {
                             "status": "conflict",
-                            "instructions": "Target conflict. Stop for owner review.",
+                            "instructions": (
+                                "Target or binding conflict. Stop for owner review. "
+                                "For a new variable mapping, use hub_environment prepare "
+                                "with bindings."
+                            ),
                         }
-                    if saved["mode"] == "project":
+                    if saved["mode"] in ("project", "store"):
                         return {
                             "status": "stored" if usable(saved) else "expired",
-                            "instructions": "Project only. Use hub_environment prepare.",
+                            "instructions": "Stored. Use hub_environment prepare in project.",
                         }
                     if not usable(saved):
                         return {
@@ -312,18 +400,21 @@ class SecretManager:
                             return {
                                 "status": "pending",
                                 "request_id": pending["receipt"],
-                                "instructions": "Wait for owner review.",
+                                "instructions": "Wait for owner review." + review_hint(local),
                             }
+                reserve_request(self.pending, 32)
                 receipt = secrets.token_urlsafe(32)
                 key = digest(receipt)
                 self.pending[key] = {
                     **args,
                     "proposal": dict(args),
+                    "epoch": state.get("env_epoch", 0),
                     "receipt": receipt,
                     "owner": owner,
                     "expires": int(time.time()) + 600,
                     "status": "pending",
                     "version": saved["ref"] if saved else None,
+                    "absence": absence(state, args.get("alias")),
                 }
                 if self.worker is None:
                     self.worker = threading.Thread(target=self.watch, daemon=True)
@@ -344,7 +435,7 @@ class SecretManager:
                     self.commit(state, "release", alias)
                     return {"status": "released"}
                 require(enabled and row["status"] == "approved" and key in state["leases"])
-                require(state["leases"][key]["mode"] != "project")
+                require(state["leases"][key]["mode"] not in ("project", "store"))
                 grant = state["leases"][key]
                 if grant["once"]:
                     self.pending.pop(key)
@@ -355,23 +446,16 @@ class SecretManager:
                 except Exception:
                     raise RpcError(-32045, "OS 저장소에서 비밀을 열 수 없습니다.") from None
         if opening:
-            opened = False
-            if local:
-                try:
-                    opened = self.hub.agent_panels.open(self.hub.profile_id, view="secrets")[
-                        "browser_opened"
-                    ]
-                except Exception:
-                    pass
+            opened = open_review(self.hub, local)
             return {
                 "request_id": receipt,
                 "status": "pending",
                 "browser_opened": opened,
                 "instructions": "Wait for owner in 비밀 관리 in this Hub process. "
                 "Do not paste credentials. Poll status after approval. "
-                "Stored means project only. Do not call use. "
+                "Stored means saved without a check grant. Do not call use. "
                 "If approved, call use with request_id only for an authorized check. "
-                "Release when done. Never retry a denial.",
+                "Release when done. Never retry a denial." + review_hint(local),
             }
         try:
             outcome = secret_use.use(grant["mode"], grant["target"], grant["kind"], values)
@@ -394,7 +478,12 @@ class SecretManager:
             state = self.state()
             self.sweep(state)
             return {
-                **state,
+                **{
+                    k: v
+                    for k, v in state.items()
+                    if k not in ("retired", "revocations", "revocation_epoch")
+                },
+                "cleanup_pending": len(state.get("retired", [])),
                 "expired": [name for name, item in state["saved"].items() if not usable(item)],
                 "profile": self.hub.profile_id,
                 "storage": SystemVault().name or "temporary",
@@ -420,6 +509,8 @@ class SecretManager:
             state = self.state()
             self.sweep(state)
             action = body.get("action")
+            if action == "cleanup_retired":
+                return {"ok": True, "cleanup_pending": self.cleanup_retired(state)}
             require(
                 action
                 in {
@@ -458,8 +549,7 @@ class SecretManager:
                 queue.remove(item)
                 if not queue:
                     del state["rotations"][alias]
-                self.commit(state, action, alias)
-                self.store(item["ref"]).save({})
+                self.commit(state, action, alias, retire=[item])
                 return {"ok": True}
             if action in ("enable", "disable", "clear"):
                 if action != "clear":
@@ -477,6 +567,12 @@ class SecretManager:
             elif action == "revoke":
                 require(old and old["ref"] == (row["version"] if row else body.get("version")))
                 del state["saved"][alias]
+                # Remember a create/delete cycle even after the original alias disappears.
+                revocations = state.setdefault("revocations", {})
+                if len(revocations) >= 512:
+                    revocations.clear()
+                    state["revocation_epoch"] = secrets.token_hex(16)
+                revocations[alias] = secrets.token_hex(16)
                 self.invalidate(state, alias)
             elif action in ("request", "save", "schedule"):
                 require(state["enabled"] and re.fullmatch(LABEL["pattern"], alias))
@@ -491,7 +587,7 @@ class SecretManager:
                     require(kind == old["kind"] and usable(old))
                     data = old
                 else:
-                    mode, target = body.get("mode"), body.get("target")
+                    mode, target = body.get("mode"), body.get("target", "")
                     values = body.get("values")
                     try:
                         secret_use.validate(kind, values, mode, target)
@@ -503,8 +599,9 @@ class SecretManager:
                         "target": target,
                         **timing(body, action == "schedule"),
                     }
-                    if mode == "project":
-                        require(self.hub.project and (not row or body.get("remember") is True))
+                    if mode in ("store", "project"):
+                        require(mode == "store" or self.hub.project)
+                        require(not row or body.get("remember") is True)
                     data.update(bindings(body, kind, self.hub.project))
                     if old and action == "schedule":
                         data.update({k: old[k] for k in ("env", "preset") if k in old})
@@ -515,7 +612,7 @@ class SecretManager:
                             and all(v["starts_at"] != data["starts_at"] for v in queue)
                         )
                 if row and old:
-                    require(old["mode"] != "project")
+                    require(old["mode"] not in ("project", "store"))
                     require(
                         all(
                             k not in row or row[k] == old.get(k)
@@ -544,7 +641,7 @@ class SecretManager:
                     else:
                         self.invalidate(state, alias)
                         state["saved"][alias] = data
-                if row and data["mode"] == "project":
+                if row and data["mode"] in ("project", "store"):
                     row.update(status="stored", version=data["ref"])
                 elif row:
                     expiry = int(time.time()) + DURATIONS[lifetime]
@@ -565,7 +662,8 @@ class SecretManager:
             if old and action in ("save", "revoke"):
                 state.get("rotations", {}).pop(alias, None)
             try:
-                self.commit(state, action, alias)
+                retired = [old, *queue] if old and action in ("save", "revoke") else []
+                self.commit(state, action, alias, retire=retired)
             except Exception:
                 if row:
                     self.pending.pop(key, None)
@@ -573,10 +671,11 @@ class SecretManager:
                     self.store(data["ref"]).save({})
                 raise
             if row and action != "request":
-                self.pending[key] = {**row, "status": "completed"}
-            if old and action in ("save", "revoke"):
-                for item in [old, *queue]:
-                    self.store(item["ref"]).save({})
+                self.pending[key] = {
+                    **row,
+                    "status": "completed",
+                    "epoch": state.get("env_epoch", 0),
+                }
             return {"ok": True}
 
     def invalidate(self, state, alias):

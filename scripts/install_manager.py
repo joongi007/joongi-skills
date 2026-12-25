@@ -6,12 +6,14 @@ from __future__ import annotations
 import argparse
 import contextlib
 import copy
+import errno
 import gzip
 import hashlib
 import io
 import json
 import os
 import re
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -21,7 +23,8 @@ import tempfile
 import urllib.request
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 AGENTS = {
     "claude": (".claude", ".claude/skills"),
@@ -31,14 +34,45 @@ AGENTS = {
     "gemini": (".gemini", ".gemini/skills"),
     "opencode": (".config/opencode", ".config/opencode/skills"),
 }
-EXCLUDED = {"__pycache__", "node_modules", ".git", ".venv", ".DS_Store"}
 MCP_NAME = "joongi-hub"
 TOML_START = "# BEGIN joongi-skills managed MCP\n"
 TOML_END = "# END joongi-skills managed MCP\n"
 
 
+def occupied_codex_key(text):
+    """Handle dotted TOML keys and inline tables on Python 3.10 without a TOML dependency."""
+    servers = False
+    for raw in text.splitlines():
+        line = raw.split("#", 1)[0].strip()
+        if not line:
+            continue
+        key = re.sub(r"""[\s"']""", "", line.partition("=")[0])
+        if key.startswith("["):
+            path = key.strip("[]")
+            servers = path == "mcp_servers"
+            if path == "mcp_servers.joongi-hub" or path.startswith("mcp_servers.joongi-hub."):
+                return True
+        elif (
+            key == "mcp_servers"
+            or key == "mcp_servers.joongi-hub"
+            or key.startswith("mcp_servers.joongi-hub.")
+            or (servers and key.partition(".")[0] == "joongi-hub")
+        ):
+            return True
+    return False
+
+
 class InstallError(Exception):
     """A conflict that must be resolved without replacing user-owned content."""
+
+
+class RollbackError(InstallError):
+    """Report local recovery locations only to a user running the installer directly."""
+
+    notice = (
+        "자동 복구를 완료하지 못했습니다. 다시 설치하기 전에 대상 폴더의 "
+        ".joongi-backup-*/original과 현재 파일을 확인하세요."
+    )
 
 
 def jsonc_clean(text: str, trailing_commas: bool = True) -> str:
@@ -189,24 +223,101 @@ def tree_files(root: Path) -> dict[str, str]:
     return result
 
 
+# Older updaters copy only this module and verify_release.py into runtime/scripts.
+EXCLUDED = {
+    "__pycache__",
+    "node_modules",
+    "venv",
+    "thumbs.db",
+    "build",
+    "dist",
+    "_site",
+    "_release",
+}
+PRIVATE_SUFFIXES = {
+    ".pyc",
+    ".pyo",
+    ".pem",
+    ".key",
+    ".p12",
+    ".pfx",
+    ".jks",
+    ".keystore",
+    *(
+        ext + sidecar
+        for ext in (".db", ".db3", ".sqlite", ".sqlite3")
+        for sidecar in ("", "-wal", "-shm", "-journal")
+    ),
+    ".log",
+    ".bak",
+    ".tmp",
+    ".orig",
+    ".swp",
+}
+
+
+def public_file(path: Path, *, directory=False, repository=False) -> bool:
+    """Use paths relative to the public root. Its own parent may be ~/.local."""
+    if path.is_absolute():
+        return False
+    if repository and path.as_posix() in {".gitattributes", "prompts/.gitkeep"}:
+        return True
+    for i, part in enumerate(path.parts):
+        if part in {"", ".", ".."} or any(c in part for c in "\r\n\\"):
+            return False
+        if part.startswith("."):
+            if (
+                repository
+                and i == 0
+                and part in {".github", ".gitignore", ".code-review-graphignore"}
+            ):
+                continue
+            if part != ".env.example" or directory or i != len(path.parts) - 1:
+                return False
+        if part.casefold() in EXCLUDED or PRIVATE_SUFFIXES.intersection(
+            Path(part.casefold()).suffixes
+        ):
+            return False
+    return True
+
+
+def public_files(root: Path, *, reject_links=False):
+    """Enumerate regular files without traversing local caches or linked directories."""
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f"Expected a source directory: {root}")
+
+    def failed(error):
+        raise error
+
+    for parent, dirs, names in os.walk(root, onerror=failed):
+        directory = Path(parent)
+        for name in dirs.copy() + names:
+            path = directory / name
+            is_dir = name in dirs
+            relative = path.relative_to(root)
+            if not public_file(relative, directory=is_dir):
+                if is_dir:
+                    dirs.remove(name)
+                continue
+            if path.is_symlink():
+                if reject_links:
+                    raise ValueError(f"Source contains a symlink: {path}")
+                if is_dir:
+                    dirs.remove(name)
+            elif not is_dir and path.is_file():
+                yield relative
+
+
 def copy_tree(source: Path, target: Path) -> None:
     """Exclude runtime junk while refusing symlinks from an install source."""
-    if source.is_symlink():
-        raise InstallError(f"Source contains a symlink: {source}")
     target.mkdir(parents=True)
-    for path in sorted(source.rglob("*")):
-        relative = path.relative_to(source)
-        if any(part in EXCLUDED for part in relative.parts):
-            continue
-        if path.suffix in {".pyc", ".pyo"}:
-            continue
-        if path.is_symlink():
-            raise InstallError(f"Source contains a symlink: {path}")
-        destination = target / relative
-        if path.is_dir():
-            destination.mkdir(exist_ok=True)
-        elif path.is_file():
-            shutil.copy2(path, destination)
+    try:
+        for relative in public_files(source, reject_links=True):
+            destination = target / relative
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / relative, destination)
+    except ValueError as exc:
+        raise InstallError(str(exc)) from exc
 
 
 def download_bundle(base: str, target: Path, *, expected=None) -> Path:
@@ -354,6 +465,8 @@ class Installer:
         self.messages: list[str] = []
         self.operations: list[tuple[Path, bytes | Path | None, dict | None]] = []
         self.config_baselines: dict[Path, bytes | None] = {}
+        self.path_baselines: dict[Path, dict | None] = {}
+        self.updating = False
         self._check_state_path(self.manifest_path)
         self.original_manifest = (
             self.manifest_path.read_bytes() if self.manifest_path.exists() else None
@@ -395,13 +508,36 @@ class Installer:
         self._check_path(path)
         return path.relative_to(self.home).as_posix()
 
-    def _managed_matches(self, path: Path, entry: dict) -> bool:
+    def _managed_matches(self, path: Path, entry: dict, *, runtime=False) -> bool:
         self._check_path(path)
         if entry["kind"] == "tree":
-            return path.is_dir() and tree_files(path) == entry["files"]
+            if not path.is_dir():
+                return False
+            actual = tree_files(path)
+            if runtime or path == self.runtime:
+                # Older UI-generated commands wrote bytecode for managed Python files.
+                for name in list(actual):
+                    match = re.fullmatch(
+                        r"(.*/)?__pycache__/([^/]+)\.(?:cpython|pypy)-[0-9]+(?:\.opt-[12])?\.pyc",
+                        name,
+                    )
+                    if match and (match[1] or "") + match[2] + ".py" in entry["files"]:
+                        actual.pop(name)
+            return actual == entry["files"]
         return path.is_file() and digest(path.read_bytes()) == entry["sha256"]
 
-    def _stage(self, path: Path, value: bytes | Path, kind: str) -> None:
+    def stage_removal(self, path: Path) -> None:
+        key = self._key(path)
+        previous = self.manifest["entries"].get(key)
+        if path.exists() and (not previous or not self._managed_matches(path, previous)):
+            raise InstallError(f"Preserved unowned or locally changed path: {path}")
+        self.path_baselines[path] = previous if path.exists() else None
+        self.operations.append((path, None, None))
+        self.manifest["entries"].pop(key, None)
+        self.manifest.get("skill_pins", {}).pop(key, None)
+        self.manifest.get("skill_versions", {}).pop(key, None)
+
+    def _stage(self, path: Path, value: bytes | Path, kind: str) -> dict:
         key = self._key(path)
         previous = self.manifest["entries"].get(key)
         if path.exists() and (previous is None or not self._managed_matches(path, previous)):
@@ -420,8 +556,10 @@ class Installer:
             if kind == "tree"
             else {"kind": kind, "sha256": digest(value)}
         )
+        self.path_baselines[path] = previous if path.exists() else None
         self.operations.append((path, value, entry))
         self.messages.append(f"{'Would install' if self.dry_run else 'Install'} {path}")
+        return entry
 
     def detect(self) -> list[str]:
         return [name for name, (directory, _) in AGENTS.items() if (self.home / directory).is_dir()]
@@ -429,6 +567,27 @@ class Installer:
     def hub_installed(self) -> bool:
         filename = "joongi-hub.cmd" if os.name == "nt" else "joongi-hub"
         return self._key(self.bin_dir / filename) in self.manifest["entries"]
+
+    def registration_matches(self, agent):
+        old = self.manifest.get("configs", {}).get(agent)
+        if not old:
+            return False
+        path = self.home / old["path"]
+        self._check_path(path)
+        if not path.is_file():
+            return False
+        content = path.read_bytes()
+        self.config_baselines[path] = content
+        try:
+            original = content.decode("utf-8")
+            if "block" in old:
+                return original.count(old["block"]) == 1 and not occupied_codex_key(
+                    original.replace(old["block"], "", 1)
+                )
+            data = jsonc_data(original) if old.get("jsonc") else json.loads(original)
+            return data.get(old.get("container", "mcpServers"), {}).get(MCP_NAME) == old["value"]
+        except (AttributeError, ValueError):
+            return False
 
     def _config(self, agent: str, launcher: Path) -> None:
         from joongi_hub.connections import agent_value
@@ -445,13 +604,13 @@ class Installer:
             self.config_baselines[path] = path.read_bytes() if path.exists() else None
             original = (self.config_baselines[path] or b"").decode("utf-8")
             old = self.manifest.get("configs", {}).get(agent)
-            if old:
-                if old["block"] not in original:
-                    raise InstallError(f"Preserved modified MCP registration: {path}")
+            if old and old["block"] in original:
                 original = original.replace(old["block"], "", 1)
-            elif re.search(
-                r"^\s*(?:mcp_servers\s*=|\[[^\n]*mcp_servers[^\n]*joongi-hub)", original, re.M
+            elif old and (
+                self.updating or TOML_START.strip() in original or TOML_END.strip() in original
             ):
+                raise InstallError(f"Preserved modified MCP registration: {path}")
+            if occupied_codex_key(original):
                 raise InstallError(f"MCP name already exists: {path}")
             block = (
                 TOML_START
@@ -549,6 +708,41 @@ class Installer:
         self.manifest.setdefault("configs", {})[agent] = entry
         self.messages.append(f"Register MCP for {agent}: {path}")
 
+    def _migrate_skill_choices(self):
+        """Recover per-agent choices from the previous release's ownership record."""
+        if self.manifest.get("skill_selection_version"):
+            return
+        self.manifest["skill_selection_version"] = 1
+        if self.external_state:
+            return
+        from joongi_hub.skill_categories import builtin_categories
+
+        owned = self.manifest["entries"]
+        previous = owned.get(self._key(self.runtime), {}).get("files", {})
+        names = {p.split("/")[1] for p in previous if re.fullmatch(r"skills/[^/]+/SKILL\.md", p)}
+        agents = set(self.manifest.get("agents", ())) & AGENTS.keys()
+        if not names or not agents:
+            return
+        chosen = self.manifest.get("skill_names", ())
+        excluded = set(self.manifest.get("excluded_categories", ()))
+        defaults = {
+            name
+            for name in names
+            if (not chosen or name in chosen)
+            and not excluded.intersection(builtin_categories(name))
+        }
+        keys = {
+            AGENTS[agent][1] + "/" + name: name in defaults for agent in agents for name in names
+        }
+        if defaults and not owned.keys() & keys.keys() and self.hub_installed():
+            self.manifest["native_skills_disabled"] = True
+            self.messages.append("Preserved an installation without native skill copies.")
+            return
+        overrides = self.manifest.setdefault("skill_overrides", {})
+        for key, default in keys.items():
+            if (key in owned) != default:
+                overrides.setdefault(key, key in owned)
+
     def install(
         self,
         agents: list[str] | None = None,
@@ -562,6 +756,7 @@ class Installer:
     ) -> None:
         from joongi_hub.skill_categories import CATEGORIES, builtin_categories
 
+        self._migrate_skill_choices()
         saved = [] if reset_skill_selection else self.manifest.get("excluded_categories", [])
         incoming = [] if exclude_categories is None else exclude_categories
         if (
@@ -599,6 +794,12 @@ class Installer:
             self.manifest.pop("skill_names", None)
         chosen = set(self.manifest.get("skill_names", ()))
         keep_hub = skills_only and self.hub_installed()
+        if not skills_only and not self.hub_installed():
+            self.manifest["install_id"] = secrets.token_hex(16)
+        if reset_skill_selection:
+            self.manifest.pop("skill_overrides", None)
+        if not self.updating or skills_only or skill_names or reset_skill_selection:
+            self.manifest.pop("native_skills_disabled", None)
         self.manifest["skills_only"] = skills_only and not keep_hub
         # Keep staged files alive through apply; nothing is written to home during preflight.
         with tempfile.TemporaryDirectory(
@@ -618,12 +819,16 @@ class Installer:
                         dependency = Path(__file__).resolve().parents[1] / "joongi_hub" / filename
                     shutil.copy2(dependency, runtime / "joongi_hub" / filename)
             (runtime / "scripts").mkdir()
+            if (self.source / "scripts").is_symlink():
+                raise InstallError("Installer helpers cannot be symlinks")
             manager_source = self.source / "scripts/install_manager.py"
+            verifier = self.source / "scripts/verify_release.py"
+            if manager_source.is_symlink() or verifier.is_symlink():
+                raise InstallError("Installer helpers cannot be symlinks")
             shutil.copy2(
                 manager_source if manager_source.is_file() else Path(__file__),
                 runtime / "scripts/install_manager.py",
             )
-            verifier = self.source / "scripts/verify_release.py"
             if not verifier.is_file():
                 verifier = Path(__file__).with_name("verify_release.py")
             shutil.copy2(verifier, runtime / "scripts/verify_release.py")
@@ -701,6 +906,11 @@ class Installer:
                 self._stage(hub, hub_script.encode(), "file")
             if not keep_hub:
                 self._stage(manager, manager_script.encode(), "file")
+            version = (
+                (runtime / "VERSION").read_text(encoding="utf-8").strip()
+                if (runtime / "VERSION").is_file()
+                else "local"
+            )
             accepted = []
             for agent in selected:
                 before = copy.deepcopy(self.manifest)
@@ -708,18 +918,43 @@ class Installer:
                 count, messages = len(self.operations), len(self.messages)
                 try:
                     self._check_path(self.home / AGENTS[agent][0])
+                    known = agent in self.manifest.get("configs", {})
+                    if (
+                        self.updating
+                        and not skills_only
+                        and known
+                        and not self.registration_matches(agent)
+                    ):
+                        raise InstallError(f"Preserved removed or modified registration: {agent}")
                     target = self.home / AGENTS[agent][1]
                     current_skills = set()
+                    overrides = self.manifest.get("skill_overrides", {})
                     for skill in sorted((runtime / "skills").iterdir()):
                         if skill.is_dir() and (skill / "SKILL.md").is_file():
-                            if chosen and skill.name not in chosen:
+                            key = AGENTS[agent][1] + "/" + skill.name
+                            categories = builtin_categories(skill.name)
+                            if set(incoming).intersection(categories) or (
+                                skill_names and skill.name in skill_names
+                            ):
+                                overrides.pop(key, None)
+                            default = not self.manifest.get("native_skills_disabled") and (
+                                not chosen or skill.name in chosen
+                            )
+                            if not overrides.get(key, default):
                                 continue
-                            if excluded.intersection(builtin_categories(skill.name)):
+                            if not overrides.get(key) and excluded.intersection(categories):
                                 self.messages.append(
                                     f"Skip excluded skill for {agent}: {skill.name}"
                                 )
                                 continue
-                            self._stage(target / skill.name, skill, "tree")
+                            entry = self._stage(target / skill.name, skill, "tree")
+                            if not self.manifest.get("skill_pins", {}).get(key):
+                                self.manifest.setdefault("skill_versions", {})[key] = {
+                                    "version": version,
+                                    "digest": digest(
+                                        json.dumps(entry["files"], sort_keys=True).encode()
+                                    ),
+                                }
                             current_skills.add(skill.name)
                     prefix = AGENTS[agent][1] + "/"
                     for key, entry in list(self.manifest["entries"].items()):
@@ -742,8 +977,7 @@ class Installer:
                                 else "retired"
                             )
                             if not stale.exists() or self._managed_matches(stale, entry):
-                                self.operations.append((stale, None, None))
-                                del self.manifest["entries"][key]
+                                self.stage_removal(stale)
                                 self.messages.append(f"Remove {reason} skill: {stale}")
                             else:
                                 self.messages.append(
@@ -771,23 +1005,29 @@ class Installer:
                     accepted.append(agent)
             selected = accepted
             self.manifest["agents"] = sorted(set(self.manifest.get("agents", [])) | set(selected))
-            if not selected:
+            skipped = self.manifest.setdefault("skipped_agents", {})
+            for agent in selected:
+                skipped.pop(agent, None)
+            skipped.update(self.skipped)
+            if not selected and not self.skipped:
                 self.messages.append(
                     "No existing agents detected. Rerun install after adding an agent."
                 )
-            self._apply()
+            self._apply(record_source=not keep_hub)
 
     def uninstall(self, *, skills_only: bool = False) -> None:
         keep_hub = skills_only and self.hub_installed()
+        if keep_hub:
+            self.manifest["native_skills_disabled"] = True
+            self.manifest.pop("skill_overrides", None)
         for key, entry in list(self.manifest["entries"].items()):
             if keep_hub and not any(key.startswith(folder + "/") for _, folder in AGENTS.values()):
                 continue
             path = self.home / key
             if not path.exists():
-                del self.manifest["entries"][key]
+                self.stage_removal(path)
             elif self._managed_matches(path, entry):
-                self.operations.append((path, None, None))
-                del self.manifest["entries"][key]
+                self.stage_removal(path)
                 self.messages.append(f"Remove {path}")
             else:
                 self.messages.append(f"Preserve locally changed path: {path}")
@@ -827,9 +1067,81 @@ class Installer:
             or any(key.startswith(AGENTS[name][1] + "/") for key in self.manifest["entries"])
         ]
         if not self.manifest["entries"] and not self.manifest.get("configs"):
-            self.manifest.pop("skills_only", None)
-            self.manifest.pop("skill_names", None)
+            for field in (
+                "skills_only",
+                "skill_names",
+                "download_base",
+                "source",
+                "release_revision",
+                "wsl_backend",
+                "install_id",
+                "skill_overrides",
+                "skill_selection_version",
+                "skipped_agents",
+                "native_skills_disabled",
+                "skill_pins",
+                "skill_versions",
+                "excluded_categories",
+            ):
+                self.manifest.pop(field, None)
         self._apply(record_source=False)
+
+    def _check_manifest(self):
+        self._check_state_path(self.manifest_path)
+        current = self.manifest_path.read_bytes() if self.manifest_path.exists() else None
+        if current != self.original_manifest:
+            raise InstallError("Installation changed during planning; rerun the command")
+
+    def _check_baseline(self, path, backup=None):
+        actual = backup or path
+        self._check_path(actual)
+        if path in self.config_baselines:
+            current = actual.read_bytes() if actual.exists() else None
+            if current != self.config_baselines[path]:
+                raise InstallError(f"Agent settings changed during planning; rerun: {path}")
+        else:
+            expected = self.path_baselines[path]
+            if (expected is None and actual.exists()) or (
+                expected is not None
+                and not self._managed_matches(actual, expected, runtime=path == self.runtime)
+            ):
+                raise InstallError(f"Managed path changed during planning; rerun: {path}")
+
+    @staticmethod
+    def _move_new(source: Path, target: Path) -> None:
+        # A concurrent editor can save to the original path after we moved it aside.
+        if os.name == "nt" or source.is_dir():
+            source.rename(target)
+            return
+        try:
+            os.link(source, target)
+        except OSError as error:
+            if error.errno not in {errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS}:
+                raise
+            mode = source.stat().st_mode & 0o700
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
+            with os.fdopen(fd, "wb") as out, source.open("rb") as original:
+                shutil.copyfileobj(original, out)
+        source.unlink()
+
+    def _rollback(self, applied):
+        failures = []
+        for path, backup, written in reversed(applied):
+            try:
+                self._check_path(path)
+                if path.exists():
+                    if not written or not self._managed_matches(path, written):
+                        raise InstallError("Destination changed during installation")
+                    if path.is_dir():
+                        shutil.rmtree(path)
+                    else:
+                        path.unlink()
+                if backup:
+                    self._move_new(backup, path)
+            except (InstallError, OSError) as error:
+                # Keep each unrestored original even if another path can be restored.
+                failures.append(f"{path} (backup: {backup}, {type(error).__name__})")
+        return failures
 
     def _apply(self, *, record_source: bool = True) -> None:
         if self.dry_run:
@@ -842,37 +1154,43 @@ class Installer:
         except FileExistsError as error:
             raise InstallError(f"Another installer is running; inspect {lock}") from error
         os.close(descriptor)
-        applied: list[tuple[Path, Path | None]] = []
+        applied: list[tuple[Path, Path | None, dict | None]] = []
+        committed = False
         try:
-            self._check_state_path(self.manifest_path)
-            current_manifest = (
-                self.manifest_path.read_bytes() if self.manifest_path.exists() else None
-            )
-            if current_manifest != self.original_manifest:
-                raise InstallError("Installation changed during planning; rerun the command")
-            for path, expected in self.config_baselines.items():
-                self._check_path(path)
-                current = path.read_bytes() if path.exists() else None
-                if current != expected:
-                    raise InstallError(f"Agent settings changed during planning; rerun: {path}")
+            self._check_manifest()
+            for path in self.config_baselines:
+                self._check_baseline(path)
+            for path, _, _ in self.operations:
+                if path not in self.config_baselines:
+                    self._check_baseline(path)
             for path, value, entry in self.operations:
                 self._check_path(path)
                 path.parent.mkdir(parents=True, exist_ok=True)
-                backup = None
-                if path.exists():
-                    backup = (
-                        Path(tempfile.mkdtemp(prefix=".joongi-backup-", dir=path.parent))
-                        / "original"
-                    )
-                    path.rename(backup)
-                applied.append((path, backup))
-                if isinstance(value, Path):
-                    shutil.copytree(value, path)
-                elif isinstance(value, bytes):
-                    path.write_bytes(value)
-                    path.chmod(0o700 if path.parent == self.bin_dir else 0o600)
-                if entry:
-                    self.manifest["entries"][self._key(path)] = entry
+                with tempfile.TemporaryDirectory(prefix=".joongi-stage-", dir=path.parent) as tmp:
+                    staged = Path(tmp) / path.name
+                    written = entry
+                    if isinstance(value, Path):
+                        shutil.copytree(value, staged)
+                    elif isinstance(value, bytes):
+                        staged.write_bytes(value)
+                        staged.chmod(0o700 if path.parent == self.bin_dir else 0o600)
+                        written = {"kind": "file", "sha256": digest(value)}
+                    self._check_baseline(path)
+                    backup = None
+                    if path.exists():
+                        folder = tempfile.mkdtemp(
+                            prefix=".joongi-backup-", suffix="-" + path.name, dir=path.parent
+                        )
+                        backup = Path(folder) / "original"
+                        path.rename(backup)
+                    applied.append((path, backup, None))
+                    if backup:
+                        self._check_baseline(path, backup)
+                    if value is not None:
+                        self._move_new(staged, path)
+                        applied[-1] = (path, backup, written)
+                    if entry:
+                        self.manifest["entries"][self._key(path)] = entry
             if self.health_check:
                 self.health_check(self)
             if record_source:
@@ -880,29 +1198,49 @@ class Installer:
                     self.runtime if self.manifest.get("release_revision") else self.source
                 )
             content = json.dumps(self.manifest, ensure_ascii=False, indent=2) + "\n"
-            staged = self.state / "installation.json.tmp"
-            self._check_state_path(staged)
-            staged.write_text(content, encoding="utf-8")
-            staged.chmod(0o600)
-            staged.replace(self.manifest_path)
-        except BaseException:
-            for path, backup in reversed(applied):
-                if path.is_dir():
-                    shutil.rmtree(path)
-                elif path.exists():
-                    path.unlink()
-                if backup:
-                    backup.rename(path)
+            with tempfile.TemporaryDirectory(
+                prefix=".joongi-record-", dir=self.state, ignore_cleanup_errors=True
+            ) as tmp:
+                staged = Path(tmp) / "installation.json"
+                staged.write_text(content, encoding="utf-8")
+                staged.chmod(0o600)
+                # An editor may have kept a handle to the original file after the rename.
+                for path, backup, written in applied:
+                    if backup:
+                        self._check_baseline(path, backup)
+                    self._check_path(path)
+                    if written and not self._managed_matches(path, written):
+                        raise InstallError(f"Installed path changed during verification: {path}")
+                    if not written and path.exists():
+                        raise InstallError(
+                            f"Removed path was recreated during verification: {path}"
+                        )
+                self._check_manifest()
+                staged.replace(self.manifest_path)
+            committed = True
+        except BaseException as cause:
+            failures = self._rollback(applied)
+            if failures:
+                raise RollbackError(RollbackError.notice + "\n" + "\n".join(failures)) from cause
             raise
         finally:
-            for _, backup in applied:
-                if backup and backup.parent.exists():
-                    shutil.rmtree(backup.parent)
+            for _, backup, _ in applied:
+                if backup:
+                    try:
+                        if committed:
+                            shutil.rmtree(backup.parent)
+                        else:
+                            # rmdir cannot discard an original left after a failed restore.
+                            backup.parent.rmdir()
+                    except OSError:
+                        self.messages.append(f"Inspect retained backup: {backup}")
             lock.unlink(missing_ok=True)
 
     def status(self) -> dict:
         return {
             "detected_agents": self.detect(),
+            "skipped_agents": self.manifest.get("skipped_agents", {}),
+            "native_skills_disabled": self.manifest.get("native_skills_disabled", False),
             "installed_agents": self.manifest.get("agents", []),
             "excluded_categories": self.manifest.get("excluded_categories", []),
             "skill_names": self.manifest.get("skill_names", []),
@@ -949,7 +1287,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--reset-skill-selection",
         action="store_true",
-        help="Clear saved native skill exclusions before applying --exclude-category",
+        help="Reset saved skill names, category exclusions and per-agent choices before selection",
     )
     parser.add_argument(
         "--all", action="store_true", help="Explicitly install to every supported agent"
@@ -975,7 +1313,9 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with contextlib.ExitStack() as stack:
             source = args.source or Path(__file__).resolve().parents[1]
-            previous = Installer(args.home, source, args.dry_run).manifest
+            existing = Installer(args.home, source, args.dry_run)
+            previous = existing.manifest
+            installed_command = source.resolve() == existing.runtime and args.source is None
             skills_only = (
                 previous.get("skills_only", False) if args.skills_only is None else args.skills_only
             )
@@ -996,7 +1336,14 @@ def main(argv: list[str] | None = None) -> int:
                 raise InstallError("Hub options require --with-hub")
             download_base = args.download_base
             if (
-                args.action == "update"
+                (
+                    args.action == "update"
+                    or (
+                        args.action == "install"
+                        and installed_command
+                        and not previous.get("download_base")
+                    )
+                )
                 and args.source is None
                 and not download_base
                 and not os.environ.get("JOONGI_INSTALL_DOWNLOAD_BASE")
@@ -1013,18 +1360,35 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 source = download_bundle(download_base, Path(temporary))
             installer = Installer(args.home, source, args.dry_run)
+            installer.updating = args.action == "update"
+            # Ordinary updates preserve the state and skill directories chosen in the Hub.
+            installer.keep_registration = installer.updating and not any(
+                (args.mode, args.url, args.fallback, args.wsl_distribution)
+            )
             if args.wsl_distribution:
                 installer.manifest["wsl_backend"] = discover_wsl_backend(args.wsl_distribution)
             saved_base = download_base or os.environ.get("JOONGI_INSTALL_DOWNLOAD_BASE")
-            if saved_base:
-                installer.manifest["download_base"] = saved_base
-            elif args.source:
-                installer.manifest.pop("download_base", None)
-            if args.action in {"install", "update"} and not skills_only:
-                installer.manifest.pop("release_revision", None)
+            if args.action in {"install", "update"} and not (
+                skills_only and installer.hub_installed()
+            ):
+                reuse_remote = (
+                    installed_command
+                    and source == installer.runtime
+                    and not saved_base
+                    and previous.get("download_base")
+                )
+                if not reuse_remote:
+                    if saved_base:
+                        installer.manifest["download_base"] = saved_base
+                    else:
+                        installer.manifest.pop("download_base", None)
+                    installer.manifest.pop("release_revision", None)
                 marker = source.parent / ".verified-revision"
-                if download_base and marker.is_file():
-                    installer.manifest["release_revision"] = marker.read_text(encoding="ascii")
+                if saved_base and marker.is_file() and not marker.is_symlink():
+                    verified_revision = marker.read_text(encoding="ascii")
+                    if not re.fullmatch("[a-f0-9]{40}", verified_revision):
+                        raise InstallError("Invalid verified release revision")
+                    installer.manifest["release_revision"] = verified_revision
             if args.action == "status":
                 print(json.dumps(installer.status(), ensure_ascii=False, indent=2))
                 return 0
@@ -1106,6 +1470,12 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     if peer:
                         installer.messages.append("Windows: " + json.dumps(peer))
+                        if peer.get("host") == "recovery_required":
+                            print("Windows: " + RollbackError.notice, file=sys.stderr)
+                            return 2
+                        if peer.get("host") == "failed" or "local_conflict" in peer.values():
+                            print("Windows: " + json.dumps(peer), file=sys.stderr)
+                            return 2
                 if not args.dry_run and any(
                     getattr(args, key) is not None for key in ("mode", "url", "fallback")
                 ):
@@ -1140,6 +1510,12 @@ def main(argv: list[str] | None = None) -> int:
                     )
             for message in installer.messages:
                 print(message)
+            if "local_conflict" in installer.skipped.values():
+                print(
+                    "Some agents were skipped. Review local changes before retrying.",
+                    file=sys.stderr,
+                )
+                return 2
         return 0
     except (InstallError, OSError, ValueError, tarfile.TarError, RpcError) as error:
         print(f"Installation stopped: {error}", file=sys.stderr)

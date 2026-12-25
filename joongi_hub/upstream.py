@@ -13,6 +13,7 @@ import time
 from urllib.parse import urlparse
 
 from joongi_hub.errors import RpcError
+from joongi_hub.resources import validate_remote_skills
 
 MODERN = "2026-07-28"
 VERSIONS = [MODERN, "2025-11-25", "2025-06-18"]
@@ -298,6 +299,10 @@ class StdioTransport:
                 self.process.stdout.close()
 
 
+class ExpiredSession(RpcError):
+    """Explicit 404 for a request carrying an established session ID."""
+
+
 class HttpTransport:
     def __init__(self, config, auth=None):
         self.config = config
@@ -307,8 +312,9 @@ class HttpTransport:
 
     def exchange(self, message, raw=None, _retried=False):
         started = time.monotonic()
-        deadline = started + TIMEOUT
-        addresses = validate_url(self.config["url"], timeout=TIMEOUT)
+        timeout = min(TIMEOUT, 2) if raw and raw.get("method") == "DELETE" else TIMEOUT
+        deadline = started + timeout
+        addresses = validate_url(self.config["url"], timeout=timeout)
         parsed = urlparse(self.config["url"])
         headers = {
             "Content-Type": "application/json",
@@ -405,6 +411,8 @@ class HttpTransport:
         response = None
         try:
             path = parsed.path or "/"
+            if parsed.params:
+                path += ";" + parsed.params
             if parsed.query:
                 path += "?" + parsed.query
             connection.request(
@@ -415,6 +423,13 @@ class HttpTransport:
             if connection.sock is not None:
                 sockets.append(connection.sock)
             response = connection.getresponse()
+            if raw is None and self.session and response.status == 404:
+                self.session = None
+                raise ExpiredSession(
+                    -32000,
+                    "MCP session expired. Reconnect with hub_connect "
+                    "and verify the operation status.",
+                )
             self.session = response.headers.get("Mcp-Session-Id", self.session)
             if raw is None and response.status in {401, 403} and self.auth:
                 self.auth.challenge(self.config, response.headers.get("WWW-Authenticate", ""))
@@ -489,7 +504,49 @@ class HttpTransport:
                 sock.close()
 
     def close(self):
-        pass
+        from joongi_hub.local_auth import LocalAuth
+
+        if self.session and isinstance(self.auth, LocalAuth):
+            try:
+                self.exchange(
+                    {},
+                    raw={
+                        "method": "DELETE",
+                        "headers": {
+                            **self.auth.headers(self.config),
+                            "Mcp-Session-Id": self.session,
+                            "MCP-Protocol-Version": self.version,
+                            "Connection": "close",
+                        },
+                    },
+                )
+            except (OSError, RpcError, ValueError):
+                # A stopped local Hub also drops all of its sessions.
+                pass
+            finally:
+                self.session = None
+
+
+def valid_tool_metadata(tool):
+    meta = tool.get("_meta", {})
+    execution = tool.get("execution", {})
+    if (
+        not isinstance(meta, dict)
+        or not isinstance(execution, dict)
+        or not isinstance(execution.get("taskSupport", ""), str)
+        or not isinstance(tool.get("inputSchema", {}), dict)
+    ):
+        return False
+    ui = meta.get("ui", {})
+    if not isinstance(ui, dict):
+        return False
+    visibility = ui.get("visibility", [])
+    return (
+        isinstance(visibility, list)
+        and all(isinstance(item, str) for item in visibility)
+        and isinstance(ui.get("resourceUri", ""), str)
+        and isinstance(meta.get("ui/resourceUri", ""), str)
+    )
 
 
 class Upstream:
@@ -529,7 +586,11 @@ class Upstream:
             if self.auth and hasattr(self.auth, "secret_values")
             else []
         )
-        response = self.transport.exchange(message)
+        try:
+            response = self.transport.exchange(message)
+        except ExpiredSession:
+            self.close()
+            raise
         if notification:
             return {}
         if self.auth and hasattr(self.auth, "secret_values"):
@@ -608,6 +669,10 @@ class Upstream:
                         self.transport.version = self.version
                     self.capabilities = result.get("capabilities", {})
                     self._send("notifications/initialized", notification=True)
+                if not isinstance(self.capabilities, dict) or not isinstance(
+                    self.capabilities.get("extensions", {}), dict
+                ):
+                    raise RpcError(-32000, "Invalid upstream capabilities")
                 self.tools = (
                     self._list("tools/list", "tools") if "tools" in self.capabilities else []
                 )
@@ -623,17 +688,37 @@ class Upstream:
         seen = set()
         for _ in range(100):
             result = self._send(method, {"cursor": cursor} if cursor else {})
-            items.extend(result.get(key, []))
+            page = result.get(key)
+            if not isinstance(page, list) or not all(isinstance(item, dict) for item in page):
+                raise RpcError(-32000, "Invalid upstream list")
+            if key in {"tools", "prompts"} and any(
+                not isinstance(item.get("name"), str)
+                or not item["name"]
+                or not isinstance(item.get("description", ""), str)
+                or (key == "tools" and not valid_tool_metadata(item))
+                for item in page
+            ):
+                raise RpcError(-32000, "Invalid upstream tool or prompt")
+            if key == "resources" and any(not isinstance(item.get("uri"), str) for item in page):
+                raise RpcError(-32000, "Invalid upstream resource")
+            items.extend(page)
             cursor = result.get("nextCursor")
             if not cursor:
+                if key == "skills":
+                    validate_remote_skills(items)
                 return items
-            if cursor in seen:
+            if not isinstance(cursor, str) or cursor in seen:
                 break
             seen.add(cursor)
         raise RpcError(-32000, "Upstream pagination exceeded limit")
 
     def request(self, method, params=None):
         with self.lock:
+            if (
+                method in {"resources/read", "resources/directory/read", "skills/get"}
+                and not self.version
+            ):
+                raise RpcError(-32602, "Reconnect to rediscover this resource")
             self.connect()
             try:
                 return self._send(method, params)
@@ -654,14 +739,26 @@ class Upstream:
                 and self.transport.process.poll() is not None
             ):
                 self.close()
-            self.connect()
-            if "tools" in self.capabilities:
-                self.tools = self._list("tools/list", "tools")
-            if "io.modelcontextprotocol/skills" in self.capabilities.get("extensions", {}):
-                self.skill_entries = self._list("skills/list", "skills")
+            if not self.transport or not self.version:
+                self.connect()
+                return
+            try:
+                if "tools" in self.capabilities:
+                    self.tools = self._list("tools/list", "tools")
+                if "io.modelcontextprotocol/skills" in self.capabilities.get("extensions", {}):
+                    self.skill_entries = self._list("skills/list", "skills")
+            except ExpiredSession:
+                # Reconnect discovery only. Never replay a call with unknown effects.
+                self.connect()
+            except RpcError:
+                self.close()
+                raise
 
     def close(self):
         if self.transport:
             self.transport.close()
         self.transport = None
         self.version = None
+        self.capabilities = {}
+        self.tools = []
+        self.skill_entries = []

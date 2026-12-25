@@ -187,4 +187,4 @@ def review(hub, approval_id, channel, parent_id=None):
         hub.tool_policy.decide_many(selected, True)
     except RpcError:
         return False, "changed"
-    return approval_id in selected, "approved"
+    return (True, "approved") if approval_id in selected else (False, "not_selected")

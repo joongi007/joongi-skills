@@ -153,6 +153,14 @@ def authenticate_local(directory, supplied, scope="global", *, management=False)
         return row["current"]
 
 
+def revoke_project_token(directory, scope):
+    path = Path(directory) / "http-auth.json"
+    with _locked(directory):
+        data = _load(path)
+        if data["tokens"].pop(_name(scope, False), None):
+            atomic_json(path, data)
+
+
 def rotate_local_tokens(directory):
     path = Path(directory) / "http-auth.json"
     with _locked(directory):
@@ -181,12 +189,13 @@ def ui_url(url, directory):
 class LocalAuth:
     def __init__(self, directory, profile):
         self.directory, self.profile = directory, profile
+        self.connection_id = secrets.token_urlsafe(32)
 
     def headers(self, config, **options):
         token = local_token(self.directory, self.profile, create=False)
         if not token:
             raise RpcError(-32040, "HTTP 연결 설정을 다시 생성하세요.")
-        return {"Authorization": "Bearer " + token}
+        return {"Authorization": "Bearer " + token, "X-Joongi-Connection": self.connection_id}
 
     def challenge(self, config, value):
         pass

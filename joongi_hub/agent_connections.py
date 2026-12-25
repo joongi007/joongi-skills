@@ -23,16 +23,36 @@ class AgentConnections:
     def installer(self):
         from scripts.install_manager import Installer
 
-        project = self.hub.project
+        project = self.hub.ensure_registered()
         manager = Installer(
             Path(project["root"]) if project else self.home,
             self.hub.root_hub.common_skills.directory.parent,
-            state_dir=self.hub.state_dir / "managed-installations/connections" if project else None,
+            state_dir=self.hub.projects.installation_directory(project)
+            / "managed-installations/connections"
+            if project
+            else None,
         )
         if project:
             manager.project_scope = True
         manager.connection = configuration(self.hub.root_hub, self.hub.profile_id)
         return manager
+
+    def _collect_expired(self):
+        if self.directory.is_symlink():
+            raise RpcError(-32602, "에이전트 연결 계획 경로를 확인하세요.")
+        for path in self.directory.glob("*.json"):
+            if path.is_symlink() or not re.fullmatch(r"[a-f0-9]{40}", path.stem):
+                continue
+            try:
+                plan = json.loads(path.read_bytes())
+                if (
+                    plan.get("id") == path.stem
+                    and plan.get("scope") == self.hub.profile_id
+                    and plan["expires_at"] <= time.time()
+                ):
+                    path.unlink(missing_ok=True)
+            except (ValueError, KeyError, TypeError, AttributeError, OSError):
+                continue
 
     def plan(self, agents):
         from scripts.install_manager import AGENTS, InstallError
@@ -45,6 +65,7 @@ class AgentConnections:
         ):
             raise RpcError(-32602, "등록할 에이전트를 선택하세요.")
         try:
+            self._collect_expired()
             manager = self.installer()
             for agent in agents:
                 manager._config(agent, Path(sys.executable))
@@ -52,6 +73,7 @@ class AgentConnections:
             plan = {
                 "id": identity,
                 "scope": self.hub.profile_id,
+                "registration": self.hub.registration,
                 "expires_at": time.time() + 900,
                 "settings": self.hub.connection_settings.get(),
                 "agents": agents,
@@ -77,17 +99,19 @@ class AgentConnections:
         }
 
     def apply(self, identity):
-        from scripts.install_manager import InstallError
+        from scripts.install_manager import InstallError, RollbackError
 
         if not isinstance(identity, str) or not re.fullmatch(r"[a-f0-9]{40}", identity):
             raise RpcError(-32602, "연결 계획 ID를 확인하세요.")
         path = self.directory / (identity + ".json")
-        if path.is_symlink() or not path.is_file():
+        if self.directory.is_symlink() or path.is_symlink() or not path.is_file():
             raise RpcError(-32602, "연결 계획을 찾을 수 없습니다.")
         plan = json.loads(path.read_text(encoding="utf-8"))
         if (
-            plan["status"] != "planned"
+            plan.get("id") != identity
+            or plan["status"] != "planned"
             or plan["scope"] != self.hub.profile_id
+            or plan.get("registration") != self.hub.registration
             or plan["expires_at"] < time.time()
             or plan["settings"] != self.hub.connection_settings.get()
         ):
@@ -107,11 +131,16 @@ class AgentConnections:
             manager.manifest["agents"] = sorted(
                 set(manager.manifest.get("agents", [])) | set(plan["agents"])
             )
-            manager._apply()
+            for agent in plan["agents"]:
+                manager.manifest.get("skipped_agents", {}).pop(agent, None)
+            self.hub.ensure_registered()
+            manager._apply(record_source=False)
             plan["status"] = "applied"
-            atomic_json(path, plan)
+            path.unlink(missing_ok=True)
             return self.public(plan)
+        except RollbackError as exc:
+            raise RpcError(-32602, exc.notice) from exc
         except (InstallError, OSError, ValueError) as exc:
             raise RpcError(
-                -32602, "연결 등록을 적용하지 못했습니다. 기존 설정은 보존합니다."
+                -32602, "연결 등록을 완료하지 못했습니다. 현재 설정과 등록 상태를 확인하세요."
             ) from exc

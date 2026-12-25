@@ -1,7 +1,6 @@
 """Agent-initiated upstream login with a temporary, callback-only listener."""
 
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -97,7 +96,7 @@ class AgentLogins:
         with self.hub.auth.lock:
             for server, row in list(self.flows.items()):
                 pending = self.hub.auth.pending.get(row["result"]["login_id"])
-                if not pending or pending["expires"] <= time.time():
+                if not pending or not self.hub.auth.login_current(pending, pending["config"]):
                     self.hub.auth.pending.pop(row["result"]["login_id"], None)
                     self.flows.pop(server, None)
 

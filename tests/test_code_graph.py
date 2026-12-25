@@ -41,6 +41,15 @@ class CodeGraphTests(unittest.TestCase):
             "def outer():\n    def nested():\n        return entry()\n    return nested()\n"
         )
 
+    def test_impact_limit_is_a_hard_cap_and_does_not_report_false_truncation(self):
+        graph = CodeGraph(self.project)
+        for limit, count, truncated in ((1, 1, True), (2, 2, False)):
+            impact = graph.query(
+                "graph_impact", {"symbol": "core.leaf", "depth": 1, "limit": limit}
+            )
+            self.assertEqual(len(impact["affected"]), count)
+            self.assertEqual(impact["truncated"], truncated)
+
     def test_cross_module_alias_callers_and_transitive_impact(self):
         graph = CodeGraph(self.project)
         callers = graph.query("graph_callers", {"symbol": "core.leaf"})["edges"]

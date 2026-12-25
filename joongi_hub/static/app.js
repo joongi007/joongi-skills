@@ -18,6 +18,7 @@ let searchQuery = '';
 let csrfToken = '';
 let panelMode = 'persistent';
 let panelSetup = null;
+let setupRequest = '';
 let panelPage = crypto.randomUUID();
 try {
   const params = new URLSearchParams(location.hash.slice(1));
@@ -28,9 +29,17 @@ try {
     activeProfile = params.get('profile') || 'global';
     if (params.get('view') === 'secrets') currentView = 'secrets';
     if (params.get('view') === 'settings') currentView = 'settings';
+    if (params.get('view') === 'projects') {
+      currentView = 'projects';
+      setupRequest = params.get('setup_request') || '';
+    }
     history.replaceState(null, '', location.pathname + location.search);
     sessionStorage.setItem('joongi-hub-session', handoff);
-  } else csrfToken = sessionStorage.getItem('joongi-hub-session') || '';
+    sessionStorage.setItem('joongi-hub-profile', activeProfile);
+  } else {
+    csrfToken = sessionStorage.getItem('joongi-hub-session') || '';
+    if (csrfToken) activeProfile = sessionStorage.getItem('joongi-hub-profile') || 'global';
+  }
 } catch {
   /* A disabled browser store does not enable unauthenticated access. */
 }
@@ -62,6 +71,8 @@ function expandMenu(open) {
 let catalogProfile = '';
 let catalogGeneration = 0;
 let loadCounter = 0;
+let loadingId = null;
+let pageRequest = null;
 let permissionGeneration = 0;
 let skillCounter = 0;
 const expandedServers = new Set();
@@ -89,12 +100,26 @@ function shortDescription(text = '', limit = 100) {
   return sentence.length > limit ? sentence.slice(0, limit - 1) + '…' : sentence;
 }
 function skillCopy(skill) {
-  return (
-    skillPresentation[skill.name] || {
-      label: skill.name,
-      summary: shortDescription(skill.description),
-    }
-  );
+  if (
+    skill.source === 'builtin' &&
+    skill.scope !== 'project' &&
+    Object.hasOwn(skillPresentation, skill.name)
+  ) {
+    return skillPresentation[skill.name];
+  }
+  return { label: skill.name, summary: shortDescription(skill.description) };
+}
+function hubToolPage(name) {
+  if (/^hub_(workspace_|infra_|module_)/.test(name)) return 'tasks';
+  if (/^hub_(auth_|approval_|connect$|list_servers$|call$)/.test(name)) return 'connections';
+  if (name.startsWith('hub_context_')) return 'context';
+  if (name.startsWith('hub_catalog_')) return 'catalog';
+  if (name.startsWith('hub_skills_') || name === 'hub_read_skill') return 'skills';
+  if (['hub_secret', 'hub_environment'].includes(name)) return 'secrets';
+  if (['hub_update', 'hub_open_settings'].includes(name)) return 'settings';
+  if (name === 'hub_project_setup') return 'projects';
+  if (name === 'hub_status') return 'overview';
+  return null;
 }
 const labels = {
   catalog: '검색 설정',
@@ -131,7 +156,23 @@ function button(text, action, className = '') {
   return el('button', { type: 'button', class: className, onClick: action }, text);
 }
 function showNotice(message, error = false) {
-  notice.textContent = message;
+  notice.replaceChildren();
+  if (message) {
+    notice.append(el('span', {}, message));
+    if (error)
+      notice.append(
+        el(
+          'button',
+          {
+            type: 'button',
+            class: 'quiet small',
+            'aria-label': '오류 알림 닫기',
+            onClick: () => showNotice(''),
+          },
+          '닫기',
+        ),
+      );
+  }
   notice.hidden = !message;
   notice.className = error ? 'notice error' : 'notice';
   notice.setAttribute('role', error ? 'alert' : 'status');
@@ -142,6 +183,13 @@ async function api(path, options = {}) {
     'X-Hub-Profile': activeProfile,
     ...options.headers,
   };
+  const profile = headers['X-Hub-Profile'];
+  if (profile !== 'global') {
+    const current = projects.find((p) => p.id === profile);
+    if (!current?.registration || profile !== activeProfile)
+      throw new Error('프로젝트 범위를 다시 선택하세요.');
+    headers['X-Hub-Registration'] = current.registration;
+  }
   if (!csrfToken) throw new Error('터미널에서 joongi-hub open으로 관리 화면을 다시 여세요.');
   headers['X-Hub-Token'] = csrfToken;
   if (options.method && options.method !== 'GET') {
@@ -157,12 +205,25 @@ async function api(path, options = {}) {
       /* Memory remains usable. */
     }
   }
+  if (
+    profile !== 'global' &&
+    (profile !== activeProfile ||
+      headers['X-Hub-Registration'] !== projects.find((p) => p.id === profile)?.registration)
+  )
+    throw new Error('프로젝트가 바뀌어 이전 응답을 폐기했습니다.');
   if (response.status === 204) return null;
   let data;
   try {
     data = await response.json();
   } catch {
     throw new Error('서버 응답을 읽을 수 없습니다. Hub가 실행 중인지 확인하세요.');
+  }
+  if (!response.ok && data.data?.registration_changed) {
+    resetProfile('global');
+    $('#profile-select').value = 'global';
+    workspaceStatus = 'error';
+    workspaceError = data.error;
+    render();
   }
   if (!response.ok)
     throw new Error(
@@ -182,7 +243,8 @@ async function run(action, pendingButton) {
     if (pendingButton) pendingButton.disabled = false;
   }
 }
-function navigate(view) {
+function navigate(view, fromHistory = false) {
+  if (view !== currentView) showNotice('');
   if (appView) {
     appView.close().catch(() => {});
     appView = null;
@@ -190,7 +252,7 @@ function navigate(view) {
   currentView = Object.hasOwn(labels, view) ? view : 'overview';
   searchOpen = false;
   expandMenu(false);
-  location.hash = currentView;
+  if (!fromHistory) location.hash = currentView;
   window.scrollTo(0, 0);
   for (const node of document.querySelectorAll('[data-view]')) {
     if (node.dataset.view === currentView) node.setAttribute('aria-current', 'page');
@@ -202,8 +264,16 @@ function navigate(view) {
   render();
   if (currentView === 'connections' && workspaceStatus === 'ready') run(refreshApprovalPanel);
 }
-async function load({ quiet = false } = {}) {
+async function load({ quiet = false, poll = false } = {}) {
+  // Timer ticks can wait. A completed user action must always get a fresh snapshot.
+  if (poll && loadingId === loadCounter) return;
+  if (quiet && pageRequest?.id === loadCounter) {
+    pageRequest.refresh = true;
+    return;
+  }
   const id = ++loadCounter;
+  loadingId = id;
+  if (!quiet) pageRequest = { id, refresh: false };
   ++permissionGeneration;
   try {
     const [incoming, approvals, permissions] = await Promise.all([
@@ -235,12 +305,34 @@ async function load({ quiet = false } = {}) {
       page.dataset.profile = activeProfile;
       if (currentView === 'connections') run(refreshApprovalPanel);
     } else if (currentView === 'tasks') {
+      const launch = $('.workspace-launch');
+      if (
+        launch?.dataset.presets &&
+        !$('.workspace-editor[aria-busy="true"]') &&
+        launch.dataset.presets !== JSON.stringify(state.workspace_runs?.presets || [])
+      ) {
+        delete launch.dataset.presets;
+        launch.replaceChildren(
+          el(
+            'p',
+            { role: 'status' },
+            '실행 구성이 변경됐습니다. 변경된 자원을 확인한 뒤 요청하세요.',
+          ),
+          button(
+            '실행 구성 다시 보기',
+            () => {
+              const current = workspaceLaunch(state.workspace_runs);
+              launch.replaceWith(current);
+              current.querySelector('select')?.focus();
+            },
+            'small',
+          ),
+        );
+      }
       const live = $('#workspace-live');
-      if (live && !live.querySelector('details[open]') && !live.contains(document.activeElement))
-        live.replaceChildren(...workspaceLive(state.workspace_runs));
+      if (live) refreshWorkspaceLive(live, state.workspace_runs);
       const tasks = $('#mcp-task-list');
-      if (tasks && !tasks.querySelector('details[open]') && !tasks.contains(document.activeElement))
-        tasks.replaceChildren(mcpTaskList());
+      if (tasks) refreshTaskRows(tasks);
     }
   } catch (error) {
     if (id !== loadCounter) return;
@@ -251,6 +343,13 @@ async function load({ quiet = false } = {}) {
       workspaceStatus = 'error';
       workspaceError = error.message;
       render();
+    }
+  } finally {
+    if (loadingId === id) loadingId = null;
+    if (pageRequest?.id === id) {
+      const { refresh } = pageRequest;
+      pageRequest = null;
+      if (refresh && id === loadCounter) await load({ quiet: true });
     }
   }
 }
@@ -355,6 +454,10 @@ function render() {
     const replacement = [...page.querySelectorAll('[data-preserve]')].find(
       (item) => item.dataset.preserve === identity,
     );
+    if (node.dataset.login && replacement?.dataset.pending !== 'true') {
+      viewDrafts.get(key).delete(identity);
+      continue;
+    }
     if (replacement) replacement.replaceWith(node);
   }
   for (const node of page.querySelectorAll('details[data-disclosure]')) {
@@ -660,15 +763,36 @@ function hubSearch() {
         return;
       const selected = data.item || data;
       const heading = el('h3', { tabindex: '-1' }, selected.name || item.name);
+      const localTool =
+        item.kind === 'tool' && selected.server === 'joongi-hub' && !selected.name.includes('__');
+      const destination = localTool ? hubToolPage(selected.name) : null;
       const next = button(
-        item.kind === 'skill'
-          ? '지침 읽기 →'
-          : item.kind === 'server'
-            ? '연결 관리 →'
-            : '도구 입력 열기 →',
+        localTool
+          ? destination
+            ? labels[destination] + ' 열기 →'
+            : '도구 이름 복사'
+          : item.kind === 'skill'
+            ? '지침 읽기 →'
+            : item.kind === 'server'
+              ? '연결 관리 →'
+              : '도구 입력 열기 →',
         () => {
-          if (item.kind === 'skill') {
+          if (localTool) {
+            if (destination) {
+              navigate(destination);
+              if (selected.name.startsWith('hub_skills_')) openSkillManager();
+            } else {
+              run(async () => {
+                await navigator.clipboard.writeText(selected.name);
+                showNotice('도구 이름을 복사했습니다.');
+              }, next);
+            }
+          } else if (item.kind === 'skill') {
+            searchQuery = '';
             remoteSkill = selected.server ? selected : null;
+            if (!selected.server) {
+              state.skills = [selected, ...state.skills.filter((s) => s.name !== selected.name)];
+            }
             selectedSkill = selected.name;
             selectedPath = 'SKILL.md';
             navigate('skills');
@@ -721,11 +845,15 @@ function hubSearch() {
         el(
           'p',
           { class: 'muted' },
-          item.kind === 'tool'
-            ? '원본 정의를 확인한 뒤 실행 입력을 여세요. 이 단계에서는 도구를 호출하지 않습니다.'
-            : item.kind === 'server'
-              ? '연결 관리로 이동한 뒤 직접 연결할 수 있습니다.'
-              : '필요한 지침과 참조 파일을 선택해 읽으세요.',
+          localTool
+            ? destination
+              ? '관련 화면에서 설정과 상태를 확인하세요. 도구를 자동으로 실행하지 않습니다.'
+              : '이 도구는 에이전트에서 요청할 수 있습니다. 이름과 필요한 입력을 확인하세요.'
+            : item.kind === 'tool'
+              ? '원본 정의를 확인한 뒤 실행 입력을 여세요. 이 단계에서는 도구를 호출하지 않습니다.'
+              : item.kind === 'server'
+                ? '연결 관리로 이동한 뒤 직접 연결할 수 있습니다.'
+                : '필요한 지침과 참조 파일을 선택해 읽으세요.',
         ),
         ...(item.kind === 'tool'
           ? [
@@ -863,7 +991,6 @@ function renderCatalogSettings() {
       el('p', { role: 'status' }, '검색 설정을 읽고 있습니다…'),
     ),
     'catalog-settings',
-    true,
   );
   replacePage(
     title(
@@ -938,12 +1065,29 @@ function renderCatalogSettings() {
     );
     const sourceRows = el('div', { class: 'catalog-source-list' });
     function renderSources() {
+      const extra = new Map(draft.disabled.source.map((id) => [id, id]));
+      if (scope !== 'global') extra.set('project', '프로젝트 스킬');
+      for (const skill of inventory.skills || []) {
+        if (skill.scope === 'common' && skill.source && skill.source !== 'builtin') {
+          extra.set(skill.source, skill.source_name || skill.source);
+        }
+      }
+      extra.delete('builtin');
+      for (const source of draft.sources) extra.delete(source.id);
       sourceRows.replaceChildren(
         choice(
           '기본 제공 스킬',
           !draft.disabled.source.includes('builtin'),
           (enabled) => toggle('source', 'builtin', enabled),
           '배포본에 포함된 공통 지침. 프로젝트 자체 스킬과 별개입니다.',
+        ),
+        ...[...extra].map(([id, name]) =>
+          choice(
+            name,
+            !draft.disabled.source.includes(id),
+            (enabled) => toggle('source', id, enabled),
+            id === 'project' ? '프로젝트 폴더에서 불러오는 스킬입니다.' : '출처 ID · ' + id,
+          ),
         ),
         ...draft.sources.map((source) =>
           el(
@@ -1186,7 +1330,11 @@ function renderCatalogSettings() {
       for (const [node] of controls) node.disabled = true;
       status.textContent = '검색 설정을 적용하고 있습니다…';
       try {
-        await api(path, { method: 'POST', body: JSON.stringify(body) });
+        await api(path, {
+          method: 'POST',
+          headers: { 'X-Hub-Revision': response.revision },
+          body: JSON.stringify(body),
+        });
         if (scope !== activeProfile) return;
         discardDraft('catalog-settings');
         catalogSearch?.reset();
@@ -1194,7 +1342,9 @@ function renderCatalogSettings() {
         showNotice(message);
       } catch (error) {
         if (scope !== activeProfile || !editor.isConnected) return;
-        status.textContent = '변경을 적용하지 못했습니다. 입력을 확인하고 다시 시도하세요.';
+        status.textContent = error.message?.includes('변경 취소·다시 읽기')
+          ? error.message
+          : '변경을 적용하지 못했습니다. 입력을 확인하고 다시 시도하세요.';
         throw error;
       } finally {
         for (const [node, disabled] of controls) node.disabled = disabled;
@@ -1283,7 +1433,14 @@ function renderCatalogSettings() {
           ),
         ),
       ),
-      el('section', { class: 'section' }, el('h2', {}, '스킬 출처'), sourceRows, sourceForm),
+      el(
+        'section',
+        { class: 'section' },
+        el('h2', {}, '스킬 출처'),
+        ...(inventory.warnings || []).map((message) => el('p', { class: 'notice' }, message)),
+        sourceRows,
+        sourceForm,
+      ),
       el(
         'details',
         { class: 'section', 'data-disclosure': 'catalog-skill-choices' },
@@ -1433,28 +1590,9 @@ async function showSkill(name, path = 'SKILL.md') {
     el('div', { class: 'detail-body', id: 'skill-content' }, el('div', { class: 'loading-line' })),
   );
   try {
-    let data;
-    if (skill?.server) {
-      const result = await api('/api/v1/call', {
-        method: 'POST',
-        body: JSON.stringify({ name: 'hub_read_resource', arguments: { uri: skill.uri } }),
-      });
-      const encoded = result.content?.find((item) => item.type === 'text')?.text || '{}';
-      let resource;
-      try {
-        resource = JSON.parse(encoded);
-      } catch {
-        resource = { contents: [{ text: encoded }] };
-      }
-      data = {
-        content: (resource.contents || [])
-          .map((item) => item.text || '[텍스트가 아닌 리소스]')
-          .join('\n\n'),
-      };
-    } else
-      data = await api(
-        `/api/v1/skills/${encodeURIComponent(name)}?path=${encodeURIComponent(path)}`,
-      );
+    const data = await api(
+      `/api/v1/skills/${encodeURIComponent(name)}?path=${encodeURIComponent(path)}`,
+    );
     if (id === skillCounter && $('#skill-content')) {
       if (data.blob) {
         const download = button(
@@ -1555,6 +1693,33 @@ function renderConnections() {
       'div',
       { class: 'connection-stack' },
       el('div', { id: 'pending-approvals' }),
+      state.auth_cleanup_pending
+        ? el(
+            'section',
+            { class: 'section' },
+            el('h2', {}, '이전 인증정보 정리'),
+            el(
+              'p',
+              {},
+              `OS 키링에 삭제를 마치지 못한 항목이 ${state.auth_cleanup_pending}개 있습니다. 현재 연결에는 사용하지 않습니다. 키링을 잠금 해제한 뒤 다시 시도하세요.`,
+            ),
+            button(
+              '이전 인증정보 정리 재시도',
+              () =>
+                run(async () => {
+                  const result = await api('/api/v1/auth/cleanup', { method: 'POST', body: '{}' });
+                  await load();
+                  showNotice(
+                    result.pending
+                      ? `${result.pending}개를 지우지 못했습니다. 키링을 확인하세요.`
+                      : '이전 인증정보를 정리했습니다.',
+                    Boolean(result.pending),
+                  );
+                }),
+              'small',
+            ),
+          )
+        : null,
       recommendedConnections(),
       el('div', { id: 'connections-list' }),
       el('div', { id: 'call-area' }),
@@ -1573,6 +1738,15 @@ function renderConnections() {
       ),
     );
   else list.replaceChildren(...state.servers.map(connection));
+  if (
+    activeCall &&
+    !state.servers.some(
+      (s) =>
+        s.id === activeCall.server.id &&
+        s.connection_revision === activeCall.server.connection_revision,
+    )
+  )
+    activeCall = null;
   if (activeCall) renderCallPanel(activeCall);
 }
 
@@ -1812,10 +1986,10 @@ function approvalPanel() {
       ? el(
           'p',
           {},
-          '서버·도구·인수를 확인하세요. 허용 범위를 선택하세요. 1시간·항상 허용은 같은 도구의 다른 인수와 페이지도 포함합니다. 승인 후 에이전트가 같은 호출을 다시 실행해야 합니다.',
+          '서버·도구·인수를 확인하세요. 허용 범위를 선택하세요. 1시간·항상 허용은 같은 도구의 다른 인수와 페이지도 포함합니다. 작업 ID가 있는 요청은 승인 후 자동으로 이어집니다.',
         )
       : null,
-    button('승인 요청 새로고침', () => run(() => load()), 'small'),
+    button('승인 요청 새로고침', () => run(refreshApprovalPanel), 'small'),
     ...(rows.length
       ? rows.map((row) =>
           el(
@@ -1826,7 +2000,9 @@ function approvalPanel() {
               'p',
               {},
               row.status === 'approved'
-                ? '승인됨 · 동일한 요청을 다시 실행하세요.'
+                ? row.task_id
+                  ? '승인됨 · 기존 작업이 계속됩니다.'
+                  : '승인됨 · 직접 실행했다면 같은 인수로 한 번만 다시 실행하세요. 에이전트가 요청했다면 원래 대화에서 확인하세요.'
                 : '검토 대기 · 5분 후 만료',
             ),
             el(
@@ -1900,7 +2076,7 @@ function approvalControls(row) {
         method: 'POST',
         body: JSON.stringify({ approve, scope: approve ? scope.value : 'once' }),
       });
-      await load();
+      await refreshApprovalPanel();
     });
   const allow = button('이 호출 한 번 승인', () => decide(true), 'primary small');
   scope.addEventListener('change', () => {
@@ -1918,6 +2094,31 @@ function approvalControls(row) {
     button('거절', () => decide(false), 'quiet small'),
   );
 }
+function connectionHeaders(server, profile) {
+  if (profile !== activeProfile || !server.connection_revision)
+    throw new Error('작업 범위와 연결 정보를 다시 확인하세요.');
+  return { 'X-Hub-Profile': profile, 'X-Hub-Revision': server.connection_revision };
+}
+function discardSection(identity, label) {
+  return button(
+    label + ' 수정 취소',
+    () =>
+      run(async () => {
+        discardDraft(identity);
+        await load();
+        showNotice('수정 중인 내용을 지우고 최신 설정을 불러왔습니다.');
+      }),
+    'quiet small',
+  );
+}
+function saveServerSection(server, profile, section, value) {
+  if (profile !== activeProfile) throw new Error('현재 프로젝트를 다시 확인하세요.');
+  return api(`/api/v1/servers/${encodeURIComponent(server.id)}/settings`, {
+    method: 'POST',
+    headers: { 'X-Hub-Profile': profile },
+    body: JSON.stringify({ section, value, revision: server.section_revisions[section] }),
+  });
+}
 function connection(server) {
   const probe = button(
     '연결 확인',
@@ -1926,8 +2127,10 @@ function connection(server) {
         showNotice(`${server.name || server.id}에서 도구를 확인하고 있습니다.`);
         await api(`/api/v1/servers/${encodeURIComponent(server.id)}/probe`, {
           method: 'POST',
+          headers: { 'X-Hub-Profile': profile, 'X-Hub-Revision': server.probe_revision },
           body: '{}',
         });
+        if (profile !== activeProfile) return;
         await load();
         showNotice('연결 정보를 갱신했습니다.');
       }, probe),
@@ -1940,7 +2143,7 @@ function connection(server) {
       run(async () => {
         await api(`/api/v1/servers/${encodeURIComponent(server.id)}/enable`, {
           method: 'POST',
-          headers: { 'X-Hub-Profile': profile },
+          headers: connectionHeaders(server, profile),
           body: '{}',
         });
         if (profile !== activeProfile) return;
@@ -1968,7 +2171,13 @@ function connection(server) {
             '연결 제거',
             () =>
               run(async () => {
-                await api(`/api/v1/servers/${encodeURIComponent(server.id)}`, { method: 'DELETE' });
+                await api(`/api/v1/servers/${encodeURIComponent(server.id)}`, {
+                  method: 'DELETE',
+                  headers: connectionHeaders(server, profile),
+                });
+                if (profile !== activeProfile) return;
+                discardDraft(`auth:${server.id}`);
+                discardDraft(`tool-policy:${server.id}`);
                 activeCall = null;
                 await load();
                 showNotice('연결을 제거했습니다.');
@@ -1996,7 +2205,11 @@ function connection(server) {
       { class: 'connection-settings', 'data-disclosure': `settings:${server.id}` },
       el('summary', {}, '연결 설정'),
       el('pre', {}, configuration),
-      el('p', { class: 'mono' }, `규격 ${server.protocol_version || '자동 감지'}`),
+      el(
+        'p',
+        { class: 'mono' },
+        `규격 ${server.protocol_version === 'auto' ? '자동 감지' : server.protocol_version || '자동 감지'}${server.negotiated_protocol ? ' · 연결 ' + server.negotiated_protocol : ''}`,
+      ),
     ),
     policyIdentity,
   );
@@ -2060,7 +2273,12 @@ function connection(server) {
                         ? 'Wayland 화면 서비스·클립보드 신뢰 범위 추가'
                         : '호스트 화면 공유 없음',
                   }
-                : { read: server.sandbox?.read || [], write: server.sandbox?.write || [] },
+                : {
+                    read: server.sandbox?.read || [],
+                    write: server.sandbox?.write || [],
+                    mounts: server.sandbox?.mounts,
+                    process_backend: server.sandbox?.process_backend,
+                  },
               null,
               2,
             ),
@@ -2129,34 +2347,27 @@ function connection(server) {
     '도구 정책 저장',
     () =>
       run(async () => {
-        const keys = [
-          'id',
-          'name',
-          'transport',
-          'command',
-          'args',
-          'env',
-          'url',
-          'headers',
-          'auth',
-          'protocol_version',
-          'enabled',
-          'sandbox',
-        ];
-        const payload = Object.fromEntries(
-          Object.entries(server).filter(([key]) => keys.includes(key)),
-        );
-        payload.policy = {
+        await saveServerSection(server, profile, 'policy', {
           allowed_tools: allowed.value.split(/\s+/).filter(Boolean),
           denied_tools: denied.value.split(/\s+/).filter(Boolean),
-        };
-        await api('/api/v1/servers', { method: 'POST', body: JSON.stringify(payload) });
+        });
+        if (profile !== activeProfile) return;
         discardDraft(policyIdentity);
         await load();
         showNotice('도구 정책을 저장했습니다.');
       }),
     'small',
   );
+  if (server.inherited) {
+    allowed.disabled = denied.disabled = savePolicy.disabled = true;
+    settings.append(
+      el(
+        'p',
+        { class: 'notice' },
+        '연결 방식과 도구 정책은 공용 범위에서 수정합니다. 이 프로젝트에서만 제외하려면 프로젝트 편집에서 공용 MCP 선택을 해제하세요. 로그인과 개별 호출 승인은 프로젝트별로 관리합니다.',
+      ),
+    );
+  }
   settings.append(
     el(
       'p',
@@ -2165,7 +2376,12 @@ function connection(server) {
     ),
     el('label', {}, '항상 허용할 도구', allowed),
     el('label', {}, '차단할 도구', denied),
-    savePolicy,
+    el(
+      'div',
+      { class: 'form-actions' },
+      savePolicy,
+      server.inherited ? null : discardSection(policyIdentity, '정책'),
+    ),
   );
   return el(
     'section',
@@ -2188,7 +2404,7 @@ function connection(server) {
         'div',
         { class: 'connection-actions' },
         server.enabled === false ? (server.inherited ? null : enable) : probe,
-        remove,
+        server.inherited ? badge('공용에서 선택') : remove,
       ),
     ),
     server.error
@@ -2231,7 +2447,9 @@ function serverTools(server, tools) {
             el('code', {}, tool.name),
             el('p', { class: 'description-preview' }, shortDescription(tool.description)),
           ),
-          button('실행', () => renderCallPanel({ server, tool }), 'small'),
+          tool._meta?.ui?.visibility && !tool._meta.ui.visibility.includes('model')
+            ? badge('App 전용')
+            : button('실행', () => renderCallPanel({ server, tool }), 'small'),
         ),
       ),
     );
@@ -2292,6 +2510,18 @@ function openConnectionForm(_event, preset) {
       el('input', { value: '[]', placeholder: '["package-name"]' }),
       'JSON 배열로 입력하세요.',
     ),
+    field(
+      '읽기 허용 경로 (선택)',
+      'server-read',
+      el('textarea', { rows: '2', placeholder: '/projects/example/src', spellcheck: 'false' }),
+      '필요한 파일이나 폴더의 절대 경로만 한 줄에 하나씩 입력하세요.',
+    ),
+    field(
+      '쓰기 허용 경로 (선택)',
+      'server-write',
+      el('textarea', { rows: '2', placeholder: '/projects/example/output', spellcheck: 'false' }),
+      'MCP가 파일을 바꾸거나 지울 수 있습니다. 출력용 폴더만 지정하세요.',
+    ),
   );
   const httpField = field(
     'MCP 주소',
@@ -2300,11 +2530,15 @@ function openConnectionForm(_event, preset) {
     '실제로 사용하는 MCP 접속 주소를 입력하세요.',
     true,
   );
-  httpField.hidden = true;
   const changeTransport = () => {
     stdioFields.hidden = transport.value !== 'stdio';
     httpField.hidden = transport.value !== 'http';
+    for (const group of [stdioFields, httpField]) {
+      for (const control of group.querySelectorAll('input,select,textarea'))
+        control.disabled = group.hidden;
+    }
   };
+  changeTransport();
   transport.addEventListener('change', changeTransport);
   const submit = el('button', { type: 'submit', class: 'primary' }, '연결 등록');
   const form = el(
@@ -2314,14 +2548,6 @@ function openConnectionForm(_event, preset) {
       onSubmit: (event) => {
         event.preventDefault();
         run(async () => {
-          let args = [];
-          try {
-            args = JSON.parse($('#server-args').value);
-          } catch {
-            throw new Error('실행 인자는 JSON 배열로 입력하세요. 예: ["package-name"]');
-          }
-          if (!Array.isArray(args) || args.some((a) => typeof a !== 'string'))
-            throw new Error('실행 인자는 문자열로 이루어진 JSON 배열이어야 합니다.');
           const name = $('#server-name').value.trim();
           const id = $('#server-id').value.trim();
           const payload = {
@@ -2333,10 +2559,29 @@ function openConnectionForm(_event, preset) {
             policy: { allowed_tools: [], denied_tools: [] },
           };
           if (transport.value === 'stdio') {
+            let args = [];
+            try {
+              args = JSON.parse($('#server-args').value);
+            } catch {
+              throw new Error('실행 인자는 JSON 배열로 입력하세요. 예: ["package-name"]');
+            }
+            if (!Array.isArray(args) || args.some((a) => typeof a !== 'string'))
+              throw new Error('실행 인자는 문자열로 이루어진 JSON 배열이어야 합니다.');
             payload.command = $('#server-command').value.trim();
             payload.args = args;
+            const paths = (id) =>
+              $(id)
+                .value.split(/\r?\n/)
+                .map((p) => p.trim())
+                .filter(Boolean);
             const backend = $('#server-isolation').value;
-            if (backend !== 'auto') payload.sandbox = { backend };
+            const read = paths('#server-read'),
+              write = paths('#server-write');
+            if (backend !== 'auto' || read.length || write.length) {
+              payload.sandbox = { backend };
+              if (read.length) payload.sandbox.read = read;
+              if (write.length) payload.sandbox.write = write;
+            }
             if (!payload.command) throw new Error('실행 명령을 입력하세요.');
           } else {
             payload.url = $('#server-url').value.trim();
@@ -2430,6 +2675,7 @@ function renderCallPanel(selection) {
     appView = null;
   }
   activeCall = selection;
+  const scope = activeProfile;
   const { server, tool } = selection;
   const area = $('#call-area');
   if (!area) return;
@@ -2456,17 +2702,34 @@ function renderCallPanel(selection) {
           () =>
             run(async () => {
               const input = JSON.parse(args.value);
-              appView = await window.JoongiApps.mount(appArea, {
+              const profile = activeProfile;
+              if (appView) await appView.close();
+              appView = null;
+              if (activeCall !== selection || profile !== activeProfile) return;
+              const mounted = await window.JoongiApps.mount(appArea, {
                 server: server.id,
                 tool: tool.name,
                 arguments: input,
-                api,
+                api: (path, options) =>
+                  api(path, {
+                    ...options,
+                    headers:
+                      path === '/api/v1/apps'
+                        ? connectionHeaders(server, profile)
+                        : { 'X-Hub-Profile': profile },
+                  }),
               });
-            }),
+              if (activeCall === selection && profile === activeProfile && appArea.isConnected)
+                appView = mounted;
+              else await mounted.close();
+            }, openApp),
           'small',
         )
       : null;
   const taskToggle = el('input', { type: 'checkbox', id: 'tool-task', class: 'task-checkbox' });
+  const taskMode = tool.execution?.taskSupport;
+  taskToggle.checked = taskMode === 'required';
+  taskToggle.disabled = taskMode === 'required' || taskMode === 'forbidden';
   const execute = button(
     '도구 실행',
     () =>
@@ -2482,12 +2745,15 @@ function renderCallPanel(selection) {
         result.hidden = false;
         result.replaceChildren(el('p', { class: 'muted' }, '실행 중입니다…'));
         try {
+          const view = appView;
           const data = await api('/api/v1/call', {
             method: 'POST',
+            headers: connectionHeaders(server, scope),
             body: JSON.stringify({ name: qualified, arguments: parsed, task: taskToggle.checked }),
           });
           result.replaceChildren(el('pre', {}, JSON.stringify(data, null, 2)));
-          if (appView && !data.taskId) await appView.updateResult(data);
+          if (activeCall !== selection) return;
+          if (view && view === appView && !data.taskId) await view.updateResult(data);
           await load({ quiet: true });
         } catch (error) {
           result.replaceChildren(el('p', { class: 'connection-error' }, error.message));
@@ -2549,6 +2815,34 @@ function renderCallPanel(selection) {
   });
   args.focus();
 }
+function refreshTaskRows(container) {
+  const rendered = mcpTaskList();
+  const body = container.querySelector('tbody');
+  const next = rendered.querySelector('tbody');
+  if (!body || !next) {
+    container.replaceChildren(rendered);
+    return;
+  }
+  const rows = new Map([...body.rows].map((row) => [row.dataset.taskId, row]));
+  let cursor = body.firstElementChild;
+  for (const fresh of [...next.rows]) {
+    const old = rows.get(fresh.dataset.taskId);
+    const keep =
+      old &&
+      old.dataset.status === fresh.dataset.status &&
+      old.querySelector('.task-input pre')?.textContent ===
+        fresh.querySelector('.task-input pre')?.textContent &&
+      (old.querySelector('details[open]') ||
+        old.contains(document.activeElement) ||
+        old.isEqualNode(fresh));
+    const row = keep ? old : fresh;
+    if (row !== cursor) body.insertBefore(row, cursor);
+    if (old && !keep) old.remove();
+    rows.delete(row.dataset.taskId);
+    cursor = row.nextElementSibling;
+  }
+  for (const row of rows.values()) row.remove();
+}
 function mcpTaskList() {
   const statuses = {
     working: ['실행 중', 'warning'],
@@ -2559,7 +2853,11 @@ function mcpTaskList() {
   };
   const rows = state.tasks.map((task) => {
     const id = task.taskId || task.id;
-    const [label, type] = statuses[task.status] || [task.status || '알 수 없음', ''];
+    const waitingForApproval =
+      task.status === 'input_required' && task._meta?.['joongi-hub/approval-wait'];
+    const [label, type] = waitingForApproval
+      ? ['승인 대기', 'warning']
+      : statuses[task.status] || [task.status || '알 수 없음', ''];
     const cancel = button(
       '취소',
       () =>
@@ -2573,10 +2871,20 @@ function mcpTaskList() {
       'small',
     );
     const output = task.result ?? task.error;
-    const inputs = task.status === 'input_required' ? taskInput(task) : null;
+    const inputs = waitingForApproval
+      ? button('승인함 열기', () => navigate('connections'), 'small')
+      : task.status === 'input_required' && Object.keys(task.inputRequests || {}).length
+        ? task.input_available === false
+          ? el(
+              'p',
+              { class: 'hint' },
+              '이 작업을 시작한 에이전트나 해당 세션의 설정 화면에서 응답하세요.',
+            )
+          : taskInput(task)
+        : null;
     return el(
       'tr',
-      {},
+      { 'data-task-id': id, 'data-status': task.status },
       el(
         'td',
         {},
@@ -2629,7 +2937,7 @@ function mcpTaskList() {
         ),
       )
     : empty(
-        '아직 실행 작업이 없습니다',
+        '아직 MCP 백그라운드 작업이 없습니다',
         'MCP 도구를 백그라운드 작업으로 실행하면 진행 상태와 결과가 여기에 표시됩니다.',
         button('도구 찾기 →', () => navigate('connections')),
       );
@@ -2645,19 +2953,20 @@ const renderSecrets = window.createSecretView({
   replacePage,
   getProfile: () => activeProfile,
 });
-const { workspaceRuns, workspaceLive, renderProjectContext } = window.createProjectViews({
-  el,
-  badge,
-  button,
-  api,
-  run,
-  load,
-  showNotice,
-  title,
-  replacePage,
-  getProfile: () => activeProfile,
-  getProjects: () => projects,
-});
+const { workspaceRuns, workspaceLaunch, refreshWorkspaceLive, renderProjectContext } =
+  window.createProjectViews({
+    el,
+    badge,
+    button,
+    api,
+    run,
+    load,
+    showNotice,
+    title,
+    replacePage,
+    getProfile: () => activeProfile,
+    getProjects: () => projects.map((p) => ({ ...p, name: projectLabel(p) })),
+  });
 
 function renderTasks() {
   replacePage(
@@ -2779,7 +3088,7 @@ function renderCompatibility() {
               el(
                 'summary',
                 {},
-                `${server.name || server.id} · ${server.protocol_version || '연결 확인 전'}`,
+                `${server.name || server.id} · ${server.negotiated_protocol || '연결 확인 전'}`,
               ),
               el('pre', {}, JSON.stringify(server.capabilities || {}, null, 2)),
             ),
@@ -2836,8 +3145,8 @@ for (const node of document.querySelectorAll('[data-view]'))
   node.addEventListener('click', () => navigate(node.dataset.view));
 $('#refresh').addEventListener('click', (event) => run(refreshWorkspace, event.currentTarget));
 window.addEventListener('hashchange', () => {
-  const next = location.hash.slice(1);
-  if (Object.hasOwn(labels, next) && next !== currentView) navigate(next);
+  const next = location.hash.slice(1) || 'overview';
+  if (Object.hasOwn(labels, next) && next !== currentView) navigate(next, true);
 });
 currentView = Object.hasOwn(labels, location.hash.slice(1)) ? location.hash.slice(1) : currentView;
 for (const node of document.querySelectorAll('[data-view]'))
@@ -2851,23 +3160,41 @@ setInterval(() => {
     (currentView === 'tasks' ||
       state.tasks.some((task) => ['working', 'input_required'].includes(task.status)))
   )
-    load({ quiet: true });
+    load({ quiet: true, poll: true });
 }, 4000);
 
 async function loadProjects() {
   const data = await api('/api/v1/projects', { headers: { 'X-Hub-Profile': 'global' } });
+  const before = projects.find((p) => p.id === activeProfile);
   projects = data.projects || [];
+  const current = projects.find((p) => p.id === activeProfile);
+  if (before && current && before.registration !== current.registration) {
+    resetProfile('global');
+    showNotice('프로젝트가 다시 등록되어 이전 입력을 지웠습니다. 범위를 다시 선택하세요.', true);
+  }
   const select = $('#profile-select');
   select.replaceChildren(
     el('option', { value: 'global' }, '공용'),
-    ...projects.map((p) => el('option', { value: p.id }, p.name || p.id)),
+    ...projects.map((p) => el('option', { value: p.id }, projectLabel(p))),
   );
-  if (activeProfile !== 'global' && !projects.some((p) => p.id === activeProfile))
+  if (activeProfile !== 'global' && !projects.some((p) => p.id === activeProfile)) {
     resetProfile('global');
+    showNotice('선택한 프로젝트가 없어 공용 범위로 돌아왔습니다. 작업 범위를 확인하세요.', true);
+  }
   select.value = activeProfile;
+}
+function projectLabel(project) {
+  return project.name && project.name !== project.id
+    ? project.name + ' · ' + project.id
+    : project.id;
 }
 function resetProfile(profile) {
   activeProfile = profile;
+  try {
+    sessionStorage.setItem('joongi-hub-profile', profile);
+  } catch {
+    /* Keep the in-memory selection. */
+  }
   workspaceStatus = 'loading';
   workspaceError = '';
   state = { skills: [], servers: [], tasks: [], compatibility: {} };
@@ -2909,15 +3236,41 @@ function choices(items, checked = []) {
   node.values = () => [...node.querySelectorAll('input:checked')].map((input) => input.value);
   return node;
 }
+const projectSetup = window.createProjectSetup({
+  el,
+  api,
+  button,
+  badge,
+  run,
+  choices,
+  getProfile: () => activeProfile,
+  refresh: async () => {
+    await loadProjects();
+    const list = $('#registered-projects');
+    if (list) list.replaceChildren(...registeredProjects());
+  },
+});
 function renderProjects() {
+  const requests = el('div', {
+    class: 'setup-list',
+    hidden: true,
+    'data-focus-request': setupRequest,
+  });
   const target = preserveEditor(el('div', { id: 'project-form' }), 'project-form');
   replacePage(
     title(
       '프로젝트 범위',
-      '프로젝트마다 사용할 공용 스킬과 MCP를 선택하세요.',
-      button('+ 프로젝트', () => run(() => editProject(target))),
+      '에이전트가 보낸 요청을 확인하고, 폴더별로 사용할 공용 스킬과 MCP를 선택하세요.',
+      button('+ 프로젝트', () => run(() => editProject($('#project-form')))),
     ),
+    requests,
     target,
+    el('div', { id: 'registered-projects' }, registeredProjects()),
+  );
+  projectSetup.mount(requests);
+}
+function registeredProjects() {
+  return [
     ...projects.map((project) =>
       el(
         'section',
@@ -2928,20 +3281,29 @@ function renderProjects() {
           el(
             'div',
             {},
-            el('h2', {}, project.name || project.id),
+            el('h2', {}, projectLabel(project)),
             el('p', { class: 'mono' }, project.root),
           ),
           el(
             'div',
             { class: 'form-actions' },
-            button('설정', () => run(() => editProject(target, project))),
+            button('설정', () => run(() => editProject($('#project-form'), project))),
             button(
               '등록 해제',
               () =>
                 run(async () => {
+                  if (
+                    !window.confirm(
+                      '프로젝트 등록을 해제할까요? 대기 작업을 취소하고 공유와 승인을 해제합니다. 프로젝트 파일은 남지만 다시 등록해도 이전 키와 실행 구성은 복구되지 않습니다. 필요한 키를 별도로 보관했거나 재발급할 수 있는지 먼저 확인하세요.',
+                    )
+                  )
+                    return;
                   await api(`/api/v1/projects/${encodeURIComponent(project.id)}`, {
                     method: 'DELETE',
-                    headers: { 'X-Hub-Profile': 'global' },
+                    headers: {
+                      'X-Hub-Profile': 'global',
+                      'X-Hub-Project-Revision': project.revision,
+                    },
                   });
                   await loadProjects();
                   await load();
@@ -2975,10 +3337,12 @@ function renderProjects() {
           '등록한 프로젝트가 없습니다',
           '프로젝트 파일을 옮기지 않고, 선택한 공용 도구와 함께 사용할 수 있습니다.',
         ),
-  );
+  ];
 }
 async function editProject(target, project = {}) {
-  const global = await api('/api/v1/state', { headers: { 'X-Hub-Profile': 'global' } });
+  const global = await api('/api/v1/project-setup/catalog', {
+    headers: { 'X-Hub-Profile': 'global' },
+  });
   const id = el('input', {
     required: true,
     pattern: '[a-z0-9][a-z0-9\\-]*',
@@ -2992,11 +3356,32 @@ async function editProject(target, project = {}) {
     value: project.root || '',
     placeholder: '/mnt/d/Project/my-project',
   });
-  const skills = choices(
-    global.skills.map((s) => s.name),
-    project.common_skills,
-  );
-  const servers = choices(global.servers, project.common_servers);
+  const sources = projectSetup.scope(global.skills, global.servers, project, true);
+  if (!project.id) {
+    let customName = false,
+      customId = false;
+    name.addEventListener('input', () => {
+      customName = Boolean(name.value);
+    });
+    id.addEventListener('input', () => {
+      customId = Boolean(id.value);
+    });
+    root.addEventListener('input', () => {
+      const part = root.value.trim().split(/[\\/]/).filter(Boolean).pop() || '';
+      if (!customName) name.value = part.slice(0, 100);
+      const slug =
+        part
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-|-$/g, '')
+          .slice(0, 40) || 'project';
+      let unique = slug,
+        index = 1;
+      while (unique === 'global' || projects.some((p) => p.id === unique))
+        unique = slug + '-' + ++index;
+      if (!customId) id.value = unique;
+    });
+  }
   const save = el('button', { type: 'submit', class: 'primary' }, '범위 저장');
   target.replaceChildren(
     el(
@@ -3010,18 +3395,28 @@ async function editProject(target, project = {}) {
               id: id.value,
               name: name.value,
               root: root.value,
-              common_skills: skills.values(),
-              common_servers: servers.values(),
+              ...sources.values(),
             };
+            if (
+              project.root &&
+              project.root !== payload.root &&
+              !window.confirm(
+                '루트 경로를 변경할까요? 이전 경로의 공유와 승인을 해제하고 대기 작업을 취소합니다. 이전 키와 실행 구성은 새 경로로 옮겨지지 않습니다. 필요한 키를 별도로 보관했거나 재발급할 수 있는지 먼저 확인하세요.',
+              )
+            )
+              return;
             if (project.skill_paths) payload.skill_paths = project.skill_paths;
             await api('/api/v1/projects', {
               method: 'POST',
-              headers: { 'X-Hub-Profile': 'global' },
+              headers: {
+                'X-Hub-Profile': 'global',
+                ...(project.id ? { 'X-Hub-Project-Revision': project.revision } : {}),
+              },
               body: JSON.stringify(payload),
             });
             discardDraft('project-form');
             await loadProjects();
-            render();
+            await load();
             showNotice('프로젝트 범위를 저장했습니다. 위의 작업 범위에서 선택하세요.');
           }, save);
         },
@@ -3030,14 +3425,11 @@ async function editProject(target, project = {}) {
       el(
         'div',
         { class: 'form-grid' },
+        field('프로젝트 경로', 'project-root', root, '현재 컴퓨터에 있는 절대 경로', true),
         field('ID', 'project-id', id),
         field('이름', 'project-name', name),
-        field('프로젝트 경로', 'project-root', root, '현재 컴퓨터에 있는 절대 경로', true),
       ),
-      el('h3', {}, '가져올 공용 스킬'),
-      skills,
-      el('h3', {}, '가져올 공용 MCP'),
-      servers,
+      sources.node,
       el(
         'p',
         { class: 'muted' },
@@ -3055,7 +3447,7 @@ async function editProject(target, project = {}) {
     ),
   );
   target.dataset.dirty = 'true';
-  id.focus();
+  root.focus();
 }
 async function openSkillManager() {
   const target = $('#skill-manager');
@@ -3257,6 +3649,7 @@ function authenticationPanel(server) {
     identity,
   );
   const summary = el('summary');
+  panel.dataset.pending = String(!!status.pending);
   const hint = el('p', { class: 'auth-hint', role: 'status' });
   const result = el('div', { 'aria-live': 'polite' });
   const types = server.transport === 'stdio' ? ['none', 'external'] : Object.keys(names);
@@ -3299,7 +3692,7 @@ function authenticationPanel(server) {
   const authCall = (action, body = {}) =>
     api(`/api/v1/auth/${encodeURIComponent(server.id)}/${action}`, {
       method: 'POST',
-      headers: { 'X-Hub-Profile': profile },
+      headers: connectionHeaders(server, profile),
       body: JSON.stringify(body),
     });
   const login = button(
@@ -3308,7 +3701,13 @@ function authenticationPanel(server) {
       run(async () => {
         if (dirty) throw new Error('인증 설정을 먼저 저장하세요.');
         const data = await authCall('login');
+        if (data.status === 'authenticated') {
+          await load();
+          showNotice('인증을 완료했습니다.');
+          return;
+        }
         panel.dataset.keepDraft = 'always';
+        panel.dataset.login = 'pending';
         result.replaceChildren(
           data.url
             ? el(
@@ -3347,6 +3746,12 @@ function authenticationPanel(server) {
     hint.textContent = dirty
       ? '변경한 설정을 먼저 저장한 뒤 로그인하거나 비밀 값을 입력하세요.'
       : '인증 방식을 저장한 뒤 필요한 로그인 또는 비밀 값 입력을 진행하세요.';
+    if (server.inherited) {
+      type.disabled = advanced.disabled = true;
+      for (const input of Object.values(fields)) input.disabled = true;
+      hint.textContent =
+        '인증 방식은 공용에서 설정합니다. 계정 로그인은 이 프로젝트에만 적용됩니다.';
+    }
     login.hidden = !['oauth', 'device_code', 'client_credentials'].includes(type.value);
     login.disabled = dirty;
     const fieldset = manual.querySelector('fieldset');
@@ -3356,6 +3761,7 @@ function authenticationPanel(server) {
     dirty = true;
     result.replaceChildren();
     delete panel.dataset.keepDraft;
+    delete panel.dataset.login;
     update();
   };
   const draw = () => {
@@ -3475,29 +3881,7 @@ function authenticationPanel(server) {
         for (const [key, input] of Object.entries(fields))
           if (input.value.trim())
             settings[key] = key === 'scopes' ? input.value.trim().split(/\s+/) : input.value.trim();
-        const allowed = [
-          'id',
-          'name',
-          'transport',
-          'command',
-          'args',
-          'env',
-          'url',
-          'headers',
-          'protocol_version',
-          'enabled',
-          'policy',
-          'sandbox',
-        ];
-        const payload = Object.fromEntries(
-          Object.entries(server).filter(([key]) => allowed.includes(key)),
-        );
-        payload.auth = settings;
-        await api('/api/v1/servers', {
-          method: 'POST',
-          headers: { 'X-Hub-Profile': profile },
-          body: JSON.stringify(payload),
-        });
+        await saveServerSection(server, profile, 'auth', settings);
         if (profile === activeProfile) {
           discardDraft(identity);
           await load();
@@ -3506,6 +3890,7 @@ function authenticationPanel(server) {
       }, save),
     'small',
   );
+  save.disabled = !!server.inherited;
   panel.append(
     summary,
     hint,
@@ -3525,6 +3910,7 @@ function authenticationPanel(server) {
       'div',
       { class: 'form-actions' },
       save,
+      discardSection(identity, '인증'),
       login,
       auth.type !== 'none' && auth.type !== 'external'
         ? button(
@@ -3579,6 +3965,8 @@ function renderHubUpdates(panel) {
     check_failed: '새 버전을 확인하지 못했습니다. 네트워크 연결을 확인하세요.',
     verify_failed: '다운로드 또는 서명 검증에 실패했습니다. GitHub CLI와 네트워크를 확인하세요.',
     install_failed: '설치하지 못했습니다. 로컬 변경과 설치 잠금을 확인하세요.',
+    recovery_required:
+      '자동 복구에 실패해 수동 업데이트로 바꿨습니다. 다시 설치하기 전에 대상 폴더의 .joongi-backup-*/original과 현재 파일을 확인하세요.',
     partial: '일부 대상은 업데이트하지 못했습니다. 아래에서 사유를 확인하세요.',
     review: '새 에이전트 등록이나 배포 권한 변경을 확인하세요.',
   };
@@ -3589,6 +3977,7 @@ function renderHubUpdates(panel) {
     review: '등록 승인 필요',
     local_conflict: '직접 수정했거나 고정한 파일 보호',
     failed: '설치 실패',
+    recovery_required: '자동 복구 실패 · 백업 확인 필요',
     unlinked: '다른 Hub에 연결됨',
     unavailable: '설치 경로 확인 필요',
     managed: '관리 중',
@@ -3674,6 +4063,7 @@ function renderHubUpdates(panel) {
     }
     const details = el('details', {}, el('summary', {}, '에이전트별 상태'), rows);
     panel.append(details);
+    if (data.status === 'recovery_required') details.open = true;
     if (
       ['pending', 'review', 'partial', 'available'].includes(data.status) &&
       data.latest &&
@@ -3755,7 +4145,7 @@ async function renderConnectionSettings() {
         'HTTP 서버를 찾지 않습니다. 에이전트가 연결할 때 Hub를 실행하고 연결을 닫으면 종료합니다.',
       hybrid:
         '연결을 시작할 때 같은 저장소의 HTTP Hub를 찾습니다. 연결한 뒤에는 방식을 바꾸거나 도구 호출을 다시 실행하지 않습니다.',
-      http: '에이전트가 HTTP 주소에 직접 연결합니다. 서버를 따로 시작해야 하며 꺼져 있으면 연결되지 않습니다.',
+      http: '에이전트가 로컬 stdio 브리지를 통해 HTTP Hub에 연결합니다. 브리지가 토큰을 읽습니다. 먼저 HTTP Hub를 실행하세요.',
     };
     const update = () => {
       mode.disabled = profile !== 'global' && inherit.checked;
@@ -3840,11 +4230,18 @@ async function renderConnectionSettings() {
     // Registration selections are not unsaved transport edits.
     agents.addEventListener('input', (event) => event.stopPropagation());
     agents.addEventListener('change', (event) => event.stopPropagation());
+    let previewId = 0;
     const editorChanged = () => {
       generation++;
+      previewId++;
+      preview.replaceChildren();
       review.replaceChildren();
+      code.textContent = '변경한 연결 방식을 저장하면 새 설정이 표시됩니다.';
+      copy.disabled = true;
+      windows.disabled = true;
     };
     fields.addEventListener('change', editorChanged);
+    fields.addEventListener('input', editorChanged);
     inherit.addEventListener('change', editorChanged);
     const client = el(
       'select',
@@ -3854,8 +4251,26 @@ async function renderConnectionSettings() {
     client.value = 'codex';
     client.addEventListener('input', (event) => event.stopPropagation());
     const code = el('pre');
+    const snippet = (agent, config) => {
+      if (agent === 'codex') {
+        return (
+          '[mcp_servers."joongi-hub"]\ncommand = ' +
+          JSON.stringify(config.command) +
+          '\nargs = ' +
+          JSON.stringify(config.args)
+        );
+      }
+      return JSON.stringify(
+        { [agent === 'opencode' ? 'mcp' : 'mcpServers']: { 'joongi-hub': config } },
+        null,
+        2,
+      );
+    };
     const drawCode = () => {
-      code.textContent = JSON.stringify({ 'joongi-hub': info.agents[client.value] }, null, 2);
+      previewId++;
+      preview.replaceChildren();
+      if (target.dataset.dirty !== 'true')
+        code.textContent = snippet(client.value, info.agents[client.value]);
     };
     client.addEventListener('change', (event) => {
       event.stopPropagation();
@@ -3872,20 +4287,41 @@ async function renderConnectionSettings() {
       'small',
     );
     const distro = el('input', { value: info.wsl_distribution || '', placeholder: '예: Ubuntu' });
+    distro.addEventListener('input', (event) => {
+      event.stopPropagation();
+      previewId++;
+      preview.replaceChildren();
+    });
+    distro.addEventListener('change', (event) => event.stopPropagation());
     const windows = button(
       'Windows용 WSL 연결 생성',
       () =>
         run(async () => {
-          const data = await api('/api/v1/connection?wsl=' + encodeURIComponent(distro.value), {
+          const distribution = distro.value.trim();
+          if (!distribution) throw new Error('WSL 배포판 이름을 입력하세요.');
+          const id = ++previewId;
+          const data = await api('/api/v1/connection?wsl=' + encodeURIComponent(distribution), {
             headers: { 'X-Hub-Profile': profile },
           });
+          if (id !== previewId || profile !== activeProfile || target.dataset.dirty === 'true')
+            return;
+          const text = snippet(client.value, data.agents[client.value]);
           preview.replaceChildren(
             el(
               'p',
               {},
               'Windows 에이전트의 MCP 서버 항목에 넣으세요. 아래 자동 등록은 현재 환경의 설정을 변경하므로 Windows 설정에는 별도로 복사해야 합니다.',
             ),
-            el('pre', {}, JSON.stringify(data.agents[client.value], null, 2)),
+            el('pre', {}, text),
+            button(
+              'Windows용 설정 복사',
+              () =>
+                run(async () => {
+                  await navigator.clipboard.writeText(text);
+                  showNotice('Windows용 연결 설정을 복사했습니다.');
+                }),
+              'small',
+            ),
           );
         }),
       'small',
@@ -3925,6 +4361,11 @@ async function renderConnectionSettings() {
         'details',
         { class: 'compat-detail' },
         el('summary', {}, '수동 연결 설정'),
+        el(
+          'p',
+          {},
+          '기존 설정 파일이 있으면 joongi-hub 항목만 추가하세요. 같은 이름의 설정이 이미 있는지 먼저 확인하세요.',
+        ),
         client,
         code,
         copy,
@@ -3951,37 +4392,40 @@ async function renderConnectionSettings() {
           {},
           'joongi-hub start\njoongi-hub stop\njoongi-hub restart\njoongi-hub status\njoongi-hub open',
         ),
-        button(
-          'HTTP Hub 중지 확인',
-          () => {
-            const confirm = el(
-              'div',
-              { class: 'notice' },
-              el(
-                'p',
-                {},
-                'HTTP 연결과 실행 중인 작업이 종료됩니다. 다시 켜려면 터미널에서 joongi-hub start를 실행하세요.',
-              ),
-              button(
-                'HTTP Hub 중지',
-                () =>
-                  run(async () => {
-                    await api('/api/v1/runtime/stop', {
-                      method: 'POST',
-                      body: JSON.stringify({ instance: info.runtime.instance }),
-                    });
-                    workspaceStatus = 'error';
-                    workspaceError = 'HTTP Hub를 중지했습니다. joongi-hub start로 다시 실행하세요.';
-                    render();
-                  }),
-                'danger',
-              ),
-              button('취소', () => confirm.remove()),
-            );
-            target.append(confirm);
-          },
-          'quiet small',
-        ),
+        panelMode === 'temporary'
+          ? null
+          : button(
+              'HTTP Hub 중지 확인',
+              () => {
+                const confirm = el(
+                  'div',
+                  { class: 'notice' },
+                  el(
+                    'p',
+                    {},
+                    'HTTP 연결과 실행 중인 작업이 종료됩니다. 다시 켜려면 터미널에서 joongi-hub start를 실행하세요.',
+                  ),
+                  button(
+                    'HTTP Hub 중지',
+                    () =>
+                      run(async () => {
+                        await api('/api/v1/runtime/stop', {
+                          method: 'POST',
+                          body: JSON.stringify({ instance: info.runtime.instance }),
+                        });
+                        workspaceStatus = 'error';
+                        workspaceError =
+                          'HTTP Hub를 중지했습니다. joongi-hub start로 다시 실행하세요.';
+                        render();
+                      }),
+                    'danger',
+                  ),
+                  button('취소', () => confirm.remove()),
+                );
+                target.append(confirm);
+              },
+              'quiet small',
+            ),
       ),
     );
     for (const group of target.querySelectorAll('details')) {
@@ -4000,12 +4444,17 @@ function setupPanelLifetime() {
   return panelSetup;
 }
 async function configurePanelLifetime() {
-  const info = await api('/api/v1/panel');
+  const info = await api('/api/v1/panel', { headers: { 'X-Hub-Profile': 'global' } });
   panelMode = info.mode;
   if (panelMode !== 'temporary') return;
   let ended = false;
   const body = () => JSON.stringify({ page: panelPage });
-  const heartbeat = () => api('/api/v1/panel/heartbeat', { method: 'POST', body: body() });
+  const heartbeat = () =>
+    api('/api/v1/panel/heartbeat', {
+      method: 'POST',
+      body: body(),
+      headers: { 'X-Hub-Profile': 'global' },
+    });
   await heartbeat();
   const timer = setInterval(() => {
     if (!ended)
@@ -4038,7 +4487,9 @@ async function configurePanelLifetime() {
     el(
       'p',
       {},
-      '임시 설정 창입니다. 설정은 저장되며, 창을 닫으면 약 5초 뒤 웹만 종료됩니다. stdio 연결은 유지됩니다.',
+      setupRequest
+        ? '이 창을 닫아도 에이전트 연결과 실행 중인 작업은 유지됩니다.'
+        : '임시 설정 창입니다. 설정은 저장되며, 창을 닫으면 약 5초 뒤 웹만 종료됩니다. stdio 연결은 유지됩니다.',
     ),
     button(
       '이 설정 창 닫기',

@@ -46,6 +46,15 @@ class SculptReview(unittest.TestCase):
         self.assertEqual(result["status"], "passed")
         self.assertEqual(result["verification"], "manifest_only")
 
+    def test_measured_values_are_positive_and_report_size_counts_utf8_bytes(self):
+        report = manifest("optimization")
+        report["limitations"] = ["한" * 1500] * 20
+        self.assertEqual(validate("optimization", report)["status"], "passed")
+        for key in report["measurements"]:
+            bad = copy.deepcopy(report)
+            bad["measurements"][key] = 0
+            self.assertEqual(validate("optimization", bad)["status"], "blocked")
+
     def test_missing_reordered_or_unreviewed_pass_is_blocked(self):
         report = manifest("form")
         variants = []

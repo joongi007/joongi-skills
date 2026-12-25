@@ -13,7 +13,7 @@ from pathlib import Path
 from joongi_hub.credential_lock import CredentialLock
 from joongi_hub.errors import RpcError
 from joongi_hub.storage import atomic_json
-from scripts.install_manager import AGENTS, Installer, InstallError, download_bundle
+from scripts.install_manager import AGENTS, Installer, InstallError, RollbackError, download_bundle
 from scripts.verify_release import _NoRedirect
 
 BASE = "https://joongi007.github.io/joongi-skills"
@@ -96,6 +96,7 @@ def apply_release(manager, revision, automatic=False):
     manager.health_check = health
     manager.manifest["release_revision"] = revision
     manager.manifest["download_base"] = BASE
+    manager.updating = True
     manager.install(selected, partial=True)
     return {a: manager.skipped.get(a, "updated" if a in selected else "review") for a in detected}
 
@@ -176,17 +177,24 @@ def native_peer():
     if manager.manifest.get("wsl_backend") != json.loads(backend):
         raise InstallError("WSL backend mismatch")
     manager.dry_run = dry == "1"
-    if revision:
-        if auto == "1" and not same_permissions(manager.runtime, Path(source)):
-            print(json.dumps({"host": "review"}))
-            return
-        result = apply_release(manager, revision, automatic=auto == "1")
-    else:
-        manager.keep_registration = True
-        manager.health_check = health
-        manager.install(partial=True)
-        result = {a: manager.skipped.get(a, "updated") for a in manager.detect()}
+    try:
+        result = _update_peer(manager, source, revision, automatic=auto == "1")
+    except RollbackError:
+        # Keep account paths and file names in the native process.
+        result = {"host": "recovery_required"}
     print(json.dumps(result))
+
+
+def _update_peer(manager, source, revision, *, automatic):
+    if revision:
+        if automatic and not same_permissions(manager.runtime, Path(source)):
+            return {"host": "review"}
+        return apply_release(manager, revision, automatic=automatic)
+    manager.keep_registration = True
+    manager.health_check = health
+    manager.updating = True
+    manager.install(partial=True)
+    return {a: manager.skipped.get(a, "updated") for a in manager.detect()}
 
 
 class Updates:
@@ -206,7 +214,24 @@ class Updates:
             raise RpcError(-32602, "업데이트 설정 경로를 확인하세요.")
         if not self.path.exists():
             return {"mode": "notify"}
-        return json.loads(self.path.read_bytes())
+        state = json.loads(self.path.read_bytes())
+        manager = Installer(self.home, ROOT)
+        if state.pop("_installation", None) != manager.manifest.get("install_id"):
+            return {"mode": "notify"}
+        if state.pop("_checked_revision", None) != manager.manifest.get("release_revision"):
+            return {"mode": state.get("mode", "notify")}
+        return state
+
+    def write(self, state):
+        manager = Installer(self.home, ROOT)
+        atomic_json(
+            self.path,
+            {
+                **state,
+                "_installation": manager.manifest.get("install_id"),
+                "_checked_revision": manager.manifest.get("release_revision"),
+            },
+        )
 
     def status(self):
         state = self.read()
@@ -219,14 +244,23 @@ class Updates:
         for agent in manager.detect():
             try:
                 manager._check_path(manager.home / AGENTS[agent][0])
-                agents[agent] = "managed" if agent in known else "new"
+                agents[agent] = manager.manifest.get("skipped_agents", {}).get(
+                    agent, "managed" if agent in known else "new"
+                )
+                if agent in known and not manager.registration_matches(agent):
+                    agents[agent] = "local_conflict"
             except InstallError:
                 agents[agent] = "external_path"
+            except (OSError, ValueError):
+                agents[agent] = "local_conflict"
         return {
             **state,
             "current": current,
             "agents": agents,
-            "status": state.get("status", "unchecked"),
+            "status": "partial"
+            if "local_conflict" in agents.values()
+            and state.get("status", "unchecked") in {"current", "updated", "unchecked", "review"}
+            else state.get("status", "unchecked"),
         }
 
     def mode(self, value):
@@ -237,7 +271,7 @@ class Updates:
             state.update(
                 mode=value, status="pinned" if value == "pinned" else "unchecked", checked=0
             )
-            atomic_json(self.path, state)
+            self.write(state)
         return self.status()
 
     def check(self, *, daily=False, request=False, approval=None):
@@ -267,7 +301,7 @@ class Updates:
                 state.update(checked=now, latest=revision)
                 automatic = mode == "auto" and (request or daily)
                 retry = bool(state.get("retry")) or bool(
-                    set(manager.detect()) - set(manager.manifest.get("configs", {}))
+                    set(self.status()["agents"].values()) & {"local_conflict", "new"}
                 )
                 if (
                     not approval
@@ -276,7 +310,7 @@ class Updates:
                     and (daily or automatic or not request)
                 ):
                     state.update(status="review")
-                    atomic_json(self.path, state)
+                    self.write(state)
                     return self.status()
                 if current == revision and not retry:
                     state["status"] = "current"
@@ -290,7 +324,7 @@ class Updates:
                         source = download_bundle(BASE, Path(tmp), expected=revision)
                         if automatic and not same_permissions(manager.runtime, source):
                             state.update(status="review")
-                            atomic_json(self.path, state)
+                            self.write(state)
                             return self.status()
                         phase = "install"
                         manager.source = source
@@ -320,11 +354,21 @@ class Updates:
                             if issues
                             else "updated",
                         )
+                        if "recovery_required" in issues:
+                            state.update(status="recovery_required", mode="manual")
                 else:
                     state["status"] = "pending" if request else "available"
+            except RollbackError:
+                state.update(
+                    status="recovery_required",
+                    mode="manual",
+                    checked=now,
+                    retry=True,
+                    result={"local": {"host": "recovery_required"}},
+                )
             except Exception:
                 state.update(status=phase + "_failed", checked=now)
-            atomic_json(self.path, state)
+            self.write(state)
             return self.status()
 
     def call(self, args, local=False):
@@ -372,5 +416,5 @@ class Updates:
                 start_new_session=True,
                 cwd=self.home,
             )
-        except (OSError, ValueError, RpcError):
+        except (OSError, ValueError, RpcError, InstallError):
             return

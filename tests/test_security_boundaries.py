@@ -112,7 +112,12 @@ class SecurityBoundaries(unittest.TestCase):
 
     def test_http_tokens_cannot_switch_project_by_path_header_or_metadata(self):
         self.hub.projects.put({"id": "p", "root": str(self.root), "common_skills": []})
-        config = configuration(self.hub, "p", mode="http")
+        bridge = configuration(self.hub, "p", mode="http")
+        self.assertNotIn("headers", bridge)
+        self.assertIn("--registration", bridge["args"])
+        self.assertNotIn("Bearer ", json.dumps(bridge))
+        config = configuration(self.hub, "p", mode="http", direct_http=True)
+        self.assertEqual(bridge, config["credential_bridge"])
         headers = config["headers"]
         self.assertEqual(
             self.request("POST", "/mcp/projects/p", self.initialize(), headers)[0], 200

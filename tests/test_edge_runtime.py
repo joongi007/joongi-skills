@@ -22,7 +22,13 @@ from joongi_hub.edge_companion.worker import (
     check,
     tab_urls,
 )
-from joongi_hub.edge_runtime import command, public_tools, server_config, unpack_package
+from joongi_hub.edge_runtime import (
+    command,
+    local_app_data,
+    public_tools,
+    server_config,
+    unpack_package,
+)
 from joongi_hub.errors import RpcError
 from joongi_hub.sandbox import Execution, validate_sandbox
 
@@ -32,6 +38,13 @@ ORIGINS = ["https://example.com"]
 
 
 class EdgeContracts(unittest.TestCase):
+    def test_unavailable_windows_folder_never_resolves_to_the_working_directory(self):
+        with patch("joongi_hub.edge_runtime.ps_command"), patch("subprocess.run") as run:
+            for invalid in ("", ".", "relative"):
+                run.return_value.stdout = invalid.encode()
+                with self.subTest(path=invalid), self.assertRaises(RpcError):
+                    local_app_data()
+
     def test_registry_cannot_supply_executable_script_path_or_environment(self):
         config = server_config(IDENT, FINGERPRINT)
         settings = config["sandbox"]
@@ -269,10 +282,7 @@ class WindowsEdgeGate(unittest.TestCase):
                 "Functional gate requires a valid PSF-signed Python; untrusted runtimes are refused"
             )
 
-        known = subprocess.check_output(
-            ps_command("[Console]::Write([Environment]::GetFolderPath('LocalApplicationData'))"),
-            text=True,
-        )
+        known = local_app_data()
         ident = uuid.uuid4().hex
         root = Path(known) / "joongi-hub/edge" / ident
         root.mkdir(parents=True)
@@ -325,12 +335,8 @@ class WindowsEdgeGate(unittest.TestCase):
         import uuid
 
         from joongi_hub.credential_store import dpapi
-        from joongi_hub.edge_runtime import ps_command
 
-        known = subprocess.check_output(
-            ps_command("[Console]::Write([Environment]::GetFolderPath('LocalApplicationData'))"),
-            text=True,
-        )
+        known = local_app_data()
         ident = uuid.uuid4().hex
         root = Path(known) / "joongi-hub/edge" / ident
         root.mkdir(parents=True)
@@ -359,5 +365,6 @@ class WindowsEdgeGate(unittest.TestCase):
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, b"")
+            self.assertIn(b"runtime-files", result.stderr)
         finally:
             shutil.rmtree(root)

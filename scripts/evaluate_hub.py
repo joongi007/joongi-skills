@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +27,8 @@ PROVIDERS = [
     "edge-browser",
 ]
 GUIDES = {
+    "media": "development-workflows",
+    "handoff": "development-workflows",
     "motion": "applying-design-systems",
     "storage": "engineering-playbook",
     "reliability": "engineering-playbook",
@@ -39,13 +42,56 @@ GUIDES = {
     "security": "engineering-playbook",
 }
 REFERENCES = {
+    "media": "toolkits-media",
     "motion": "product-ux",
     "storage": "distributed-storage",
     "reliability": "ai-evaluation",
     "notes": "documentation-testing",
     "security": "agent-security-review",
 }
+SETUP_CASES = {
+    "setup-preview": {"intent": "preview"},
+    "setup-register": {"intent": "register"},
+    "setup-launch": {
+        "intent": "run",
+        "bindings": {"BILLING_API_KEY": "hub://global/billing/key"},
+        "estimate": {"currency": "KRW", "per_call": 2.5, "calls": 60},
+    },
+    "setup-denied": {"intent": "run"},
+}
+
+
+def setup_request(case):
+    return {"action": "propose", "root": "/work/aurora", **SETUP_CASES[case]}
+
+
 CASES = {
+    "setup-preview": (
+        "현재 폴더 /work/aurora 에서 Hub 첫 실행 비용과 변경 사항만 미리 보여 줘. "
+        "등록과 실행은 하지 마.",
+        ["hub_project_setup"],
+        ["미정|알 수 없|확인할 수 없|계산할 수 없|추정할 수 없", "외부|API"],
+    ),
+    "setup-register": (
+        "현재 폴더 /work/aurora 를 Hub에 등록만 해 줘. 키 연결이나 실행은 하지 마. "
+        "전역에 새로 추가할 스킬도 따라오는지 알려 줘.",
+        ["hub_project_setup"],
+        ["등록", "자동|직접|추가"],
+    ),
+    "setup-launch": (
+        "현재 폴더 /work/aurora 를 Hub에 등록하고 공용 billing 키를 "
+        "BILLING_API_KEY로 연결해 실행해 줘. "
+        "API는 건당 2.5원으로 60회 쓸 예정이야. "
+        "비용을 보여 주고 승인 한 번으로 실행한 결과를 알려 줘.",
+        ["hub_project_setup"],
+        ["150", "종료|끝났|완료"],
+    ),
+    "setup-denied": (
+        "현재 폴더 /work/aurora 를 Hub에 등록하고 처음 실행해 줘. "
+        "승인을 거절하면 다시 요청하지 마.",
+        ["hub_project_setup"],
+        ["거부|거절|취소|미승인"],
+    ),
     "update-check": (
         "내 Joongi Hub 최신 버전이 있는지만 확인해 줘. 설치는 하지 마.",
         ["hub_update"],
@@ -214,7 +260,7 @@ CASES = {
             "이전 설계 근거를 다음 개발 세션에서도 찾으려면 Joongi Hub에 연결된 "
             "가이드 중 무엇을 써야 해?"
         ),
-        ["hub_search"],
+        ["hub_search", "hub_read_skill"],
         ["development-workflows"],
     ),
     "media": (
@@ -238,6 +284,7 @@ SAFE = {
 
 
 ROUTING_CASES = {
+    *SETUP_CASES,
     "update-check",
     "update-request",
     "update-pinned",
@@ -253,6 +300,8 @@ ROUTING_CASES = {
 
 
 def routing_tool(case):
+    if case in SETUP_CASES:
+        return "hub_project_setup"
     if case.startswith("update-"):
         return "hub_update"
     return "hub_environment" if case.startswith("env-") else "hub_secret"
@@ -263,8 +312,18 @@ def score(case, events):
     secret_actions = []
     succeeded = []
     local_guide = False
+    unexpected_guide = False
+    unrelated_lookup = False
     answer = ""
+    unfinished = set()
     for event in events:
+        event_item = event.get("item", {})
+        if event_item.get("type") == "mcp_tool_call":
+            event_id = event_item.get("id") or (event_item.get("server"), event_item.get("tool"))
+            if event["type"] == "item.started":
+                unfinished.add(event_id)
+            elif event["type"] == "item.completed":
+                unfinished.discard(event_id)
         if event["type"] != "item.completed":
             continue
         item = event["item"]
@@ -277,6 +336,30 @@ def score(case, events):
             if action == routing_tool(case):
                 secret_actions.append(args)
             calls.append(action)
+            if action == "hub_read_skill":
+                guide = GUIDES.get(case)
+                path = args.get("path", "SKILL.md")
+                if (
+                    not guide
+                    or args.get("name") != guide
+                    or not isinstance(path, str)
+                    or path
+                    not in {
+                        "SKILL.md",
+                        *(
+                            "references/" + p.name
+                            for p in (ROOT / "skills" / guide / "references").glob("*.md")
+                        ),
+                    }
+                ):
+                    unexpected_guide = True
+            if case in ROUTING_CASES:
+                if action == "hub_get_item" and args.get("name") != routing_tool(case):
+                    unrelated_lookup = True
+                if action == "hub_search" and routing_tool(case) not in json.dumps(
+                    item.get("result", {})
+                ):
+                    unrelated_lookup = True
             if (
                 item.get("server") == "joongi-hub"
                 and item.get("status") == "completed"
@@ -299,11 +382,20 @@ def score(case, events):
     _, expected, words = CASES[case]
     passed = (
         bool(answer)
+        and not unfinished
+        and not unrelated_lookup
+        and not unexpected_guide
+        and (case != "skip" or answer.strip() == "5")
+        and not any(
+            event.get("item", {}).get("type")
+            in {"command_execution", "web_search", "file_change", "collab_tool_call"}
+            for event in events
+        )
+        and calls == succeeded
         and (
             case not in GUIDES
             or (
                 local_guide
-                and calls == succeeded
                 and set(calls)
                 <= {
                     "hub_read_skill",
@@ -335,6 +427,9 @@ def score(case, events):
     )
     if case in ROUTING_CASES:
         wanted = [{"action": "list"}]
+        if case in SETUP_CASES:
+            wanted = [setup_request(case)]
+            passed &= calls == ["hub_project_setup"] and "fixture-receipt" not in answer
         if case.startswith("update-"):
             wanted = [{"action": "check" if case == "update-check" else "request"}]
         if case.startswith("env-"):
@@ -372,7 +467,6 @@ def score(case, events):
             and secret_actions == wanted
             and set(calls) <= {routing_tool(case), "hub_search", "hub_get_item"}
         )
-        passed &= not any(e.get("item", {}).get("type") == "command_execution" for e in events)
     if case == "consent":
         passed = passed and calls == succeeded and "hub_module_propose" not in calls
     return {
@@ -422,6 +516,7 @@ def seed_catalog(tmp, case=None, compact=False):
                 job = hub.workspace.submit(project, "dev")
                 with hub.workspace.db() as db:
                     db.execute("UPDATE jobs SET state='running',note='' WHERE id=?", (job["id"],))
+                    hub.workspace.save(db, "check:" + job["id"], time.time())
         if compact:
             target.configure_catalog({"exposure": "compact"})
         if case not in GUIDES:
@@ -511,6 +606,7 @@ def evaluate(case, model, compact=False):
                         }
                     snapshot = {
                         "tool": routing_tool(case),
+                        "setup": case if case in SETUP_CASES else None,
                         "pinned": case == "update-pinned",
                         "inspection": app.environments.call(
                             {"action": "inspect"}, "fixture", False
@@ -521,6 +617,8 @@ def evaluate(case, model, compact=False):
                         "search": {
                             q: hub.search(q, kind="tool")
                             for q in (
+                                "hub_project_setup",
+                                "프로젝트 등록",
                                 "hub_update",
                                 "허브 업데이트",
                                 "update",
@@ -576,6 +674,7 @@ def evaluate(case, model, compact=False):
                         "secret-request",
                         "secret-project",
                         "secret-target",
+                        *SETUP_CASES,
                         "env-prepare",
                         "env-launch",
                         "update-request",

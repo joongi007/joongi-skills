@@ -13,17 +13,10 @@ from joongi_hub.code_graph import server_config  # noqa: E402
 from joongi_hub.errors import RpcError  # noqa: E402
 from joongi_hub.service import Hub  # noqa: E402
 from joongi_hub.state_store import default_directory  # noqa: E402
-from joongi_hub.storage import Registry  # noqa: E402
 
 
 def register(config, state_dir, replace=False):
-    registry = Registry(state_dir)
-    existing = next((item for item in registry.list() if item["id"] == config["id"]), None)
-    if existing and existing != config and not replace:
-        raise RpcError(
-            -32602, "Server id already belongs to another registration; choose --id or --replace"
-        )
-    registry.put(config)
+    return Hub.register_adapter(state_dir, config, replace)
 
 
 def verify(config, state_dir):
@@ -66,14 +59,12 @@ def main(argv=None):
         return 0
     if args.register and args.state_dir is None:
         parser.error("--register requires an explicit --state-dir")
+    with tempfile.TemporaryDirectory(prefix="joongi-graph-check-") as temporary:
+        directory = Path(temporary)
+        register(config, directory)
+        result = verify(config, directory)
     if args.register:
         register(config, args.state_dir, args.replace)
-        result = verify(config, args.state_dir)
-    else:
-        with tempfile.TemporaryDirectory(prefix="joongi-graph-check-") as temporary:
-            directory = Path(temporary)
-            register(config, directory)
-            result = verify(config, directory)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

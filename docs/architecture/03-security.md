@@ -86,7 +86,7 @@ OS 키링은 저장 시 보호이며 프로세스 샌드박스가 아니다. 최
 
 Markdown의 raw HTML 실행은 끈다. 공개 문서의 Mermaid는 격리한 빌드 브라우저에서만 실행하고
 안전 검사한 SVG 이미지로 배포한다. 설정 재정의·상호작용·외부 리소스는 허용하지 않는다.
-[문서 빌드와 안전 설정](../installation/02-github-pages.md#markdown-문서를-사이트에서-읽기)을 따른다.
+[문서 빌드와 안전 설정](../installation/02-github-pages.md#웹-전용-문서)을 따른다.
 
 관리·HTTP MCP 로컬 토큰의 유효 기간·자동 교체·강제 폐기는 [로컬 세션 계약](../operations/10-security-boundaries.md#로컬-토큰-자동-교체)을 따른다.
 

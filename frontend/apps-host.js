@@ -86,8 +86,12 @@ window.JoongiApps = {
         } catch {
           /* View may already be gone. */
         }
-        await bridge.close();
-        frame.remove();
+        try {
+          await bridge.close();
+        } finally {
+          frame.remove();
+          await api(`/api/v1/apps/${view.token}/close`, { method: 'POST', body: '{}' });
+        }
       },
     };
   },

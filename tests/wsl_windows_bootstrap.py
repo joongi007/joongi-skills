@@ -1,4 +1,4 @@
-"""Reproduce native Windows HTTPS bootstrap testing from WSL without a public deployment.
+"""Verify Windows rejects an unsigned HTTPS download without installing it.
 
 Requires Windows PowerShell/Python, WSL interop, and openssl. The self-signed TLS
 certificate and installation home exist only in a temporary checkout directory.
@@ -28,16 +28,10 @@ $testHome = '@@ROOT@@\\home'
 $bootstrap = '@@ROOT@@\\remote-install.ps1'
 $installArgs = @('--home', $testHome, '--agent', 'copilot')
 & $bootstrap -Action install -DownloadBase '@@URL@@' -InstallArgs $installArgs
-if ($LASTEXITCODE -ne 0) { throw 'Remote bootstrap failed' }
-if (-not (Test-Path (Join-Path $testHome '.copilot/mcp-config.json'))) {
-    throw 'Remote MCP absent'
-}
-& $bootstrap -Action uninstall -DownloadBase '@@URL@@' -InstallArgs @('--home', $testHome)
-if ($LASTEXITCODE -ne 0) { throw 'Remote uninstall failed' }
-if (Test-Path (Join-Path $testHome '.local/bin/joongi-hub.cmd')) {
-    throw 'Runtime survived uninstall'
-}
-Write-Output 'Windows HTTPS bootstrap passed: download, hash, extraction, install, uninstall.'
+if ($LASTEXITCODE -eq 0) { throw 'Unsigned bundle was accepted' }
+if (Test-Path $testHome) { throw 'Installer wrote to the test home before verification' }
+Write-Output 'Unsigned HTTPS bootstrap refused on Windows.'
+exit 0
 """
 
 
@@ -70,7 +64,13 @@ def main():
             capture_output=True,
         )
         output = directory / "pages"
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=output)
+        requests = []
+
+        class Handler(http.server.SimpleHTTPRequestHandler):
+            def log_request(self, code="-", size="-"):
+                requests.append((self.path, code))
+
+        handler = functools.partial(Handler, directory=output)
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(cert, key)
@@ -104,6 +104,10 @@ def main():
             print(result.stdout.decode("utf-8", errors="replace"))
             if result.stderr:
                 print(result.stderr.decode("utf-8", errors="replace"), file=sys.stderr)
+            if ("/joongi-skills.sigstore.jsonl", 404) not in requests:
+                raise SystemExit("The Windows bootstrap did not reach the signature check")
+            if (directory / "home").exists():
+                raise SystemExit("Unexpected files from an unsigned bundle")
             return result.returncode
         finally:
             server.shutdown()

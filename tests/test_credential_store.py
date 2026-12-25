@@ -56,6 +56,30 @@ class CredentialStoreTests(unittest.TestCase):
                 self.store.save({"provider": {"access_token": "fake-replacement"}})
         self.assertEqual(self.path.read_bytes(), before)
         self.assertEqual(self.store.load(), self.records)
+        self.assertIsNone(self.store.cache)
+        self.assertEqual(
+            [f.name for f in self.vault.directory.iterdir()], [json.loads(before)["key"]]
+        )
+
+    def test_previous_keyring_items_remain_retryable_after_logout_and_restart(self):
+        self.store.save(self.records)
+        entry = self.vault.entry
+
+        def locked(action, key, data=None):
+            if action == "delete":
+                raise RpcError(-32045, "locked")
+            return entry(action, key, data)
+
+        with patch.object(self.vault, "entry", side_effect=locked):
+            self.assertEqual(self.store.save({"other": {"token": "replacement"}}), 1)
+            self.assertEqual(self.store.load(), {"other": {"token": "replacement"}})
+            self.assertEqual(self.store.save({}), 2)
+            self.assertEqual(self.store.load(), {})
+        reopened = CredentialStore(self.path, self.vault)
+        self.assertEqual(reopened.cleanup(), 2)
+        self.assertEqual(reopened.cleanup(retry=True), 0)
+        self.assertFalse(self.path.exists())
+        self.assertFalse(list(self.vault.directory.iterdir()))
 
     def test_plaintext_requires_explicit_migration_and_missing_vault_fails_closed(self):
         self.path.write_text(json.dumps(self.records))

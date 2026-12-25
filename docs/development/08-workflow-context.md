@@ -8,13 +8,13 @@ Hub 카탈로그 검색은 스킬을 찾고, 프로젝트 위키의 페이지는
 터미널 명령은 JSON을 반환한다. `list`는 어디서든 실행할 수 있다. 나머지 아래 예시는 대상 프로젝트의 checkout에서 실행한다.
 Joongi Skills의 소스에서 이 저장소를 대상으로 시험할 때는 `python3 -m joongi_hub workflow`를 사용한다.
 
-```bash
-joongi-hub workflow list "PRD 기획"
-joongi-hub workflow select joongi
-joongi-hub workflow status
-joongi-hub workflow context --task transport --query "STDIO transport"
-joongi-hub workflow worktree transport
-```
+| 목적 | 명령 |
+|---|---|
+| 개발 방식 검색 | `joongi-hub workflow list "PRD 기획"` |
+| 현재 프로젝트의 선택 저장 | `joongi-hub workflow select joongi` |
+| 선택 확인 | `joongi-hub workflow status` |
+| 인계와 위키 조회 | `joongi-hub workflow context --task transport --query "STDIO transport"` |
+| 새 브랜치와 worktree 만들기 | `joongi-hub workflow worktree transport` |
 
 선택은 기본 checkout의 Git에서 제외된 `.local/joongi-workflow.json`에
 저장하며 `joongi-hub workflow clear`로 해제한다. 선택 파일이 없으면 Joongi 가이드를 안내한다.
@@ -54,13 +54,19 @@ BMAD·Superpowers 선택 후 외부 스킬을 사용할 때는 원본의 해당 
 
 터미널에서도 같은 파일을 검토하고 공유할 수 있다.
 
+먼저 공유할 사본을 미리 본다.
+
 ```bash
 joongi-hub context preview api web docs/wiki/auth.md
-joongi-hub context publish api web docs/wiki/auth.md --sha256 <미리보기의-sha256>
-joongi-hub context list
 ```
 
-미리보기에 나오는 출처·대상·본문을 확인한 뒤 `<미리보기의-sha256>`을 실제 값으로 바꿔 실행한다.
+출처와 받을 프로젝트, 본문을 확인하고 공유가 승인되면 아래 명령의 `PREVIEW_ID`와 `SHA256`을 미리보기에서 받은 값으로 바꾼다.
+
+```bash
+joongi-hub context publish api web docs/wiki/auth.md --preview-id "PREVIEW_ID" --sha256 "SHA256"
+```
+
+공유한 목록은 `joongi-hub context list`로 확인한다.
 파일이 달라졌으면 공유 전에 새 내용을 확인한다. Hub는 공유한 시점의 사본을 이 컴퓨터의 상태 저장소에
 보관한다. 원본이 바뀌면 다시 검토해 공유한다. 위키 안의 다른 링크까지 자동으로 공유되지는 않는다.
 
@@ -98,7 +104,7 @@ joongi-hub workflow instructions --target claude
 ```
 
 명령은 대상 파일, 추가 문구와 변경 미리보기를 읽기 전용으로 반환한다. 기존 지침에 해당 문구가
-있으면 `unchanged`, 생성된 파일은 `generated`로 알려 준다. 에이전트는 대상과 내용을 보여 준 뒤
+있으면 `unchanged`, 표시만 남았거나 본문이 다르면 `review`, 생성 파일은 `generated`로 알려 준다. 에이전트는 대상과 내용을 보여 준 뒤
 사용자가 명시적으로 승인한 변경만 적용한다. 생성된 파일이라면 승인 전에 원본과 생성 결과의 범위를
 함께 확인한다. 승인 전에는 현재 작업에서만 추천 전략을 참고할 수 있다.
 
@@ -144,7 +150,8 @@ Codex는 기존 `.codex/hooks.json`, Claude Code는 `.claude/settings.json`의 `
 심볼릭 링크를 따라가지 않으며, 접근 오류가 있거나 항목 20,000개를 넘기면 `partial`로 표시한다.
 
 `workflow cleanup --older-than 30`은 `checkpoint --complete`로 완료한 뒤 30일이 지난
-체크포인트만 미리 보여 준다. 같은 명령에 `--apply`를 붙이면 실행 시점에 후보를 다시 확인해 정리한다.
+체크포인트만 미리 보여 준다. 삭제할 목록을 확인한 뒤 같은 명령에 `--apply --preview-id <preview_id>`를 붙인다.
+`<preview_id>`는 미리보기의 `preview_id` 값으로 바꾼다. 경로·기간·후보·내용이 달라지면 중단하고 다시 검토한다.
 진행 중인 체크포인트, 사용자가 작성한 위키와 문서, 세션 메모와 worktree는 원래 위치에 남는다.
 Git 추적에 포함된 파일은 정리 후보에서 제외한다.
 

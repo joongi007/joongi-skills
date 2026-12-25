@@ -5,7 +5,7 @@
    `joongi-hub workflow worktree <작업-id>`로 현재 커밋에서 별도 브랜치와 worktree를 만든다.
 3. 오래 이어지는 작업은 중단을 기다리지 않는다. 독립 검증을 마치거나 다음 작업을 넘기기 직전에
    `joongi-hub workflow checkpoint <작업-id> --verified "검증 결과" --next "다음 작업"`을 호출한다.
-   근거 파일 경로를 짧게 포함하고 실제 확인한 결과만 남긴다. 사람의 세션 메모는 기존
+   작업을 마쳤다면 같은 명령에 `--complete`를 붙인다. 근거 파일 경로와 실제 확인한 결과만 남긴다. 사람의 세션 메모는 기존
    `.local/sessions/<작업-id>.md`에서 함께 읽는다. 두 기록 모두 원본 대화와 비밀을 제외한다.
 4. 재개에 필요한 사실이 현재 세션과 작업 트리에 없으면 `joongi-hub workflow context --task <작업-id>`로
    인계 기록과 HEAD를 확인한다. 설계 근거까지 필요할 때 `--query "관련 용어 별칭"`을 추가한다.
@@ -95,5 +95,6 @@
 
 `joongi-hub workflow storage`로 위키·세션 메모·체크포인트·worktree의 사용량을 확인한다.
 정리 요청이 오면 `joongi-hub workflow cleanup`으로 오래된 완료 체크포인트 후보를 보여 준다.
-사용자가 그 후보의 삭제를 요청한 경우에만 `--apply`를 사용한다. 위키·세션 메모·worktree는 사용량을
+사용자가 그 후보의 삭제를 요청한 경우에만 같은 명령 뒤에 `--apply --preview-id <preview_id>`를 붙인다.
+미리보기에서 받은 값을 쓰고, 목록이 달라졌다면 새 후보를 다시 보여 준다. 위키·세션 메모·worktree는 사용량을
 보고하고 필요하면 소유자와 정리 범위를 협의한다.

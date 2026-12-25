@@ -18,6 +18,7 @@ from joongi_hub.upstream import validate_url
 
 FIELDS = {
     "api_key": ("key",),
+    "password": ("password",),
     "bearer": ("token",),
     "basic": ("username", "password"),
     "access_key": ("access_key_id", "secret_access_key", "session_token"),
@@ -55,7 +56,7 @@ def validate(kind, values, mode, target):
 
 
 def validate_target(kind, mode, target):
-    if mode == "project":
+    if mode in ("project", "store"):
         require(target == "")
         return
     require(
@@ -133,7 +134,7 @@ def quiet(args, env, *, payload=None, timeout=30):
 
 
 def use(mode, target, kind, values):
-    require(mode != "project")
+    require(mode not in ("project", "store"))
     validate(kind, values, mode, target)
     if mode == "https":
         return probe(target, kind, values)

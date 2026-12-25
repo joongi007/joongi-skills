@@ -155,11 +155,19 @@ class CredentialStore:
         self.identity = hashlib.sha256(str(self.path.resolve()).encode()).hexdigest()
         self.cache_key, self.cache = None, None
 
+    def clear_cache(self):
+        self.cache_key, self.cache = None, None
+
     def load(self):
-        raw = self.path.read_bytes()
+        try:
+            raw = self.path.read_bytes()
+        except OSError:
+            self.clear_cache()
+            raise
         digest = hashlib.sha256(raw).hexdigest()
-        if digest == self.cache_key and "dpapi" in self.vault.name:
+        if digest == self.cache_key and self.vault.name in {"windows-dpapi", "wsl-windows-dpapi"}:
             return copy.deepcopy(self.cache)
+        self.cache_key, self.cache = None, None
         marker = json.loads(raw)
         kind = marker.get("protected") if isinstance(marker, dict) else None
         if kind in {"windows-dpapi", "wsl-windows-dpapi"}:
@@ -169,10 +177,11 @@ class CredentialStore:
                 )
             value = self.vault.crypt(base64.b64decode(marker["data"], validate=True), decrypt=True)
         elif kind in {"macos-keychain", "linux-secret-service"}:
-            if kind != self.vault.name or not re.fullmatch(
-                self.identity + r"-[a-f0-9]{32}", marker.get("key", "")
-            ):
-                raise RpcError(-32045, "인증 저장소와 OS 키링의 식별자가 일치하지 않습니다.")
+            retired = self._retired(marker)
+            if retired and "key" not in marker:
+                return {}
+            if not marker.get("key"):
+                raise RpcError(-32045, "OS 키링 식별자를 찾을 수 없습니다.")
             value = self.vault.entry("read", marker["key"])
             if not value:
                 raise RpcError(-32045, "OS 키링의 인증 항목을 찾을 수 없습니다.")
@@ -183,18 +192,79 @@ class CredentialStore:
         records = json.loads(value)
         if not isinstance(records, dict):
             raise RpcError(-32045, "인증 저장소의 형식이 올바르지 않습니다.")
-        self.cache_key, self.cache = digest, copy.deepcopy(records)
+        if kind in {"windows-dpapi", "wsl-windows-dpapi"}:
+            self.cache_key, self.cache = digest, copy.deepcopy(records)
         return records
 
+    def _retired(self, marker):
+        if marker.get("protected") not in {"macos-keychain", "linux-secret-service"}:
+            return []
+        retired = marker.get("retired", [])
+        if (
+            marker["protected"] != self.vault.name
+            or not isinstance(retired, list)
+            or len(retired) > 2048
+            or marker.get("key") in retired
+            or not all(
+                isinstance(key, str) and re.fullmatch(self.identity + r"-[a-f0-9]{32}", key)
+                for key in [*retired, *([marker["key"]] if "key" in marker else [])]
+            )
+        ):
+            raise RpcError(-32045, "인증 저장소와 OS 키링의 식별자가 일치하지 않습니다.")
+        return retired
+
+    def _marker(self):
+        if self.path.is_symlink() or self.path.parent.is_symlink():
+            raise RpcError(-32045, "인증 저장소의 symlink는 지원하지 않습니다.")
+        if not self.path.exists():
+            return {}
+        if self.path.stat().st_size > 1024 * 1024:
+            raise RpcError(-32045, "인증 저장소 크기 제한을 넘었습니다.")
+        marker = json.loads(self.path.read_bytes())
+        if not isinstance(marker, dict):
+            raise RpcError(-32045, "인증 저장소 형식을 확인하세요.")
+        return marker
+
+    def cleanup(self, *, retry=False):
+        marker = self._marker()
+        pending = self._retired(marker)
+        if not retry or not pending:
+            return len(pending)
+        remaining = []
+        for key in pending:
+            try:
+                self.vault.entry("delete", key)
+            except (OSError, RpcError):
+                remaining.append(key)
+        if remaining == pending:
+            return len(remaining)
+        if remaining:
+            marker["retired"] = remaining
+        else:
+            marker.pop("retired", None)
+        try:
+            if remaining or marker.get("key"):
+                atomic_json(self.path, marker)
+            else:
+                self.path.unlink(missing_ok=True)
+        except OSError:
+            return len(pending)
+        return len(remaining)
+
     def save(self, records):
+        self.clear_cache()
+        old = self._marker()
+        retired = list(self._retired(old))
+        if old.get("protected") in {"macos-keychain", "linux-secret-service"} and old.get("key"):
+            if len(retired) >= 2048:
+                raise RpcError(-32045, "OS 키링의 이전 인증정보를 먼저 정리하세요.")
+            retired.append(old["key"])
         if not records:
-            if self.path.exists():
-                old = json.loads(self.path.read_bytes())
-                if old.get("key"):
-                    self.vault.entry("delete", old["key"])
-                self.path.unlink()
-            self.cache_key, self.cache = None, None
-            return
+            if retired:
+                atomic_json(self.path, {"protected": self.vault.name, "retired": retired})
+                return self.cleanup(retry=True)
+            self.path.unlink(missing_ok=True)
+            return 0
         data = json.dumps(records, ensure_ascii=False).encode()
         if len(data) > 512 * 1024:
             raise RpcError(-32045, "인증 저장소 크기 제한을 넘었습니다.")
@@ -205,14 +275,27 @@ class CredentialStore:
             key = self.identity + "-" + secrets.token_hex(16)
             self.vault.entry("write", key, data)
             marker = {"protected": kind, "key": key}
-        old = json.loads(self.path.read_bytes()) if self.path.exists() else {}
-        atomic_json(self.path, marker)
-        self.cache_key = None
-        if old.get("key") and old.get("protected") == kind:
-            try:
-                self.vault.entry("delete", old["key"])
-            except RpcError:
-                pass  # A failed cleanup never replaces a committed marker with plaintext.
+            if retired:
+                marker["retired"] = retired
+        try:
+            atomic_json(self.path, marker)
+        except Exception:
+            if marker.get("key"):
+                try:
+                    self.vault.entry("delete", marker["key"])
+                except (RpcError, OSError):
+                    # A failed publish may still leave the staged OS item behind.
+                    if not old or old.get("protected") == kind:
+                        atomic_json(
+                            self.path,
+                            {
+                                **old,
+                                "protected": kind,
+                                "retired": [*old.get("retired", []), marker["key"]],
+                            },
+                        )
+            raise
+        return self.cleanup(retry=True) if retired else 0
 
     def migrate(self):
         if not self.path.exists():

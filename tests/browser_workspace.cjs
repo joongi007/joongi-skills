@@ -1,8 +1,9 @@
 'use strict';
+/* global loadingId -- Playwright evaluates the refresh checks in the Hub page. */
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { chromium } = require('playwright');
@@ -58,6 +59,16 @@ async function main() {
   });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
+  await page.addInitScript(() => {
+    const schedule = window.setInterval.bind(window);
+    window.setInterval = (callback, delay, ...args) => {
+      if (delay !== 4000) return schedule(callback, delay, ...args);
+      window.pollWorkspace = callback;
+      return schedule(() => {
+        if (!window.manualPoll) callback(...args);
+      }, delay);
+    };
+  });
   await page.goto(fixture.ui_url);
   const profile = page.locator('#profile-select');
   await profile.waitFor();
@@ -84,6 +95,9 @@ async function main() {
   await page.getByLabel('작업 범위').selectOption('web');
   await page.getByRole('button', { name: '파일 용량 확인' }).click();
   await page.getByText('개인 위키 ·', { exact: false }).waitFor();
+  await page.reload();
+  await page.locator('#profile-select option[value="web"]').waitFor({ state: 'attached' });
+  assert.equal(await profile.inputValue(), 'web');
   const launch = await mcp('hub_environment', {
     action: 'prepare',
     preset: 'dev',
@@ -135,14 +149,15 @@ async function main() {
   assert.equal(await card.getByLabel('사용 만료 시각 (선택)').inputValue(), '2098-05-01T09:00');
 
   await card.getByText('사용 승인', { exact: true }).click();
-  await page.getByText('사용 중인 권한', { exact: true }).waitFor();
+  await page.getByText('회수', { exact: true }).waitFor();
   assert(!(await page.content()).includes('dummy-for-browser'));
   assert.equal(
     (await mcp('hub_secret', { action: 'status', request_id: ticket.request_id })).status,
     'approved',
   );
   await page.getByText('회수', { exact: true }).click();
-  await page.getByText('사용 중인 권한', { exact: true }).waitFor({ state: 'hidden' });
+  await page.getByText('회수', { exact: true }).waitFor({ state: 'hidden' });
+  await page.getByText('모두 회수', { exact: true }).waitFor();
   assert.equal(
     (await mcp('hub_secret', { action: 'status', request_id: ticket.request_id })).status,
     'unavailable',
@@ -184,6 +199,29 @@ async function main() {
     (await mcp('hub_secret', { action: 'use', request_id: localOnly.request_id })).code,
     -32602,
   );
+  for (const alias of ['first', 'second']) {
+    const pending = await mcp('hub_secret', {
+      action: 'request',
+      kind: 'password',
+      mode: 'store',
+      alias,
+    });
+    assert.equal(pending.status, 'pending');
+  }
+  await page.getByText('환경 새로고침', { exact: true }).click();
+  const first = card.filter({ hasText: '요청 확인 · first' });
+  const second = card.filter({ hasText: '요청 확인 · second' });
+  await first.getByLabel('비밀번호', { exact: true }).fill('unsent-password');
+  await second.getByLabel('비밀번호', { exact: true }).fill('second-password');
+  await second.getByText('프로젝트에 저장', { exact: true }).click();
+  await page.getByText('second · 비밀번호', { exact: true }).waitFor();
+  assert.equal(await first.getByLabel('비밀번호', { exact: true }).inputValue(), 'unsent-password');
+  assert(
+    !(await page.evaluate(() =>
+      JSON.stringify([localStorage, sessionStorage]).includes('unsent-password'),
+    )),
+  );
+  await first.getByText('거절', { exact: true }).click();
   await page.getByText('dev 실행 준비', { exact: true }).waitFor();
   const recipe = page
     .locator('.vault-section')
@@ -236,6 +274,9 @@ async function main() {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await recipe.getByText('이 구성 승인', { exact: true }).click();
   await page.getByText('dev 실행 준비', { exact: true }).waitFor({ state: 'hidden' });
+  await page.getByText('dev · 실행 전', { exact: true }).waitFor();
+  await page.getByText('이번 승인 회수', { exact: true }).waitFor();
+  assert.equal(await page.getByText('모두 회수', { exact: true }).count(), 1);
   assert.equal(
     (
       await mcp('hub_environment', {
@@ -252,10 +293,127 @@ async function main() {
     'running',
   );
   await page.setViewportSize({ width: 1336, height: 1000 });
+  await profile.selectOption('global');
+  await page.getByText('비밀 관리 켜기', { exact: true }).click();
+  await page.getByText('새 비밀 등록', { exact: true }).click();
+  const editorNew = page.locator('.vault-editor').filter({ hasText: 'OS 저장소에 등록' });
+  await editorNew.getByLabel('별칭', { exact: true }).fill('shared');
+  await editorNew.getByLabel('종류', { exact: true }).selectOption('password');
+  await editorNew.getByLabel('비밀번호', { exact: true }).fill('shared-test-only');
+  assert.equal(await editorNew.getByLabel('사용 방식', { exact: true }).inputValue(), 'store');
+  await editorNew.getByText('OS 저장소에 등록', { exact: true }).click();
+  await page.getByText('shared · 비밀번호', { exact: true }).waitFor();
+  writeFileSync(join(directory, 'web', '.env'), 'TOKEN=unused\nMISSING=first\n');
+  writeFileSync(
+    join(directory, 'web', 'script.cjs'),
+    "process.exit(process.env.TOKEN === 'shared-test-only' && process.env.MISSING === 'changed' ? 0 : 1)",
+  );
+  const bindings = {
+    TOKEN: 'hub://global/shared/password?fallback=dotenv',
+    MISSING: 'hub://global/not-set/key?fallback=dotenv',
+  };
+  const pendingRun = await mcp('hub_environment', {
+    action: 'prepare',
+    preset: 'worker',
+    bindings,
+  });
+  assert.equal(pendingRun.status, 'pending');
+  await profile.selectOption('web');
+  const script = page.locator('.vault-editor').filter({ hasText: '이 구성 승인' });
+  await script
+    .getByLabel('실행 명령 (JSON 배열)')
+    .fill(JSON.stringify([process.execPath, 'script.cjs']));
+  for (const [key, source] of Object.entries(bindings))
+    assert.equal(await script.getByLabel(key, { exact: true }).inputValue(), source);
+  page.once('dialog', (d) => d.accept());
+  await script.getByText('이 구성 승인', { exact: true }).click();
+  await script.waitFor({ state: 'detached' });
+  writeFileSync(join(directory, 'web', '.env'), 'TOKEN=unused\nMISSING=changed\n');
+  const started = await mcp('hub_environment', {
+    action: 'run',
+    preset: 'worker',
+    request_id: pendingRun.request_id,
+  });
+  assert.equal(started.status, 'running');
+  assert.match(started.next, /Omit request_id/);
+  const consumed = await mcp('hub_environment', {
+    action: 'status',
+    preset: 'worker',
+    request_id: pendingRun.request_id,
+  });
+  assert.equal(consumed.status, 'unavailable');
+  let result;
+  for (let i = 0; i < 80; i++) {
+    result = await mcp('hub_environment', { action: 'status', preset: 'worker' });
+    if (result.status !== 'running') break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.equal(result.status, 'completed');
+  assert(
+    !JSON.stringify(await mcp('hub_environment', { action: 'inspect' })).includes(
+      'shared-test-only',
+    ),
+  );
+  const addEnv = page
+    .locator('details')
+    .filter({ has: page.getByText('실행 구성 추가', { exact: true }) })
+    .last();
+  await addEnv.locator('summary').first().click();
+  const extra = addEnv.getByLabel('추가할 변수 이름');
+  const addVariable = addEnv.getByText('변수 추가', { exact: true });
+  for (const bad of ['NOT-VALID', 'TOKEN']) {
+    await extra.fill(bad);
+    await addVariable.click();
+    assert.equal(await extra.inputValue(), bad);
+    assert.equal(await extra.getAttribute('aria-invalid'), 'true');
+    await page.locator('#notice.error').waitFor();
+  }
+  for (const key of ['argv', 'name', 'mode']) {
+    await extra.fill(key);
+    await addVariable.click();
+    assert.equal(
+      await addEnv.getByLabel(key, { exact: true }).evaluate((n) => n.tagName),
+      'SELECT',
+    );
+  }
+  await addEnv.getByLabel('실행 구성 이름').fill('manual');
+  await addEnv
+    .getByLabel('실행 명령 (JSON 배열)')
+    .fill(JSON.stringify([process.execPath, 'script.cjs']));
+  await addEnv.getByLabel('TOKEN', { exact: true }).selectOption('hub://global/shared/password');
+  assert.match(
+    await addEnv.locator('.binding-summary:visible').innerText(),
+    /공용 · shared \/ password/,
+  );
+  await addEnv.getByLabel('MISSING', { exact: true }).selectOption('shared-fallback');
+  await addEnv.getByLabel('MISSING 공용 별칭').fill('not-set');
+  assert.equal(await addEnv.getByLabel('MISSING 키 필드').inputValue(), 'key');
+  page.once('dialog', (d) => d.accept());
+  writeFileSync(
+    join(directory, 'web', '.env'),
+    'TOKEN=unused\nMISSING=changed\nADDED=hub://global/shared/password\n',
+  );
+  await addEnv.getByText('실행 구성 저장', { exact: true }).click();
+  const editEnv = page.getByText('manual 다시 설정', { exact: true });
+  await editEnv.click();
+  const edited = editEnv.locator('..');
+  assert.equal(
+    await edited.getByLabel('실행 명령 (JSON 배열)').inputValue(),
+    JSON.stringify([process.execPath, 'script.cjs']),
+  );
+  assert.equal(
+    await edited.getByLabel('TOKEN', { exact: true }).inputValue(),
+    'hub://global/shared/password',
+  );
+  assert.equal(await edited.getByLabel('MISSING', { exact: true }).inputValue(), bindings.MISSING);
+  assert.equal(await edited.getByLabel('ADDED', { exact: true }).inputValue(), 'skip');
   await page.getByRole('button', { name: '실행 작업', exact: true }).click();
   const settings = page.getByText('설정과 제안', { exact: true });
   await settings.click();
   await page.getByLabel('구성 이름').fill('example');
+  await settings.click();
+  await settings.click();
+  assert.equal(await page.getByLabel('구성 이름').inputValue(), 'example');
   await page.getByLabel('로컬 이미지').fill('example:dev');
   await page.getByRole('button', { name: '설정 저장' }).click();
   await page.getByText('설정을 저장했습니다.', { exact: true }).waitFor();
@@ -277,6 +435,21 @@ async function main() {
   await accept.waitFor();
   assert(await accept.isDisabled());
   await page.getByLabel('변경 범위와 실행 권한을 확인했습니다.').check();
+  await page.evaluate(() => {
+    window.manualPoll = true;
+  });
+  await page.waitForFunction(() => loadingId === null);
+  let triggered = false;
+  await page.route(
+    '**/api/v1/state',
+    async (route) => {
+      // Trigger the real poll handler while the foreground response is still in flight.
+      await page.evaluate(() => window.pollWorkspace());
+      triggered = true;
+      await route.continue();
+    },
+    { times: 1 },
+  );
   await accept.click();
   await accept.waitFor({ state: 'detached', timeout: 6000 }).catch(async (e) => {
     console.error(await page.locator('#notice').innerText());
@@ -290,13 +463,72 @@ async function main() {
     ).status,
     'accepted',
   );
+  assert(triggered, 'The foreground refresh must overlap a scheduled poll');
   assert.equal((await mcp('hub_workspace_status', {})).presets.length, 3);
+  await settings.click();
+  await page.getByLabel('구성 이름').fill('unsaved');
+  await page.getByLabel('로컬 이미지').fill('draft:dev');
+  const secondTab = await browser.newPage();
+  try {
+    await secondTab.goto(fixture.ui_url);
+    await secondTab.locator('#page[data-profile=global]').waitFor();
+    await secondTab.getByLabel('작업 범위').selectOption('web');
+    await secondTab.locator('#page[data-profile=web]').waitFor();
+    await secondTab.getByRole('button', { name: '실행 작업', exact: true }).click();
+    await secondTab.getByText('설정과 제안', { exact: true }).click();
+    await secondTab.getByLabel('구성 이름').fill('another');
+    await secondTab.getByLabel('로컬 이미지').fill('another:dev');
+    await secondTab.getByRole('button', { name: '설정 저장' }).click();
+    await secondTab.getByText('설정을 저장했습니다.', { exact: true }).waitFor();
+  } finally {
+    await secondTab.close();
+  }
+  await page.bringToFront();
+  await page.evaluate(() => window.pollWorkspace());
+  await page.getByRole('button', { name: '실행 구성 다시 보기' }).click();
+  assert.equal(await page.getByLabel('구성 이름').inputValue(), 'unsaved');
+  assert.equal(await page.getByLabel('로컬 이미지').inputValue(), 'draft:dev');
+  assert.equal(await page.locator('.workspace-launch option[value="another"]').count(), 1);
+  await settings.click();
   await page.getByLabel('실행 구성', { exact: true }).selectOption('dev');
   await page.getByText('프로젝트 볼륨', { exact: true }).click();
   await page.getByText('dev / web', { exact: true }).waitFor();
-  await page.getByRole('button', { name: '실행 요청' }).click();
+  // A late timer response must not hide a job submitted while it was in flight.
+  let unblock;
+  const hold = new Promise((resolve) => {
+    unblock = resolve;
+  });
+  let observed;
+  const captured = new Promise((resolve) => {
+    observed = resolve;
+  });
+  await page.route(
+    '**/api/v1/state',
+    async (route) => {
+      const response = await route.fetch();
+      observed();
+      await hold;
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  await page.evaluate(() => window.pollWorkspace());
   const jobs = page.locator('[data-job]');
-  await jobs.getByText('대기 중', { exact: true }).waitFor();
+  try {
+    await Promise.race([
+      captured,
+      new Promise((_, reject) => {
+        setTimeout(() => reject(Error('The scheduled refresh did not start')), 8000).unref();
+      }),
+    ]);
+    await page.getByRole('button', { name: '실행 요청' }).click();
+    await jobs.getByText('대기 중', { exact: true }).waitFor({ timeout: 6000 });
+  } finally {
+    unblock();
+    await page.evaluate(() => {
+      window.manualPoll = false;
+    });
+  }
   assert(!(await page.locator('#workspace-live').innerText()).includes('null'));
   const overview = page.getByLabel('실행 현황');
   await overview.getByText('시작·대기').waitFor();
@@ -318,7 +550,23 @@ async function main() {
   await jobs.getByText('취소됨', { exact: true }).waitFor();
   assert(await page.locator('details[open]').getByText('프로젝트 볼륨').isVisible());
 
+  const previous = page.locator(`[data-job="${queued.id}"]`);
+  const record = previous.getByText('실행 기록', { exact: true });
+  await record.click();
+  await previous.locator('details[open] pre').waitFor();
+  await record.focus();
   const submitted = await mcp('hub_workspace_submit', { preset: 'dev' });
+  await page.evaluate(() => window.pollWorkspace());
+  const cancelSubmitted = page
+    .locator(`[data-job="${submitted.id}"]`)
+    .getByRole('button', { name: '작업 취소' });
+  await cancelSubmitted.waitFor({ timeout: 6000 });
+  assert(await previous.locator('details[open] pre').isVisible());
+  assert(await record.evaluate((el) => el === document.activeElement));
+  assert.equal(
+    await overview.locator('div').filter({ hasText: '시작·대기' }).locator('strong').innerText(),
+    '1',
+  );
   await page.getByLabel('작업 범위').selectOption('global');
   await settings.click();
   await page.getByLabel('세션 자동 회수', { exact: true }).check();
@@ -327,8 +575,24 @@ async function main() {
     true,
   );
   await settings.click();
-  await page.getByRole('button', { name: '새 작업 일시 중지' }).click();
+  const pauseRequests = page.getByRole('button', { name: '새 작업 일시 중지' });
+  let pauseLocked = false;
+  await page.route(
+    '**/api/v1/workspace/pause',
+    async (route) => {
+      try {
+        await page.evaluate(() => window.pollWorkspace());
+        await page.waitForFunction(() => loadingId === null);
+        pauseLocked = await pauseRequests.isDisabled();
+      } finally {
+        await route.continue();
+      }
+    },
+    { times: 1 },
+  );
+  await pauseRequests.click();
   await page.getByText('새 작업 일시 중지 중', { exact: true }).waitFor();
+  assert(pauseLocked, 'A timer must not enable a second click while pause is pending');
   assert.equal((await mcp('hub_workspace_status', {})).policy.pause_new, true);
   await page.getByRole('button', { name: '새 작업 받기' }).click();
   await page

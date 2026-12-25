@@ -117,6 +117,10 @@ def validate_auth(auth, transport):
         raise RpcError(-32602, "인증 헤더 이름이 올바르지 않습니다.")
 
 
+def token_due(token):
+    return token.get("expires_at") is not None and token["expires_at"] <= time.time() + 30
+
+
 def fingerprint(config):
     return hashlib.sha256(
         json.dumps(
@@ -198,8 +202,21 @@ class AuthManager:
             return rows[config["id"]]
 
     def reset_consent(self, config):
-        self.consent_epoch(config, rotate=True)
+        with self.lock:
+            self.consent_epoch(config, rotate=True)
+            self.pending = {
+                key: p for key, p in self.pending.items() if p["server"] != config["id"]
+            }
         self.consent_reset(config["id"])
+
+    def login_current(self, pending, config):
+        return (
+            pending
+            and pending["expires"] > time.time()
+            and pending["server"] == config["id"]
+            and pending["fingerprint"] == fingerprint(config)
+            and pending["epoch"] == self.consent_epoch(config)
+        )
 
     @contextlib.contextmanager
     def guard_consent(self, config, epoch):
@@ -211,10 +228,13 @@ class AuthManager:
 
     def _read(self):
         if self.path.is_symlink() or self.path.parent.is_symlink():
+            self.store.clear_cache()
             raise RpcError(-32040, "인증 저장소의 symlink는 지원하지 않습니다.")
         if not self.path.exists():
+            self.store.clear_cache()
             return {}
         if self.path.stat().st_size > 1024 * 1024:
+            self.store.clear_cache()
             raise RpcError(-32040, "인증 저장소 크기 제한을 넘었습니다.")
         try:
             return self.store.load()
@@ -227,6 +247,15 @@ class AuthManager:
 
     def _write(self, records):
         self.store.save(records)
+
+    def cleanup(self, *, retry=False):
+        with self.lock:
+            try:
+                return self.store.cleanup(retry=retry)
+            except (OSError, ValueError, RpcError):
+                if retry:
+                    raise RpcError(-32045, "OS 키링의 정리 상태를 확인할 수 없습니다.") from None
+                return None
 
     def secret_values(self, config):
         with self.lock:
@@ -278,10 +307,8 @@ class AuthManager:
                 )
             )
             token = row.get("token", {})
-            expired = token.get("expires_at") is not None and token["expires_at"] <= time.time()
-            rejected = self.challenges.get(config["id"], {}).get("fingerprint") == fingerprint(
-                config
-            )
+            expired = token_due(token)
+            rejected = bool(self._current_challenge(config))
             return {
                 "type": kind,
                 "configured": configured,
@@ -290,10 +317,7 @@ class AuthManager:
                 "expires_at": token.get("expires_at"),
                 "login_required": kind not in {"none", "external", "client_credentials"}
                 and (not configured or rejected or (expired and not token.get("refresh_token"))),
-                "pending": any(
-                    p["server"] == config["id"] and p["expires"] > time.time()
-                    for p in self.pending.values()
-                ),
+                "pending": any(self.login_current(p, config) for p in self.pending.values()),
             }
 
     def set_manual(self, config, values):
@@ -323,18 +347,27 @@ class AuthManager:
         fields = dict(re.findall(r'([A-Za-z_]+)="([^"\r\n]*)"', value))
         with self.lock:
             self.challenges[config["id"]] = {
+                "epoch": self.consent_epoch(config),
                 "fingerprint": fingerprint(config),
                 **{k: fields[k] for k in ("resource_metadata", "scope") if k in fields},
             }
+
+    def _current_challenge(self, config):
+        challenge = self.challenges.get(config["id"], {})
+        if challenge and (
+            challenge.get("fingerprint") != fingerprint(config)
+            or challenge.get("epoch") != self.consent_epoch(config)
+        ):
+            self.challenges.pop(config["id"], None)
+            return {}
+        return challenge
 
     def _metadata(self, config):
         auth = config.get("auth", {})
         resource = endpoint(config["url"])
         p = urlsplit(resource)
         origin = urlunsplit((p.scheme, p.netloc, "", "", ""))
-        challenge = self.challenges.get(config["id"], {})
-        if challenge.get("fingerprint") != fingerprint(config):
-            challenge = {}
+        challenge = self._current_challenge(config)
         if not challenge and not auth.get("resource_metadata_url") and not auth.get("issuer"):
             from joongi_hub.upstream import HttpTransport
 
@@ -569,9 +602,12 @@ class AuthManager:
                 "resource": resource,
                 "scopes": scopes,
             }
-            self._save(config, {**self._record(config), **row})
+            # An unfinished re-login must not replace metadata used by an active token.
+            if not self._record(config).get("token"):
+                self._save(config, row)
             identity = secrets.token_urlsafe(32)
             pending = {
+                "epoch": self.consent_epoch(config),
                 "server": config["id"],
                 "config": config,
                 "fingerprint": fingerprint(config),
@@ -655,7 +691,11 @@ class AuthManager:
         state = values.get("state", [""])[0]
         with self.lock:
             pending = self.pending.pop(state, None)
-            if not pending or pending["expires"] <= time.time() or "verifier" not in pending:
+            if (
+                not pending
+                or not self.login_current(pending, pending["config"])
+                or "verifier" not in pending
+            ):
                 raise RpcError(-32040, "로그인 요청이 만료됐거나 state가 올바르지 않습니다.")
             if "error" in values or not values.get("code"):
                 raise RpcError(-32040, "로그인이 취소되었거나 인증 코드가 없습니다.")
@@ -686,13 +726,8 @@ class AuthManager:
     def poll(self, config, identity):
         with self.lock:
             pending = self.pending.get(identity)
-            if (
-                not pending
-                or pending["server"] != config["id"]
-                or pending["fingerprint"] != fingerprint(config)
-                or pending["expires"] <= time.time()
-                or "device_code" not in pending
-            ):
+            if not self.login_current(pending, config) or "device_code" not in pending:
+                self.pending.pop(identity, None)
                 raise RpcError(-32040, "device 로그인 요청이 만료됐거나 대상이 다릅니다.")
             now = time.time()
             if now < pending["next_poll"]:
@@ -759,9 +794,7 @@ class AuthManager:
                     + base64.b64encode((username + ":" + password).encode()).decode()
                 }
             token = row.get("token", {})
-            expired = (
-                token.get("expires_at") is not None and token["expires_at"] <= time.time() + 30
-            )
+            expired = token_due(token)
             if kind == "client_credentials" and (not token or expired):
                 metadata, resource, scopes = self._metadata(config)
                 registration = self._registration(
@@ -793,7 +826,15 @@ class AuthManager:
                         },
                     )
                     token = self._save_token(config, row, updated)
-                except RpcError:
+                except RpcError as exc:
+                    if (exc.data or {}).get("reason") not in {
+                        "invalid_grant",
+                        "invalid_client",
+                        "access_denied",
+                    }:
+                        raise RpcError(
+                            -32040, "지금은 인증을 갱신할 수 없습니다. 잠시 후 다시 시도하세요."
+                        ) from None
                     self.logout(config, revoke=False)
                     raise RpcError(-32040, "인증 갱신에 실패했습니다. 다시 로그인하세요.") from None
             if not token and allow_anonymous and kind in {"oauth", "device_code"}:
@@ -811,6 +852,7 @@ class AuthManager:
             if not token.get("refresh_token"):
                 return False
             if rejected != "Bearer " + token.get("access_token", ""):
+                self.challenges.pop(config["id"], None)
                 return True
             try:
                 updated = self._token_request(
@@ -825,9 +867,18 @@ class AuthManager:
                 )
                 self._save_token(config, row, updated)
                 return True
-            except RpcError:
-                self.logout(config, revoke=False)
-                return False
+            except RpcError as exc:
+                if (exc.data or {}).get("reason") in {
+                    "invalid_grant",
+                    "invalid_client",
+                    "access_denied",
+                }:
+                    self.logout(config, revoke=False)
+                    return False
+                self.challenges.pop(config["id"], None)
+                raise RpcError(
+                    -32040, "지금은 인증을 갱신할 수 없습니다. 잠시 후 다시 시도하세요."
+                ) from None
 
     def logout(self, config, revoke=True):
         with self.lock:
@@ -855,6 +906,5 @@ class AuthManager:
             records.pop(config["id"], None)
             self._write(records)
             self.reset_consent(config)
-            self.pending = {k: v for k, v in self.pending.items() if v["server"] != config["id"]}
             self.challenges.pop(config["id"], None)
         return {"logged_out": True, "revoked": revoked}

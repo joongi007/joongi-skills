@@ -52,6 +52,18 @@ class EnvironmentTests(unittest.TestCase):
             time.sleep(0.05)
         self.fail("timeout")
 
+    def test_failed_browser_open_keeps_one_receipt_and_explains_recovery(self):
+        with patch.object(
+            self.hub.agent_panels, "open", side_effect=OSError("unavailable")
+        ) as opened:
+            first = self.m.call({"action": "prepare"}, "agent", True)
+            again = self.m.call({"action": "prepare"}, "agent", True)
+        opened.assert_called_once()
+        self.assertFalse(first["browser_opened"])
+        self.assertEqual(first["request_id"], again["request_id"])
+        self.assertIn("hub_open_settings", again["next"])
+        self.assertNotIn("hub_open_settings", self.call("prepare")["next"])
+
     def test_owner_confirmed_project_only_secret(self):
         vault = self.m.vault
         request = dict(
@@ -98,6 +110,272 @@ class EnvironmentTests(unittest.TestCase):
             with self.assertRaises(RpcError):
                 self.call("prepare", bindings=bad)
 
+    def save_global(self, **extra):
+        vault = self.hub.secret_manager
+        vault.manage(dict(profile="global", action="enable"))
+        vault.manage(
+            dict(
+                profile="global",
+                action="save",
+                alias="account",
+                kind="password",
+                values={"password": "test-global"},
+                mode="store",
+                **extra,
+            )
+        )
+        return vault.state()["saved"]["account"]["ref"]
+
+    def test_shared_script_requires_owner_and_reads_only_selected_values(self):
+        version = self.save_global()
+        self.file.write_text("TOKEN=local\nFALLBACK=first\nOTHER=unused\n")
+        source = "hub://global/account/password?fallback=dotenv"
+        missing = "hub://global/unset/key?fallback=dotenv"
+        proposal = {"TOKEN": source, "FALLBACK": missing}
+        ticket = self.call("prepare", bindings=proposal)["request_id"]
+        self.assertEqual(self.call("run")["status"], "approval_required")
+        request = self.m.inspect(self.m.vault.state(), True)["requests"][0]
+        self.assertEqual(request["bindings"], proposal)
+        config = dict(
+            self.body,
+            id=request["id"],
+            variables={
+                "TOKEN": {"source": source, "version": version},
+                "FALLBACK": {"source": missing, "version": None},
+            },
+            command=[
+                sys.executable,
+                "-c",
+                "import os,sys; sys.exit(0 if (os.environ.get('TOKEN'),"
+                "os.environ.get('FALLBACK'),os.environ.get('OTHER'))"
+                "==('test-global','second',None) else 1)",
+            ],
+        )
+        self.manage(**config)
+        self.file.write_text("TOKEN=local\nFALLBACK=second\nOTHER=unused\n")
+        self.assertEqual(self.call("run", request_id=ticket)["status"], "running")
+        self.assertEqual(self.wait(), "completed")
+        for text in ("test-global", "second", version, "account"):
+            self.assertNotIn(text, str(self.call("inspect")))
+        other = self.root.parent / "other"
+        other.mkdir()
+        project = self.hub.projects.put({"id": "other", "root": str(other)})
+        isolated = self.hub.scoped(project["id"]).environments
+        isolated.vault.manage({"action": "enable", "profile": "other"})
+        self.assertEqual(
+            isolated.call({"action": "run"}, "test", False)["status"], "approval_required"
+        )
+        self.hub.secret_manager.manage(
+            dict(
+                profile="global",
+                action="save",
+                alias="unset",
+                kind="api_key",
+                values={"key": "now-present"},
+                mode="store",
+            )
+        )
+        with self.assertRaises(RpcError):
+            self.call("run")
+
+    def test_absent_alias_reuse_requires_new_approval_after_revocation(self):
+        self.hub.secret_manager.manage(dict(profile="global", action="enable"))
+        for scope, vault in (("global", self.hub.secret_manager), ("project", self.m.vault)):
+            with self.subTest(scope=scope):
+                source = f"hub://{scope}/missing/key?fallback=dotenv"
+                current = self.m.vault.state().get("environments", {}).get("dev", {})
+                self.manage(
+                    ref=current.get("ref"),
+                    **dict(self.body, variables={"TOKEN": {"source": source}}),
+                )
+                self.assertEqual(self.call("run")["status"], "running")
+                self.assertEqual(self.wait(), "completed")
+                profile = vault.hub.profile_id
+                vault.manage(
+                    dict(
+                        profile=profile,
+                        action="save",
+                        alias="missing",
+                        kind="api_key",
+                        mode="store",
+                        values={"key": "new-value"},
+                    )
+                )
+                version = vault.state()["saved"]["missing"]["ref"]
+                vault.manage(
+                    dict(profile=profile, action="revoke", alias="missing", version=version)
+                )
+                self.assertTrue(self.call("inspect")["presets"]["dev"]["needs_review"])
+                with self.assertRaises(RpcError):
+                    self.call("run")
+
+    def test_changed_project_key_cannot_replace_visible_choice(self):
+        vault = self.m.vault
+        values = dict(
+            profile="web",
+            action="save",
+            alias="account",
+            kind="password",
+            values={"password": "first"},
+            mode="store",
+        )
+        vault.manage(values)
+        first = vault.state()["saved"]["account"]["ref"]
+        vault.manage(dict(values, version=first, values={"password": "second"}))
+        with self.assertRaises(RpcError):
+            self.manage(
+                **dict(
+                    self.body,
+                    variables={
+                        "TOKEN": {"source": "hub://project/account/password", "version": first}
+                    },
+                )
+            )
+
+    def test_revoke_removes_pending_one_time_values_and_approval_state(self):
+        version = self.save_global()
+        ticket = self.call("prepare")["request_id"]
+        key = next(iter(self.m.requests))
+        self.manage(
+            **dict(
+                self.body,
+                id=key,
+                remember=False,
+                auto=False,
+                variables={
+                    "TOKEN": {"source": "hub://global/account/password", "version": version},
+                    "EXTRA": {"source": "input", "value": "one-time-placeholder"},
+                },
+            )
+        )
+        self.assertEqual(self.call("status", request_id=ticket)["status"], "approved")
+        self.hub.secret_manager.manage(
+            dict(profile="global", action="revoke", alias="account", version=version)
+        )
+        self.assertEqual(self.call("status", request_id=ticket)["status"], "unavailable")
+        self.assertNotIn(key, self.m.requests)
+        for i in range(16):
+            self.call("prepare", preset=f"app{i}")
+        self.switch("clear")
+        self.call("prepare")
+        self.assertEqual(len(self.m.requests), 1)
+
+    def test_global_reference_retirement_never_falls_back(self):
+        version = self.save_global()
+        variables = {
+            "TOKEN": {"source": "hub://global/account/password?fallback=dotenv", "version": version}
+        }
+        self.manage(**dict(self.body, variables=variables))
+        ref = self.m.vault.state()["environments"]["dev"]["ref"]
+        with self.assertRaises(RpcError):
+            self.manage("export", ref=ref)
+        self.save_global(version=version)
+        with self.assertRaises(RpcError):
+            self.call("run")
+        with self.assertRaises(RpcError):
+            self.manage(ref=ref, **dict(self.body, variables=variables))
+        variables["TOKEN"]["version"] = self.hub.secret_manager.state()["saved"]["account"]["ref"]
+        self.manage(ref=ref, **dict(self.body, variables=variables))
+        for action in ("clear", "disable", "enable"):
+            self.hub.secret_manager.manage(dict(profile="global", action=action))
+            with self.assertRaises(RpcError):
+                self.call("run")
+            inspection = self.call("inspect")["presets"]["dev"]
+            self.assertTrue(inspection["needs_review"])
+            self.assertFalse(inspection["auto"])
+
+    def test_global_expiry_revoke_and_live_dotenv(self):
+        version = self.save_global(expires_at=int(time.time()) + 600)
+        variables = {"TOKEN": {"source": "hub://global/account/password?fallback=dotenv"}}
+        self.manage(**dict(self.body, variables=variables))
+        with patch("joongi_hub.secret_manager.time.time", return_value=time.time() + 800):
+            with self.assertRaises(RpcError):
+                self.call("run")
+        self.hub.secret_manager.manage(
+            dict(profile="global", action="revoke", alias="account", version=version)
+        )
+        with self.assertRaises(RpcError):
+            self.call("run")
+        ref = self.m.vault.state()["environments"]["dev"]["ref"]
+        self.manage(ref=ref, **dict(self.body, variables={"TOKEN": {"source": "dotenv-live"}}))
+        self.file.write_text("TOKEN=changed\n")
+        self.assertEqual(self.call("run")["status"], "running")
+        self.assertEqual(self.wait(), "failed")
+        self.file.unlink()
+        with self.assertRaises(RpcError):
+            self.call("run")
+
+    def test_stored_request_while_disabled_settles_after_enabling(self):
+        self.save_global()
+        manager = self.hub.secret_manager
+        manager.manage({"profile": "global", "action": "disable"})
+        request = manager.call(
+            dict(action="request", alias="account", kind="password", mode="store"), "test", False
+        )
+        self.assertEqual(request["status"], "pending")
+        manager.manage({"profile": "global", "action": "enable"})
+        self.assertEqual(
+            manager.call(dict(action="status", request_id=request["request_id"]), "test", False)[
+                "status"
+            ],
+            "stored",
+        )
+        self.assertFalse(manager.view()["pending"])
+
+    def test_cancelled_success_does_not_enable_dotenv_cleanup(self):
+        self.manage(**self.body)
+        state = self.m.vault.state()
+        ref = state["environments"]["dev"]["ref"]
+        self.m.verified["dev"] = ref
+        child = Mock(returncode=0)
+        child.poll.return_value = None
+        with (
+            patch.object(project_env, "spawn", return_value=(child, None)),
+            patch.object(project_env, "stop"),
+        ):
+            self.call("run")
+            self.call("stop")
+            self.assertEqual(self.wait(), "stopped")
+        self.assertFalse(self.m.inspect(state, True)["presets"]["dev"]["verified"])
+        with self.assertRaises(RpcError):
+            self.manage("cleanup", ref=ref)
+        self.assertTrue(self.file.exists())
+
+    def test_replaced_keys_can_be_cleaned_up_after_os_recovers(self):
+        vault = self.hub.secret_manager
+        version = self.save_global()
+        old = vault.store(version)
+        original = vault.store
+        with (
+            patch.object(old, "save", side_effect=RpcError(-32045, "locked")),
+            patch.object(
+                vault, "store", side_effect=lambda ref: old if ref == version else original(ref)
+            ),
+        ):
+            new = self.save_global(version=version)
+        self.assertNotEqual(new, version)
+        self.assertTrue(old.path.exists())
+        self.assertEqual(vault.view()["cleanup_pending"], 1)
+        result = vault.manage({"profile": "global", "action": "cleanup_retired"})
+        self.assertEqual(result["cleanup_pending"], 0)
+        self.assertFalse(old.path.exists())
+        self.assertTrue(vault.store(new).path.exists())
+
+    def test_registration_change_clears_automatic_permissions(self):
+        from joongi_hub.local_auth import authenticate_local, local_token
+
+        self.manage(**self.body)
+        token = local_token(self.hub.state_dir, "web")
+        self.hub.projects.delete("web")
+        self.hub.projects.put({"id": "web", "root": str(self.root)})
+        self.assertFalse(authenticate_local(self.hub.state_dir, token, "web"))
+        current = self.hub.scoped("web").environments
+        self.assertFalse(current.vault.state()["enabled"])
+        current.vault.manage({"profile": "web", "action": "enable"})
+        self.assertEqual(
+            current.call({"action": "run"}, "test", False)["status"], "approval_required"
+        )
+
     def test_names(self):
         (self.root / "compose.yaml").write_text("image: ${IMAGE:-demo}")
         (self.root / ".env.example").write_text("PATH=\nAPI_KEY=\n")
@@ -135,6 +413,123 @@ class EnvironmentTests(unittest.TestCase):
             self.manage("export", ref=ref)
         self.manage("forget", ref=ref)
         self.assertEqual(self.call("run")["status"], "approval_required")
+
+    def test_new_request_does_not_launch_previous_auto_preset_without_receipt(self):
+        self.manage(**self.body)
+        old = self.m.vault.state()["environments"]["dev"]["ref"]
+        ticket = self.call("prepare", bindings={"TOKEN": "dotenv-live"})["request_id"]
+        self.assertIn("request_id", self.call("run")["next"])
+        self.file.write_text("TOKEN=once\n")
+        self.manage(
+            **{
+                **self.body,
+                "ref": old,
+                "id": environment.digest(ticket),
+                "remember": False,
+                "variables": {"TOKEN": {"source": "dotenv-live"}},
+                "command": [sys.executable, "-c", "import os; assert os.environ['TOKEN']=='once'"],
+            }
+        )
+        missing = self.call("run")
+        self.assertEqual(missing["status"], "approval_required")
+        self.assertNotIn(ticket, str(missing))
+        self.assertNotIn("dev", self.m.jobs)
+        self.assertIn("request_id", self.call("status", request_id=ticket)["next"])
+        self.assertEqual(self.call("run", request_id=ticket)["status"], "running")
+        self.assertEqual(self.wait(), "completed")
+        self.assertEqual(self.call("run")["status"], "running")
+        self.assertEqual(self.wait(), "completed")
+
+    def test_owner_edit_resumes_saved_inputs_without_returning_values(self):
+        self.manage(**self.body)
+        ref = self.m.vault.state()["environments"]["dev"]["ref"]
+        recipe = self.manage("edit", ref=ref)
+        self.assertEqual(
+            recipe,
+            {"command": self.body["command"], "mode": "process", "bindings": {"TOKEN": "saved"}},
+        )
+        self.assertNotIn("dummy-private", str(recipe))
+        self.file.write_text("TOKEN=changed")
+        self.manage(**{**self.body, "ref": ref, "variables": {"TOKEN": {"source": "saved"}}})
+        self.assertEqual(self.call("run")["status"], "running")
+        self.assertEqual(self.wait(), "completed")
+        with self.assertRaises(RpcError):
+            self.manage("edit", ref=ref)
+        with self.assertRaises(RpcError):
+            self.call("edit", ref=ref)
+
+    def test_terminal_environment_receipts_are_evicted_before_live_ones(self):
+        live = self.call("prepare", preset="active")["request_id"]
+        for _ in range(20):
+            receipt = self.call("prepare")["request_id"]
+            self.manage("deny", id=environment.digest(receipt))
+        self.assertEqual(self.call("status", request_id=live, preset="active")["status"], "pending")
+        self.assertEqual(self.call("prepare")["status"], "pending")
+        self.assertLessEqual(len(self.m.requests), 16)
+
+    def test_owner_can_revoke_one_unsaved_approval_without_stopping_others(self):
+        first = self.call("prepare")["request_id"]
+        other = self.call("prepare", preset="other")["request_id"]
+        for name, ticket in (("dev", first), ("other", other)):
+            self.m.manage(
+                {
+                    **self.body,
+                    "action": "configure",
+                    "profile": "web",
+                    "id": environment.digest(ticket),
+                    "remember": False,
+                    "preset": name,
+                }
+            )
+        active = self.m.inspect(self.m.vault.state(), True)["approvals"]
+        self.assertEqual([r["name"] for r in active], ["dev", "other"])
+        for private in ("dummy-private", first, other):
+            self.assertNotIn(private, str(active))
+        self.assertNotIn("approvals", self.call("inspect"))
+        with self.assertRaises(RpcError):
+            self.manage("cancel_approval", id=environment.digest(other))
+        self.manage("cancel_approval", id=active[0]["id"])
+        self.assertEqual(self.call("status", request_id=first)["status"], "unavailable")
+        with self.assertRaises(RpcError):
+            self.call("run", request_id=first)
+        self.assertEqual(
+            self.call("status", preset="other", request_id=other)["status"], "approved"
+        )
+        self.switch("clear")
+        self.assertEqual(
+            self.call("status", preset="other", request_id=other)["status"], "unavailable"
+        )
+
+    def test_revoke_only_the_launch_receipt_keeps_previous_auto_grant(self):
+        self.manage(**self.body)
+        receipt = self.call("prepare")["request_id"]
+        identity = environment.digest(receipt)
+        version = self.m.vault.state()["environments"]["dev"]["ref"]
+        self.manage("allow", id=identity, ref=version)
+        (approval,) = self.m.inspect(self.m.vault.state(), True)["approvals"]
+        self.assertTrue(approval["auto"])
+        self.manage("cancel_approval", id=approval["id"])
+        self.assertEqual(self.call("status", request_id=receipt)["status"], "unavailable")
+        with self.assertRaises(RpcError):
+            self.call("run", request_id=receipt)
+        self.assertTrue(self.m.vault.state()["environments"]["dev"]["auto"])
+
+    def test_reapproval_after_command_inputs_changed_cannot_reuse_old_binding(self):
+        self.manage(**self.body)
+        (self.root / ".env.example").write_text("OPTIONAL=\n")
+        self.assertEqual(self.call("run")["status"], "approval_required")
+        request = self.call("prepare")["request_id"]
+        current = self.m.inspect(self.m.vault.state(), True)["presets"]["dev"]
+        self.assertTrue(current["needs_review"])
+        self.assertTrue(current["command_changed"])
+        self.assertFalse(current["auto"])
+        self.assertEqual(current["command"], self.body["command"])
+        args = {"id": environment.digest(request), "ref": current["ref"]}
+        with self.assertRaisesRegex(RpcError, "프로젝트 설정"):
+            self.manage("allow", **args)
+        self.manage(**args, **self.body)
+        self.assertEqual(self.call("run", request_id=request)["status"], "running")
+        self.assertEqual(self.wait(), "completed")
 
     def test_once(self):
         ticket = self.call("prepare")["request_id"]
@@ -244,7 +639,18 @@ class EnvironmentTests(unittest.TestCase):
                 }
             },
         )
-        self.manage(**{**self.body, "command": [], "mode": "compose"})
+        self.save_global()
+        self.manage(
+            **{
+                **self.body,
+                "command": [],
+                "mode": "compose",
+                "variables": {
+                    "TOKEN": {"source": "dotenv"},
+                    "PASSWORD": {"source": "hub://global/account/password"},
+                },
+            }
+        )
         job = ws.submit(project, "dev")
         with ws.db(write=False) as db:
             row = db.execute("SELECT * FROM jobs WHERE id=?", (job["id"],)).fetchone()
@@ -254,7 +660,8 @@ class EnvironmentTests(unittest.TestCase):
         self.assertNotIn("dummy-private", repr(work))
         with patch.object(environment, "workspace_vault", return_value=self.m.vault):
             self.assertEqual(
-                environment.workspace_values(ws.directory.parent, work), {"TOKEN": "dummy-private"}
+                environment.workspace_values(ws.directory.parent, work),
+                {"TOKEN": "dummy-private", "PASSWORD": "test-global"},
             )
             work["preset"]["network"] = "default"
             with self.assertRaises(RpcError):

@@ -9,6 +9,7 @@ if [[ -n "${BASH_SOURCE[0]:-}" ]]; then
 fi
 PYTHON="${JOONGI_PYTHON:-python3}"
 DOWNLOAD_BASE="${JOONGI_DOWNLOAD_BASE:-@DOWNLOAD_BASE@}"
+INSTALL_SOURCE='@INSTALL_SOURCE@'
 
 if ! command -v "$PYTHON" >/dev/null 2>&1; then
   printf '%s\n' 'Python 3.10+ is required. Set JOONGI_PYTHON to its executable.' >&2
@@ -18,7 +19,7 @@ if ! "$PYTHON" -I -c 'import sys; raise SystemExit(sys.version_info < (3, 10))';
   printf '%s\n' 'Python 3.10+ is required. Set JOONGI_PYTHON to a supported executable.' >&2
   exit 1
 fi
-if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/scripts/install_manager.py" ]]; then
+if [[ "$INSTALL_SOURCE" != release && -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/scripts/install_manager.py" ]]; then
   exec "$PYTHON" -I -B "$SCRIPT_DIR/scripts/install_manager.py" "$@"
 fi
 if [[ "$DOWNLOAD_BASE" == @* || -z "$DOWNLOAD_BASE" ]]; then
@@ -82,6 +83,7 @@ with tempfile.TemporaryDirectory(prefix="joongi-bootstrap-") as temporary:
                 output.parent.mkdir(parents=True, exist_ok=True)
                 with archive.extractfile(member) as source:
                     output.write_bytes(source.read())
+    (target / ".verified-revision").write_text(verified["revision"], encoding="ascii")
     manager = target / "joongi-skills/scripts/install_manager.py"
     if not manager.is_file():
         raise SystemExit("Bundle has no installer")

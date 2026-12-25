@@ -43,7 +43,14 @@ def validate(target_stage, report):
     if target_stage not in STAGES or not isinstance(report, dict):
         raise RpcError(-32602, "target_stage와 report 객체를 확인하세요.")
     try:
-        if len(json.dumps(report, allow_nan=False).encode()) > 128000:
+        if (
+            len(
+                json.dumps(
+                    report, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+                ).encode("utf-8")
+            )
+            > 128000
+        ):
             raise ValueError
     except (ValueError, TypeError, RecursionError):
         raise RpcError(-32602, "report는 128 KB 이하의 유한 JSON 값이어야 합니다.") from None
@@ -142,7 +149,7 @@ def validate(target_stage, report):
                 or type(value) not in {int, float}
                 or (isinstance(limit, float) and not math.isfinite(limit))
                 or (isinstance(value, float) and not math.isfinite(value))
-                or not 0 <= value <= limit
+                or not 0 < value <= limit
                 or limit <= 0
             ):
                 fail(key + ": 양수 예산과 그 이하의 실제 측정값이 필요합니다.")

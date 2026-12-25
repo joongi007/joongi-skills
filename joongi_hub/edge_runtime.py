@@ -175,6 +175,21 @@ def public_tools(tools):
     return selected
 
 
+def local_app_data():
+    # Known folder API, not an MCP-supplied path or an inherited LOCALAPPDATA override.
+    known = subprocess.run(
+        ps_command("[Console]::Write([Environment]::GetFolderPath('LocalApplicationData'))"),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        timeout=10,
+        check=True,
+    ).stdout
+    path = Path(known.decode("utf-8"))
+    if not path.is_absolute() or not path.is_dir():
+        raise RpcError(-32046, "Windows 사용자 프로필의 LocalApplicationData 폴더를 확인하세요.")
+    return path
+
+
 def prepare(allowed, profile="Default"):
     """Must run on Windows as an explicit owner CLI operation."""
     if os.name != "nt":
@@ -186,17 +201,8 @@ def prepare(allowed, profile="Default"):
     allowed = origins(allowed)
     from joongi_hub.credential_store import dpapi
 
-    # Known folder API, not an MCP-supplied path or an inherited LOCALAPPDATA override.
-    known = subprocess.run(
-        ps_command("[Console]::Write([Environment]::GetFolderPath('LocalApplicationData'))"),
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=10,
-        check=True,
-    ).stdout
     ident = uuid.uuid4().hex
-    root = Path(known) / "joongi-hub/edge" / ident
+    root = local_app_data() / "joongi-hub/edge" / ident
     root.mkdir(parents=True)
     # Remove inherited ACEs and grant only the current owner. The prepared tree is private.
     acl = (
@@ -294,7 +300,7 @@ def server_config(ident, fingerprint):
 
 
 def cli(args):
-    from joongi_hub.storage import Registry
+    from joongi_hub.service import Hub
 
     if not args.prepare and not args.register:
         raise RpcError(-32602, "edge-browser --prepare 또는 --register를 지정하세요.")
@@ -351,19 +357,6 @@ def cli(args):
         raise RpcError(-32602, "사이트·프로필 변경은 새 준비가 필요합니다.")
     if args.register:
         config = server_config(args.connection_id or "", args.fingerprint or "")
-        registry = Registry(args.state_dir)
-        with registry.lock:
-            old = next((s for s in registry.list() if s["id"] == "edge-browser"), None)
-            if (
-                old
-                and old != config
-                and (
-                    not args.replace or old.get("sandbox", {}).get("backend") != "first-party-edge"
-                )
-            ):
-                raise RpcError(
-                    -32602, "기존 등록을 보존했습니다. 검토 후 --register --replace를 사용하세요."
-                )
-            registry.put(config)
+        Hub.register_adapter(args.state_dir, config, args.replace, "first-party-edge")
         result = {**(result or {}), "server": "edge-browser", "registered": True, "started": False}
     return result

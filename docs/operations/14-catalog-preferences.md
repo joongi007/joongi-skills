@@ -21,7 +21,7 @@ MCP를 끄면 해당 서버의 검색·native 도구 목록과 원격 스킬 조
 실행 중인 외부 프로세스나 이미 시작한 작업의 취소를 의미하지도 않습니다.
 
 설정은 상태 저장소의 `catalog-preferences.json`에 저장하며 공용과 프로젝트가 각각 가집니다.
-프로젝트의 공용 항목 선택/로컬 스킬 우선순위에 현재 범위의 선호를 추가 적용합니다.
+공용 출처의 스킬과 MCP를 프로젝트로 가져오면 공용에서 지정한 분류를 유지합니다. 프로젝트에서 개별 항목의 분류를 바꾸면 그 프로젝트에만 적용합니다. 공용에서 검색을 끈 항목은 프로젝트가 분류를 바꿔도 다시 노출되지 않습니다. 같은 이름의 프로젝트 스킬이 있으면 프로젝트 파일을 먼저 사용합니다.
 native 목록을 읽는 에이전트는 설정 변경 후 MCP 연결을 다시 열어 갱신합니다.
 
 ## 출처별 폴더 등록
@@ -65,12 +65,16 @@ hub_catalog_configure(patch={"disabled":{"skill":["applying-design-systems","cre
 `category_overrides`는 `skill:company__design-guide` 또는 `server:서버ID`를 키로 분류 배열을 지정합니다.
 외부 MCP는 기본 도구 분류에 속하며 필요하면 서버 단위로 바꿉니다.
 
-출처 등록 예시는 다음과 같습니다. `/path/to/company-skills`를 실제 존재하는 경로로 바꾸고
-`sources` 배열에 유지할 기존 출처도 함께 포함합니다.
+새 출처의 `path`에는 이 컴퓨터에 있는 폴더의 절대 경로를 넣습니다. MCP의 `patch.sources`는 ID별로 추가하거나 수정합니다. 생략한 출처는 유지되며 기존 경로는 다시 입력할 필요가 없습니다. `hub_catalog_status`는 출처 경로를 숨깁니다.
 
 ```json
 {"patch":{"sources":[{"id":"company","name":"회사 스킬","path":"/path/to/company-skills","enabled":true,"category":"design"}]}}
 ```
+
+- 기존 출처를 잠시 끄려면 `patch={"sources":[{"id":"company","enabled":false}]}`를 보냅니다. 분류만 지우려면 `"category":null`로 지정합니다.
+- 등록을 해제하려면 `patch={"remove_sources":["company"]}`를 보냅니다. 원본 폴더는 그대로 둡니다.
+- 설정을 바꾸거나 초기화하기 직전에 `hub_catalog_status`를 조회하고, 받은 `revision`을 `hub_catalog_configure` 또는 `hub_catalog_reset`의 최상위 인자로 함께 보내세요. 그사이 다른 곳에서 변경했다면 거절됩니다. MCP는 기존 클라이언트를 위해 `revision` 생략도 허용합니다.
+- 관리 웹은 전체 출처 목록을 편집합니다. 관리 API의 설정 저장과 초기화에는 조회한 `revision`을 `X-Hub-Revision` 헤더에 넣어야 합니다. 충돌하면 **변경 취소·다시 읽기**로 최신 상태를 확인한 뒤 필요한 변경만 다시 적용합니다.
 
 ## 회사 기본값과 native 설치 구분
 
@@ -78,15 +82,16 @@ Hub에서 스킬을 끄더라도 에이전트의 native 스킬 폴더에 이미 
 기본 디자인 스킬을 native로 설치하지 않으려면 설치 명령에 다음 옵션을 붙입니다.
 클론의 저장소 루트에서 실행하는 Bash 예시입니다.
 
-```bash
-bash install.sh install --exclude-category design
-bash install.sh update --exclude-category documentation
-bash install.sh update --reset-skill-selection
-```
+| 목적 | 명령 |
+|---|---|
+| 디자인 제외 | `bash install.sh install --exclude-category design` |
+| 문서도 제외 | `bash install.sh update --exclude-category documentation` |
+| 선택을 모두 초기화하고 전체 설치 | `bash install.sh update --reset-skill-selection` |
 
 첫 명령의 제외는 설치 manifest에 저장되며 업데이트·새 에이전트 감지에도 유지됩니다.
 추가 `--exclude-category`는 기존 제외에 누적되고 반복해 여러 종류를 지정할 수 있습니다.
-`--reset-skill-selection`은 저장 제외를 비운 뒤 같은 명령에 새로 지정한 제외를 적용합니다.
+`--reset-skill-selection`은 저장한 이름·제외 목록과 에이전트별 선택을 모두 초기화하고, 같은 명령의 새 선택을 적용합니다. 옵션을 더 붙이지 않으면 전체를 선택합니다.
+전체를 설치한 뒤 처음 `--skill`로 이름을 정하면 다른 사본은 남지만 기본 업데이트 대상에서 빠집니다. 다음부터 지정한 이름은 누적됩니다. 파일 변경은 `--dry-run`으로 먼저 확인하세요.
 카탈로그 설정과 설치 선택은 별개이며 한쪽의 초기화가 다른 쪽을 바꾸지 않습니다.
 
 이미 설치된 제외 대상은 이 설치기가 관리하고 사용자가 수정하지 않은 사본만 제거합니다.

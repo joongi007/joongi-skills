@@ -67,7 +67,11 @@ async function main() {
     const shot = page.locator('img[src*="screens/"]');
     assert.equal(
       await shot.count(),
-      path === 'index' || path === 'docs/secrets' ? 2 : path === 'docs/workspace' ? 3 : 1,
+      ['index', 'docs/workspace'].includes(path)
+        ? 3
+        : ['docs/start', 'docs/secrets'].includes(path)
+          ? 2
+          : 1,
       path,
     );
     for (const img of await shot.all()) {
@@ -84,8 +88,45 @@ async function main() {
       );
     }
   }
+  const setupHeading = '프로젝트를 한 번에 등록하고 실행하기';
+  const setupHash = '#section-' + setupHeading.replaceAll(' ', '-');
+  for (const [source, width] of [
+    ['index', 1440],
+    ['guide', 375],
+    ['docs/tools', 320],
+  ]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('https://pages.example/joongi-skills/' + source + '.html');
+    const link = page.locator('a[href*="start.html#section-"]').filter({ hasText: /등록/ }).first();
+    if (source === 'index' && process.env.JOONGI_SETUP_CAPTURE) {
+      const block = page.locator('#project-setup');
+      await block.scrollIntoViewIfNeeded();
+      await block.locator('img').evaluate((img) => img.decode());
+      await block.screenshot({ path: join(process.env.JOONGI_SETUP_CAPTURE, 'home.png') });
+    }
+    await link.click({ timeout: 3000 });
+    await page.waitForURL((url) => decodeURIComponent(url.hash) === setupHash, { timeout: 3000 });
+    const target = page.locator('[id="' + setupHash.slice(1) + '"]');
+    const box = await target.boundingBox();
+    assert(
+      box && box.y < 800 && box.y >= -1,
+      'First-launch guide should be visible from ' + source,
+    );
+    const image = page.locator('img[src*="project-setup.png"]');
+    assert.equal(await image.count(), 1);
+    assert((await image.locator('..').getAttribute('href'))?.endsWith('project-setup.png'));
+    if (process.env.JOONGI_SETUP_CAPTURE)
+      await page.screenshot({
+        path: join(process.env.JOONGI_SETUP_CAPTURE, 'guide-' + width + '.png'),
+      });
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await page.goto('https://pages.example/joongi-skills/docs/start.html');
   await page.getByRole('heading', { name: 'Joongi Hub 시작하기', exact: true }).waitFor();
+  assert.match(
+    await page.locator('.document-sections').innerText(),
+    /공용 목록을 비워도 키 선택은 바뀌지 않습니다/,
+  );
   await page.goto('https://pages.example/joongi-skills/docs/reference.html');
   const image = page.locator('.mermaid-diagram img');
   await image.waitFor();
@@ -102,6 +143,39 @@ async function main() {
     .click();
   assert(page.url().endsWith('#section-windows'));
   await page.locator('#section-windows').waitFor();
+  const flag = page
+    .locator('.document-sections :is(p, li) > code')
+    .filter({ hasText: /^--skill$/ })
+    .first();
+  await page.setViewportSize({ width: 320, height: 900 });
+  assert.equal(
+    await flag.evaluate((node) => node.getClientRects().length),
+    1,
+    'Keep short CLI flags on one line',
+  );
+  for (const width of [320, 390, 540, 768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto('https://pages.example/joongi-skills/docs/secrets.html');
+    const table = page.locator('table:has(th:nth-child(3))').first();
+    assert.equal(await table.getByRole('columnheader').count(), 3);
+    const cells = table.locator('tbody tr').first().getByRole('cell');
+    assert.equal(await cells.nth(2).getAttribute('data-column'), '동작');
+    const a = await cells.first().boundingBox();
+    const b = await cells.nth(2).boundingBox();
+    if (width <= 540) {
+      assert(
+        b.y >= a.y + a.height && b.x + b.width <= width,
+        'Keep explanations below their labels',
+      );
+      assert(
+        await page
+          .locator('.table-scroll')
+          .evaluateAll((nodes) => nodes.every((n) => n.scrollWidth <= n.clientWidth + 1)),
+      );
+    } else {
+      assert(b.x > a.x && Math.abs(b.y - a.y) < 2, 'Keep desktop table alignment');
+    }
+  }
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
     await page.goto('https://pages.example/joongi-skills/docs/start.html');
@@ -156,6 +230,7 @@ async function main() {
   assert.deepEqual(await page.locator('main h2').allTextContents(), [
     '기본으로 제공하는 것',
     '설치하고 시작하기',
+    '첫 실행 전에 한 번만 확인하세요',
     '개발 서버와 테스트를 한눈에',
   ]);
   assert(
@@ -224,7 +299,7 @@ async function main() {
   await page.getByRole('heading', { name: 'MCP 목록', exact: true }).waitFor();
   assert.equal(
     await page.locator('.document-sections code').filter({ hasText: /^hub_/ }).count(),
-    29,
+    30,
   );
   await page.getByRole('link', { name: 'Code Review Graph', exact: true }).first().click();
   assert(page.url().endsWith('#section-code-review-graph'));

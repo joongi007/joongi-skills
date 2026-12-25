@@ -3,15 +3,17 @@
 import hashlib
 import json
 import re
-import threading
+import secrets
+from contextlib import nullcontext
 from pathlib import Path
 from urllib.parse import urlparse
 
+from joongi_hub.credential_lock import CredentialLock
 from joongi_hub.errors import RpcError
 from joongi_hub.skills import Skills
 from joongi_hub.storage import Registry, atomic_json
 
-CATALOG_SKILL_ID = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*(?:__[a-z0-9]+(?:-[a-z0-9]+)*)?$")
+CATALOG_SKILL_ID = re.compile(r"^(?:[a-z0-9][a-z0-9-]{0,31}__)?[a-z0-9]+(?:-[a-z0-9]+)*$")
 PROFILE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
 PROJECT_SKILL_PATHS = [
     ".agents/skills",
@@ -41,20 +43,68 @@ class Projects:
     def __init__(self, directory):
         self.directory = Path(directory)
         self.path = self.directory / "projects.json"
-        self.lock = threading.RLock()
+        self.lock = CredentialLock(self.directory / "projects.lock")
+        self.on_attach = lambda project: None
+        self.on_detach = lambda project: nullcontext()
+        self.on_unselect = lambda project, ids: None
 
-    def list(self):
+    def _records(self):
         if not self.path.exists():
             return []
         if self.path.is_symlink():
             raise RpcError(-32602, "프로젝트 설정의 symlink는 지원하지 않습니다.")
         return json.loads(self.path.read_text(encoding="utf-8"))
 
-    def get(self, identity):
-        project = next((p for p in self.list() if p["id"] == identity), None)
+    def list(self):
+        return [{k: v for k, v in item.items() if k != "_registration"} for item in self._records()]
+
+    def registrations(self):
+        return {
+            item["id"]: (item["root"], item.get("_registration", "legacy"))
+            for item in self._records()
+        }
+
+    def registration(self, identity):
+        project = next((p for p in self._records() if p["id"] == identity), None)
         if project is None:
             raise RpcError(-32602, "등록되지 않은 프로젝트입니다.")
-        return project
+        return project, project.pop("_registration", "legacy")
+
+    def get(self, identity):
+        return self.registration(identity)[0]
+
+    @staticmethod
+    def revision(project):
+        payload = json.dumps(project, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+    def for_management(self):
+        return [
+            {
+                **{k: v for k, v in item.items() if k != "_registration"},
+                "registration": item.get("_registration", "legacy"),
+                "revision": self.revision(item),
+            }
+            for item in self._records()
+        ]
+
+    def save_reviewed(self, value, revision):
+        with self.lock:
+            current = next((p for p in self._records() if p["id"] == value.get("id")), None)
+            if current is not None and revision is None:
+                raise RpcError(
+                    -32602, "이미 등록된 프로젝트 ID입니다. 해당 프로젝트의 설정을 여세요."
+                )
+            if revision != (self.revision(current) if current is not None else None):
+                raise RpcError(-32602, "프로젝트가 바뀌었습니다. 새로고침 후 다시 선택하세요.")
+            return self.put(value)
+
+    def delete_reviewed(self, identity, revision):
+        with self.lock:
+            current = next((p for p in self._records() if p["id"] == identity), None)
+            if not current or self.revision(current) != revision:
+                raise RpcError(-32602, "프로젝트가 바뀌었습니다. 새로고침 후 다시 선택하세요.")
+            self.delete(identity)
 
     def put(self, value):
         allowed = {"id", "name", "root", "common_skills", "common_servers", "skill_paths"}
@@ -105,18 +155,41 @@ class Projects:
             "skill_paths": paths,
         }
         with self.lock:
-            projects = [p for p in self.list() if p["id"] != identity]
-            atomic_json(self.path, [*projects, result])
+            current = self._records()
+            old = next((p for p in current if p["id"] == identity), None)
+            projects = [p for p in current if p["id"] != identity]
+            changed = old and old["root"] != result["root"]
+            registration = old.pop("_registration", "legacy") if old else None
+            if not old:
+                self.on_attach(result)
+            if not old or changed:
+                registration = secrets.token_hex(16)
+            elif removed := set(old["common_servers"]) - set(servers):
+                self.on_unselect(old, removed)
+            with self.on_detach(old) if changed else nullcontext():
+                atomic_json(self.path, [*projects, {**result, "_registration": registration}])
         return result
 
-    def state_directory(self, project):
+    def installation_directory(self, project):
         root_hash = hashlib.sha256(project["root"].encode()).hexdigest()[:16]
         return self.directory / "projects" / (project["id"] + "-" + root_hash)
 
+    def state_directory(self, project, registration=None):
+        if registration is None:
+            current, registration = self.registration(project["id"])
+            if current["root"] != project["root"]:
+                raise RpcError(-32602, "프로젝트 경로를 다시 확인하세요.")
+        base = self.installation_directory(project)
+        if registration == "legacy":
+            return base
+        if not isinstance(registration, str) or not re.fullmatch("[0-9a-f]{32}", registration):
+            raise RpcError(-32602, "프로젝트 등록 정보를 확인하세요.")
+        return base / "registrations" / registration
+
     def delete(self, identity):
         with self.lock:
-            self.get(identity)
-            atomic_json(self.path, [p for p in self.list() if p["id"] != identity])
+            with self.on_detach(self.get(identity)):
+                atomic_json(self.path, [p for p in self._records() if p["id"] != identity])
 
 
 class ProjectRegistry(Registry):
@@ -163,33 +236,33 @@ class ProjectSkills:
         self.project = project
         self.directory = common.directory
 
-    def _sources(self):
+    def source_items(self, warnings=None):
         selected = set(self.project["common_skills"])
-        result = {
-            s["name"]: (self.common, "common") for s in self.common.list() if s["name"] in selected
-        }
-        # Earlier explicit skill_paths win among project sources. Every project
-        # source wins over the common catalog; no file is overwritten to do this.
+        result = {}
+        if selected:
+            for name, (source, original, source_id, item) in self.common.source_items(
+                warnings
+            ).items():
+                if name in selected:
+                    result[name] = (source, original, source_id, {**item, "scope": "common"})
+        # Explicit project folders take precedence in the configured order.
         local = {}
         for relative in self.project["skill_paths"]:
-            directory = confined(self.project["root"], relative)
-            source = Skills(directory)
-            for item in source.list():
-                local.setdefault(item["name"], (source, "project"))
+            source = Skills(confined(self.project["root"], relative))
+            for item in source.list(warnings):
+                name = item["name"]
+                local.setdefault(name, (source, name, "project", {**item, "scope": "project"}))
         result.update(local)
         return result
 
     def _source(self, name):
-        item = self._sources().get(name)
+        item = self.source_items().get(name)
         if item is None:
             raise RpcError(-32602, "이 프로젝트에 노출되지 않은 스킬입니다.")
-        return item[0]
+        return self.common if item[3]["scope"] == "common" else item[0]
 
     def list(self):
-        return [
-            {**next(s for s in source.list() if s["name"] == name), "scope": scope}
-            for name, (source, scope) in sorted(self._sources().items())
-        ]
+        return [item for _, (_, _, _, item) in sorted(self.source_items().items())]
 
     def read(self, name, path="SKILL.md"):
         return self._source(name).read(name, path)

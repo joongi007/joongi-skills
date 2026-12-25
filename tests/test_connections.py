@@ -166,6 +166,52 @@ class Connections(unittest.TestCase):
         self.assertEqual(project.connection_settings.get()["mode"], "hybrid")
         self.assertEqual(project.state_dir, before)
 
+    def test_managed_bridge_recovers_after_invalid_params_and_closes_server_session(self):
+        initialize = {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-11-25"},
+        }
+        invalid = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": None}
+        for scope in ("global", "p"):
+            command = [
+                sys.executable,
+                "-B",
+                "-m",
+                "joongi_hub",
+                "stdio",
+                "--mode",
+                "hybrid",
+                "--state-dir",
+                str(self.root / "state"),
+                "--profile",
+                scope,
+            ]
+            messages = [
+                initialize,
+                {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                invalid,
+                {"jsonrpc": "2.0", "id": 3, "method": "ping"},
+            ]
+            result = subprocess.run(
+                command,
+                input="".join(json.dumps(x) + "\n" for x in messages),
+                text=True,
+                encoding="utf-8",
+                capture_output=True,
+                timeout=20,
+                check=True,
+            )
+            rows = [json.loads(x) for x in result.stdout.splitlines()]
+            self.assertEqual(rows[1]["error"]["code"], -32602)
+            self.assertEqual(rows[2]["result"], {})
+            self.assertFalse(self.panel.sessions)
+        status, data, _ = self.request("/mcp/projects/p", invalid)
+        self.assertEqual(status, 400)
+        self.assertEqual(data["id"], 2)
+        self.assertEqual(data["error"]["code"], -32602)
+
     def test_bridge_failure_after_initialize_does_not_switch_to_local_execution(self):
         command = [
             sys.executable,
@@ -361,10 +407,17 @@ class Connections(unittest.TestCase):
             self.request("/mcp/projects/p", initialize, {"X-Hub-Profile": "global"})[0], 400
         )
         self.assertEqual(self.request("/mcp/projects/missing", initialize)[0], 400)
+        body = {"jsonrpc": "2.0", "id": 3, "method": "resources/list"}
+        self.assertEqual(self.request("/mcp", body, h)[0], 400)
+        self.panel.sessions[session]["last_used"] -= 8 * 3600 + 1
+        self.assertEqual(self.request("/mcp/projects/p", body, h)[0], 404)
+        self.assertNotIn(session, self.panel.sessions)
 
     def test_modern_project_url_and_generated_agent_configs(self):
         self.hub.connection_settings.put(self.settings("http"))
-        cfg = configuration(self.hub, "p")
+        self.assertNotIn("headers", configuration(self.hub, "p"))
+        self.assertIn("--registration", configuration(self.hub, "p")["args"])
+        cfg = configuration(self.hub, "p", direct_http=True)
         self.assertEqual(cfg["url"], self.url + "/mcp/projects/p")
         self.assertEqual(
             cfg["headers"], {"Authorization": "Bearer " + local_token(self.hub.state_dir, "p")}
@@ -480,7 +533,12 @@ class Connections(unittest.TestCase):
         self.assertIn('"--profile"', (self.project_root / ".mcp.json").read_text())
         self.assertIn('"--profile"', (self.project_root / ".github/mcp.json").read_text())
         self.assertTrue(manager.installer().manifest_path.is_file())
-        self.assertTrue(manager.installer().manifest_path.is_relative_to(project.state_dir))
+        owner = project.projects.installation_directory(project.project)
+        self.assertEqual(
+            manager.installer().manifest_path,
+            owner / "managed-installations/connections/installation.json",
+        )
+        self.assertTrue(owner.is_relative_to(self.hub.state_dir / "projects"))
         self.assertFalse((self.project_root / ".joongi/private/mcp-installation.json").exists())
         self.assertFalse((self.home / ".claude.json").exists())
 

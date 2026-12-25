@@ -215,6 +215,53 @@ class CatalogSearchTests(unittest.TestCase):
         self.assertEqual(self.hub.search("repo_root")[0]["name"], "docs__list_graph_stats_tool")
         self.assertEqual(self.hub.search("get version", match="all")[0]["name"], "docs__getVersion")
 
+    def test_dimensions_and_software_names_guide_tool_selection(self):
+        for query in ("Godot 2D 게임 스프라이트", "Godot 3D", "Blender 3D", "3D 게임 엔진"):
+            with self.subTest(query=query):
+                self.assertEqual(self.hub.search(query)[0]["name"], "development-workflows")
+        for query in ("이미지 3D 모델링", "절차형 3D 오브젝트", "3D model from image"):
+            with self.subTest(query=query):
+                self.assertEqual(self.hub.search(query)[0]["name"], "building-procedural-3d")
+
+    def test_dimension_routing_holds_when_the_tool_catalog_grows(self):
+        self.client.tools.extend(
+            {
+                "name": f"record_{index}",
+                "description": "Read a project record.",
+                "inputSchema": {"type": "object"},
+            }
+            for index in range(125)
+        )
+        for query in ("Godot 3D", "Blender 3D", "3D 게임 엔진"):
+            with self.subTest(query=query):
+                self.assertEqual(self.hub.search(query)[0]["name"], "development-workflows")
+        self.assertEqual(self.hub.search("이미지 3D 모델링")[0]["name"], "building-procedural-3d")
+
+    def test_graph_arguments_and_security_terms_beat_unrelated_fragments(self):
+        self.client.tools = tool_definitions()
+        for query, name in (
+            ("max_lines_per_file", "docs__get_review_context_tool"),
+            (" MAX_LINES_PER_FILE ", "docs__get_review_context_tool"),
+            ("ｍａｘ＿ｌｉｎｅｓ＿ｐｅｒ＿ｆｉｌｅ", "docs__get_review_context_tool"),
+            ("ReDoS", "engineering-playbook"),
+            ("정규식 취약점", "engineering-playbook"),
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.hub.search(query)[0]["name"], name)
+
+    def test_exact_tool_then_argument_then_similar_name(self):
+        for name in ("get_source_uri", "source_uri"):
+            self.client.tools.append({"name": name, "inputSchema": {"type": "object"}})
+        for query in ("source_uri", " SOURCE_URI ", "ｓｏｕｒｃｅ＿ｕｒｉ"):
+            with self.subTest(query=query):
+                matches = self.hub.search(query, kind="tool")
+                self.assertEqual(
+                    [m["name"] for m in matches[:3]],
+                    ["docs__source_uri", "docs__convert_to_markdown", "docs__get_source_uri"],
+                )
+                self.assertGreater(matches[0]["score"], matches[1]["score"])
+                self.assertGreater(matches[1]["score"], matches[2]["score"])
+
     def test_bilingual_graph_keywords_find_same_tool_without_translation_service(self):
         self.client.tools = tool_definitions()
         for korean, english, name in [
@@ -294,7 +341,8 @@ class CatalogSearchTests(unittest.TestCase):
         self.client.tools[0]["inputSchema"]["properties"]["source_uri"]["default"] = (
             "NEVER_INDEX_TOKEN"
         )
-        self.assertEqual(self.hub.search("NEVER_INDEX_TOKEN"), [])
+        self.assertEqual(self.hub.search("NEVER_INDEX_TOKEN", server="docs", mode="literal"), [])
+        self.assertEqual(self.hub.search("NEVER_INDEX_TOKEN", server="docs", match="all"), [])
 
     def test_regex_missing_binary_has_no_python_backtracking_fallback(self):
         with (

@@ -10,7 +10,7 @@
 #   ./build.sh engineering-playbook   build only the named skill(s)
 #   ./build.sh --check                validate only, write nothing
 #   ./build.sh --link                 symlink skills/* into ~/.claude/skills
-#   ./build.sh --clean                remove dist/
+#   ./build.sh --clean                remove bundles produced by this builder
 #   ./build.sh --agents               (re)generate AGENTS.md for non-Claude agents
 #   ./build.sh --install DIR          copy skills into DIR/.claude/skills (commit these)
 #   ./build.sh --out DIR              write bundles somewhere other than dist/
@@ -21,6 +21,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILLS_DIR="$ROOT/skills"
 OUT_DIR="$ROOT/dist"
 CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
+PACKAGER="$ROOT/scripts/skill_bundle.py"
 
 MAX_NAME_LEN=64
 # Anthropic's skill authoring guidance: keep SKILL.md bodies short, and give any
@@ -139,7 +140,7 @@ validate() {
   DESCRIPTION=''
   REASON=''
 
-  if [[ ! -f "$skill_md" ]]; then
+  if [[ ! -f "$skill_md" || -L "$skill_md" ]]; then
     REASON="no SKILL.md in the skill directory"
     return 1
   fi
@@ -189,15 +190,7 @@ validate() {
 # Prints the shippable files of a skill, one per line, relative to skills/
 # (so each path already starts with the skill name, which is the archive root).
 collect_files() {
-  local name="$1"
-  (cd "$SKILLS_DIR" && find "$name" \
-    \( -name '.git' -o -name '__pycache__' -o -name 'node_modules' -o -name '.venv' \
-    -o -name '.ipynb_checkpoints' -o -name '.pytest_cache' -o -name '.ruff_cache' \) -prune -o \
-    -type f \
-    ! -name '.DS_Store' ! -name 'Thumbs.db' ! -name '.gitignore' ! -name '.gitkeep' \
-    ! -name '*.pyc' ! -name '*.pyo' ! -name '*.swp' ! -name '*.tmp' \
-    ! -name '*.bak' ! -name '*.orig' \
-    -print) | LC_ALL=C sort
+  python3 -B "$PACKAGER" files "$SKILLS_DIR/$1"
 }
 
 # Warnings only — these are authoring guidelines, not bundle-breaking errors.
@@ -225,28 +218,7 @@ lint_skill() {
   done < <(collect_files "$name")
 }
 
-# --- zipping ----------------------------------------------------------------
-
-# Zips the newline-separated file list in $2 (paths relative to skills/) into $1.
-zip_bundle() {
-  local bundle="$1" list_file="$2"
-  if command -v zip >/dev/null 2>&1; then
-    (cd "$SKILLS_DIR" && zip -q -X "$bundle" -@ <"$list_file")
-  elif command -v python3 >/dev/null 2>&1; then
-    # No zip(1) on this box; python3's stdlib writes the same archive.
-    python3 - "$SKILLS_DIR" "$bundle" "$list_file" <<'PY'
-import sys, zipfile
-base, bundle, list_file = sys.argv[1:4]
-with open(list_file, encoding="utf-8") as handle:
-    names = [line.rstrip("\n") for line in handle if line.strip()]
-with zipfile.ZipFile(bundle, "w", zipfile.ZIP_DEFLATED) as archive:
-    for name in names:
-        archive.write(f"{base}/{name}", arcname=name)
-PY
-  else
-    die "need either \`zip\` or \`python3\` to write a bundle (try: sudo apt install zip)"
-  fi
-}
+# --- bundling ----------------------------------------------------------------
 
 human_size() {
   local bytes="$1"
@@ -258,36 +230,11 @@ human_size() {
 }
 
 build_skill() {
-  local name="$1" list_file bundle staging count
-  list_file="$(mktemp)"
-  collect_files "$name" >"$list_file"
-  count="$(wc -l <"$list_file" | tr -d ' ')"
-  if ((count == 0)); then
-    rm -f "$list_file"
-    REASON="skill directory contains no shippable files"
+  local name="$1" bundle="$OUT_DIR/$1.skill"
+  if ! python3 -B "$PACKAGER" build "$SKILLS_DIR/$name" "$OUT_DIR"; then
+    REASON="cannot create $bundle"
     return 1
   fi
-
-  mkdir -p "$OUT_DIR" || {
-    rm -f "$list_file"
-    REASON="cannot create $OUT_DIR"
-    return 1
-  }
-  bundle="$OUT_DIR/$name.skill"
-  staging="$bundle.tmp"
-
-  # Write to a temp path first so a failure never leaves a half-written bundle.
-  rm -f "$staging"
-  if ! zip_bundle "$staging" "$list_file"; then
-    rm -f "$staging" "$list_file"
-    REASON="failed to write the zip archive"
-    return 1
-  fi
-  rm -f "$list_file"
-  mv -f "$staging" "$bundle" || {
-    REASON="cannot move bundle into place"
-    return 1
-  }
 
   NOTE="${bundle#"$ROOT"/}  $(human_size "$(wc -c <"$bundle" | tr -d ' ')")"
   return 0
@@ -305,7 +252,8 @@ link_skill() {
       NOTE="already linked"
       return 0
     fi
-    rm -f "$target"
+    REASON="$target links to a different skill — move it aside first"
+    return 1
   elif [[ -e "$target" ]]; then
     REASON="$target exists and is not a symlink — move it aside first"
     return 1
@@ -323,32 +271,11 @@ link_skill() {
 # a symlink would not survive a clone. For your own machine use --link instead,
 # which points ~/.claude/skills at this repo and leaves no copies to drift.
 install_skill() {
-  local name="$1" src="$SKILLS_DIR/$1" dest="$INSTALL_DIR/.claude/skills/$1" file
-
-  if [[ ! -d "$INSTALL_DIR" ]]; then
-    REASON="$INSTALL_DIR does not exist"
+  local dest="$INSTALL_DIR/.claude/skills/$1"
+  if ! python3 -B "$PACKAGER" install "$SKILLS_DIR/$1" "$INSTALL_DIR"; then
+    REASON="cannot install $dest"
     return 1
   fi
-  if [[ -L "$dest" ]]; then
-    REASON="$dest is a symlink — remove it first, or use --link for personal scope"
-    return 1
-  fi
-
-  # Replace wholesale so files deleted from the source do not linger in the copy.
-  rm -rf "$dest"
-  mkdir -p "$dest" || {
-    REASON="cannot create $dest"
-    return 1
-  }
-
-  while IFS= read -r file; do
-    mkdir -p "$dest/$(dirname "${file#"$name"/}")"
-    cp "$SKILLS_DIR/$file" "$dest/${file#"$name"/}" || {
-      REASON="cannot copy $file"
-      return 1
-    }
-  done < <(collect_files "$name")
-
   NOTE="$dest"
   return 0
 }
@@ -401,17 +328,14 @@ MD
 
 # --- main -------------------------------------------------------------------
 
+command -v python3 >/dev/null 2>&1 || die "Python 3 is required to check public skill files"
+[[ -f "$PACKAGER" ]] || die "Missing skill bundler"
 if [[ "$MODE" == clean ]]; then
-  if [[ -d "$OUT_DIR" ]]; then
-    rm -rf "$OUT_DIR"
-    printf '%sremoved%s %s/\n' "$GREEN" "$RESET" "${OUT_DIR#"$ROOT"/}"
-  else
-    printf '%snothing to clean%s\n' "$DIM" "$RESET"
-  fi
-  exit 0
+  python3 -B "$PACKAGER" clean "$OUT_DIR"
+  exit $?
 fi
 
-[[ -d "$SKILLS_DIR" ]] || die "no skills/ directory at $SKILLS_DIR"
+[[ -d "$SKILLS_DIR" && ! -L "$SKILLS_DIR" ]] || die "no skills/ directory at $SKILLS_DIR"
 
 ALL=()
 while IFS= read -r dir; do
@@ -456,8 +380,14 @@ for name in "${SELECTED[@]}"; do
       ((failures++))
       continue
     } ;;
-    check) NOTE="$(collect_files "$name" | wc -l | tr -d ' ') files" ;;
-    agents) NOTE="listed" ;;
+    check | agents)
+      if ! count="$(collect_files "$name" | wc -l | tr -d ' ')"; then
+        fail "$name" "cannot list skill files"
+        ((failures++))
+        continue
+      fi
+      NOTE="$count files"
+      ;;
     install) install_skill "$name" || {
       fail "$name" "$REASON"
       ((failures++))
@@ -479,7 +409,8 @@ for name in "${SELECTED[@]}"; do
   done < <(lint_skill "$name")
 done
 
-if [[ "$MODE" == agents ]]; then
+if [[ "$MODE" == agents ]] && ((failures == 0)); then
+  [[ ! -L "$ROOT/AGENTS.md" ]] || die "Refusing a linked AGENTS.md"
   write_agents_md
   printf '%sok%s   %-32s %s%s%s\n' "$GREEN" "$RESET" "AGENTS.md" "$DIM" "$NOTE" "$RESET"
 fi

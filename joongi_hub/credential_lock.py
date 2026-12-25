@@ -9,7 +9,8 @@ from joongi_hub.errors import RpcError
 
 
 class CredentialLock:
-    def __init__(self, path):
+    def __init__(self, path, *, timeout=30):
+        self.timeout = timeout
         self.path = Path(path)
         self.thread_lock = threading.RLock()
         self.local = threading.local()
@@ -28,7 +29,7 @@ class CredentialLock:
             descriptor = os.open(
                 self.path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600
             )
-            deadline = time.monotonic() + 30
+            deadline = time.monotonic() + self.timeout
             while True:
                 try:
                     if os.name == "nt":
@@ -44,7 +45,7 @@ class CredentialLock:
                 except OSError as exc:
                     if time.monotonic() >= deadline:
                         raise RpcError(
-                            -32040, "다른 프로세스가 인증을 갱신 중입니다. 잠시 후 다시 시도하세요."
+                            -32040, "다른 프로세스가 사용 중입니다. 잠시 후 다시 시도하세요."
                         ) from exc
                     time.sleep(0.025)
             if os.fstat(descriptor).st_size == 0:

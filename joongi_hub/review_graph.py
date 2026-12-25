@@ -208,6 +208,16 @@ def result(value):
     }
 
 
+def source_identity(root):
+    # Separate replacement checkouts without treating normal file changes as a new project.
+    metadata = next((root / name for name in (".git", ".svn") if (root / name).exists()), None)
+    return [
+        root.stat().st_ino,
+        metadata.name if metadata else None,
+        metadata.lstat().st_ino if metadata else None,
+    ]
+
+
 class Gateway:
     def __init__(self, interpreter, directory, read_roots=None, process_backend="docker-native"):
         self.interpreter = Path(interpreter).expanduser().absolute()
@@ -236,26 +246,32 @@ class Gateway:
         _grant(root)
 
         self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-        # Persistent paths survive remounts; samefile joins Windows case aliases.
-        # Never persist device/inode as a cache key: mount IDs can change on reboot.
+        identity = source_identity(root)
         with CredentialLock(self.directory / "projects.lock"):
             for path in self.directory.glob("*/project.json"):
                 record = read_record(path)
                 if record:
                     saved = Path(record["repo_root"])
-                    if saved.is_dir() and saved.samefile(root):
+                    if (
+                        record.get("identity") == identity
+                        and saved.is_dir()
+                        and saved.samefile(root)
+                    ):
                         for name in ("home", "data"):
                             (path.parent / name).mkdir(exist_ok=True, mode=0o700)
                         return saved, path.parent
-            folder = self.directory / hashlib.sha256(str(root).encode()).hexdigest()
+            key = json.dumps([str(root), identity])
+            folder = self.directory / hashlib.sha256(key.encode()).hexdigest()
             folder.mkdir(parents=True, exist_ok=True, mode=0o700)
             for name in ("home", "data"):
                 (folder / name).mkdir(exist_ok=True, mode=0o700)
-            atomic_json(folder / "project.json", {"repo_root": str(root)})
+            atomic_json(folder / "project.json", {"repo_root": str(root), "identity": identity})
         return root, folder
 
     @staticmethod
     def status(root, folder):
+        if (read_record(folder / "project.json") or {}).get("identity") != source_identity(root):
+            raise RpcError(-32602, "프로젝트가 교체됐습니다. 현재 경로에서 다시 조회하세요.")
         state = read_record(folder / "build.json") or {"status": "not_indexed"}
         if state["status"] == "building" and (
             not process_alive(state.get("pid")) or time.time() - state.get("started_at", 0) > 360
@@ -305,7 +321,7 @@ class Gateway:
                         "Git/SVN이 없습니다. initialize_project=true로 표지 생성을 허용하세요.",
                     )
                 (root / ".code-review-graph").mkdir(exist_ok=True)
-            old = self.clients.pop(str(root), None)
+            old = self.clients.pop(str(folder), None)
             if old:
                 old.close()
             plan = {
@@ -359,7 +375,7 @@ class Gateway:
             return self.analysis(name, arguments, root, folder)
 
     def analysis(self, name, arguments, root, folder):
-        key = str(root)
+        key = str(folder)
         client = self.clients.pop(key, None)
         if client is None:
             config = {

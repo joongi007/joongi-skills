@@ -14,17 +14,25 @@ class CatalogSkills:
         self.preferences = preferences
         self.directory = base.directory
 
-    def _items(self):
-        result = {}
-        for item in self.base.list():
-            source_id = item.get(
-                "source", "project" if item.get("scope") == "project" else "builtin"
-            )
-            result[item["name"]] = (self.base, item["name"], source_id, item)
-        for source in self.preferences.sources():
-            skills = Skills(Path(source["path"]))
-            for item in skills.list():
+    def _items(self, selection, warnings=None):
+        result = self.base.source_items(warnings)
+        for source in selection.value["sources"]:
+            directory = Path(source["path"])
+            if not directory.is_dir():
+                if warnings is not None and source["enabled"]:
+                    warnings.append(
+                        f"{source['id']} 출처 폴더를 찾을 수 없습니다. 경로를 확인하세요."
+                    )
+                continue
+            skills = Skills(directory)
+            for item in skills.list(warnings):
                 identity = source["id"] + "__" + item["name"]
+                if identity in result:
+                    if warnings is not None:
+                        warnings.append(
+                            f"{identity} 이름이 겹쳐 공용 스킬을 유지했습니다. 출처 ID를 바꾸세요."
+                        )
+                    continue
                 result[identity] = (
                     skills,
                     item["name"],
@@ -39,34 +47,45 @@ class CatalogSkills:
                 )
         return result
 
-    def inventory(self):
-        result = []
-        for name, (_, _, source, item) in sorted(self._items().items()):
-            categories = self.preferences.categories("skill", name, source=source)
-            result.append(
-                {
-                    **item,
-                    "source": source,
-                    "categories": categories,
-                    "search_enabled": self.preferences.allows(
-                        "skill", name, source=source, categories=categories
-                    ),
-                }
+    def _classified(self, warnings):
+        selection = self.preferences.snapshot()
+        for name, (reader, original, source, item) in self._items(selection, warnings).items():
+            categories = selection.categories(
+                "skill", name, source=source, inherited=item.get("categories")
             )
-        return result
+            yield (
+                name,
+                (
+                    reader,
+                    original,
+                    source,
+                    {
+                        **item,
+                        "source": source,
+                        "categories": categories,
+                        "search_enabled": selection.allows(
+                            "skill", name, source=source, categories=categories
+                        ),
+                    },
+                ),
+            )
+
+    def source_items(self, warnings=None):
+        return {
+            name: entry for name, entry in self._classified(warnings) if entry[3]["search_enabled"]
+        }
+
+    def inventory(self, warnings=None):
+        return [entry[3] for _, entry in sorted(self._classified(warnings))]
 
     def list(self):
         return [item for item in self.inventory() if item["search_enabled"]]
 
     def _source(self, name):
-        item = self._items().get(name)
+        item = self.source_items().get(name)
         if item is None:
-            raise RpcError(-32602, "Unknown skill in this catalog")
-        source, original, source_id, _ = item
-        categories = self.preferences.categories("skill", name, source=source_id)
-        if not self.preferences.allows("skill", name, source=source_id, categories=categories):
-            raise RpcError(-32602, "Skill is disabled in this catalog")
-        return source, original
+            raise RpcError(-32602, "Unknown or disabled skill in this catalog")
+        return item[0], item[1]
 
     @staticmethod
     def _rewrite(value, original, identity):
@@ -91,9 +110,7 @@ class CatalogSkills:
 
     def read_bytes(self, name, path="SKILL.md"):
         source, original = self._source(name)
-        value = self._rewrite(source.read_bytes(original, path), original, name)
-        value["name"] = name
-        return value
+        return source.read_bytes(original, path)
 
     def read(self, name, path="SKILL.md"):
         source, original = self._source(name)
@@ -126,4 +143,11 @@ class CatalogSkills:
         return self._rewrite(source.entry(original), original, name)
 
     def entries(self):
-        return [self.entry(item["name"]) for item in self.list()]
+        entries = []
+        for name, (source, original, _, _) in sorted(self.source_items().items()):
+            try:
+                entries.append(self._rewrite(source.entry(original), original, name))
+            except (RpcError, OSError, ValueError, RuntimeError):
+                # A source may disappear between discovery and reading the manifest.
+                continue
+        return entries

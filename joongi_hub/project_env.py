@@ -15,7 +15,7 @@ from joongi_hub.errors import RpcError
 from joongi_hub.secret_use import require
 
 NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,79}")
-REF = re.compile(r"hub://project/([a-z][a-z0-9_-]{0,39})/([a-z_]+)")
+REF = re.compile(r"hub://(project|global)/([a-z][a-z0-9_-]{0,39})/([a-z_]+)(\?fallback=dotenv)?")
 FILES = (
     ".env.example",
     ".env",
@@ -158,7 +158,13 @@ def binding(root, command):
         if not found:
             fail("실행 파일을 찾을 수 없습니다.")
         path = Path(found).absolute()
-    require(path.is_file() and path.suffix.lower() not in (".bat", ".cmd"))
+    if path.suffix.lower() in (".bat", ".cmd"):
+        fail(
+            "셸 해석이 필요한 .bat·.cmd는 실행할 수 없습니다. "
+            "node.exe나 python.exe와 스크립트 경로를 별도 인수로 입력하세요."
+        )
+    if not path.is_file():
+        fail("실행 파일의 경로를 확인하세요.")
     info = path.stat()
     files = {}
     for name in (*MANIFESTS, *FILES):
@@ -191,9 +197,41 @@ def write_env(path, values):
         raise
 
 
+def entry_script(command):
+    # Only the entry argument is a script, not an npm run label or an output path.
+    args = iter(command[1:])
+    for arg in args:
+        if arg in ("-c", "-m", "-e", "--eval", "--print", "--run"):
+            return None
+        if arg in ("-W", "-X", "-r", "--require", "--import", "--loader"):
+            next(args, None)
+            continue
+        if arg.startswith("-"):
+            continue
+        return arg if Path(arg).suffix.lower() in {".py", ".js", ".mjs", ".cjs"} else None
+    return None
+
+
+def setup_binding(root, command):
+    check = binding(root, command)
+    folder = root.stat()
+    check["folder"] = [folder.st_dev, folder.st_ino]
+    argument = entry_script(command)
+    if argument:
+        path = root / argument
+        if not path.is_relative_to(root) or ".." in path.parts:
+            fail("프로젝트 폴더 안의 스크립트를 지정하세요.")
+        name = path.relative_to(root).as_posix()
+        data = read(root, name, 8 * 1024 * 1024)
+        if data is None:
+            fail("실행할 스크립트를 찾을 수 없습니다.")
+        check["files"][name] = hashlib.sha256(data).hexdigest()
+    return check
+
+
 def spawn(root, plan, values):
     command = plan["command"]
-    current = binding(root, command)
+    current = setup_binding(root, command) if plan.get("setup") else binding(root, command)
     if current != plan["binding"]:
         fail("실행 파일이나 프로젝트 설정이 변경됐습니다. 다시 승인하세요.")
     env = {k: os.environ[k] for k in BASE if k in os.environ}

@@ -5,13 +5,16 @@ import contextvars
 import copy
 import hashlib
 import json
+import re
 import threading
 import time
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from joongi_hub import (
     __version__,
     environment,
+    project_setup,
     secret_manager,
     updates,
     workspace_modules,
@@ -27,7 +30,12 @@ from joongi_hub.consent_schema import proxy_output
 from joongi_hub.context_share import CONTEXT_TOOLS, ContextShare, context_tools
 from joongi_hub.errors import RpcError
 from joongi_hub.profiles import ProjectRegistry, Projects, ProjectSkills
-from joongi_hub.resources import resource_uri, unwrap_resource
+from joongi_hub.resources import (
+    resource_uri,
+    skill_resources,
+    unwrap_resource,
+    validate_remote_skills,
+)
 from joongi_hub.sculpt_review import TOOL as SCULPT_TOOL
 from joongi_hub.sculpt_review import validate as validate_sculpt
 from joongi_hub.search import (
@@ -35,10 +43,11 @@ from joongi_hub.search import (
     DEFAULT_LIMIT,
     Document,
     SearchCache,
+    clean,
     parameter_text,
     rank,
 )
-from joongi_hub.skill_categories import BUILTIN_SEARCH_ALIASES
+from joongi_hub.skill_categories import skill_search_aliases
 from joongi_hub.skill_management import SkillManager
 from joongi_hub.skills import Skills
 from joongi_hub.state_store import describe
@@ -71,7 +80,52 @@ CORE_TOOLS = frozenset(
         "hub_connect",
     }
 )
+TOOL_SEARCH_ALIASES = {
+    "hub_status": ("허브 상태", "연결 상태"),
+    "hub_list_servers": ("MCP 등록 여부", "MCP 목록", "등록된 MCP", "등록된 서버"),
+    "hub_open_settings": (
+        "Hub 설정 화면 열기",
+        "관리 웹 열기",
+        "관리 화면",
+        "대시보드",
+        "MCP 등록",
+        "MCP 서버 등록",
+        "MCP 추가",
+        "설정 열기",
+    ),
+    "hub_catalog_status": ("검색 설정", "검색 설정 확인", "카탈로그", "출처 목록"),
+    "hub_catalog_configure": ("검색 설정 변경", "스킬 출처 추가", "묶음 분류", "출처 설정"),
+    "hub_catalog_reset": ("검색 설정 초기화",),
+    "hub_catalog_usage": ("통계", "사용 통계", "사용 통계 조회", "호출 횟수"),
+    "hub_catalog_usage_reset": ("사용 통계 삭제", "사용 통계 초기화"),
+    "hub_secret": ("키 등록 여부", "API 키 등록 여부", "키 목록", "키 보관", "비밀 관리"),
+    "hub_update": ("Hub 업데이트", "허브 업데이트", "Hub update", "update Hub"),
+    "hub_skills_status": ("스킬 설치 상태",),
+    "hub_skills_plan": ("스킬 설치", "스킬 설치 계획", "스킬 업데이트", "스킬 제거 미리보기"),
+    "hub_skills_apply": ("스킬 설치 계획 적용",),
+    "hub_auth_start": ("인증", "로그인 시작"),
+    "hub_auth_status": ("로그인 상태", "인증 만료"),
+    "hub_auth_poll": ("로그인 결과 확인",),
+}
+
+SETUP_ROUTE = "Project setup (프로젝트 등록·첫 실행·비용 확인): use only hub_project_setup. "
+COMPACT_ROUTE = (
+    "Project setup (프로젝트 등록·첫 실행·비용 확인): use only hub_call. "
+    'Set name="hub_project_setup" and put setup fields directly inside arguments. '
+    "Never call hub_project_setup directly or nest hub_call. "
+)
 HUB_INSTRUCTIONS = (
+    "Setup fields: action=propose once, root=current absolute folder, intent=one keyword. "
+    'Launch requested (even with cost and registration): intent="run". '
+    'Register only: intent="register" (omit script, bindings and estimate). '
+    'Inspect only: intent="preview". Never put prose in intent. '
+    "Include bindings={VAR:'hub://global/alias/key'} for named keys or {VAR:'input'} "
+    "for owner entry, estimate={currency:'KRW' or 'USD',per_call:number,calls:integer} "
+    "only given both rate and count. One owner review includes cost before launch. "
+    "Follow next_call once if present. Never repeat propose or show request_id. "
+    "After approval use action=status with the original request_id. For stop use it too. "
+    "Report only the latest result, replacing earlier pending. "
+    "Keys apply once. Running does not mean server ready. "
     "For Hub updates use hub_update (compact: search exact name). Check only: check once. "
     "Explicit update: request once. Report pending as awaiting owner approval. No shell. "
     "No chat secrets or file reads. For key inventory, expiry or rotation call "
@@ -79,11 +133,16 @@ HUB_INSTRUCTIONS = (
     "exactly once total for ALL kinds. Omit alias and kind. Off means unknown. Stop there "
     "unless asked for owner input, then request once with action=request, alias and kind. "
     "Named project credential registration: hub_secret only, mode=project, env maps "
-    "variable to field. Batch project environment (프로젝트 환경) or .env: use hub_environment. "
-    "inspect once for names, "
-    "prepare once with preset for owner input, stop at pending. Explicit approved local "
-    "launch: hub_environment({action:'run',preset:NAME}) once. "
-    "In compact mode search the exact tool name, then hub_call with arguments. "
+    "variable to field. Existing project presets or .env: use hub_environment. "
+    "For shared keys propose bindings {VAR:'hub://global/alias/key'} on that project. "
+    "Only if asked, ?fallback=dotenv uses .env when the alias was absent at approval. "
+    "Reapprove key changes. dotenv-live rereads .env. Local code and children can read "
+    "keys without sandboxing or full source checks. "
+    "hub_environment only: inspect once for names. For owner input prepare once, wait at "
+    "pending. Use the SAME "
+    "preset and request_id for approval status and run. Only run on explicit launch. "
+    "Run without request_id only for an auto-approved preset with no new request. "
+    "After run, use preset alone for process status or stop. "
     "For MCP provider login use hub_auth_start. "
     "For 'check my Hub', docs or notes, search local skills first (kind=local_skill). "
     "For docs vs notes, use hub_read_skill(name='engineering-playbook', "
@@ -96,9 +155,7 @@ HUB_INSTRUCTIONS = (
     "requesting approval or sending project terms to external services. "
     "When asked what Hub can measure or enable, call hub_workspace_capacity before answering. "
     "For tool recommendations, guides, and project workflows, start "
-    "with hub_search. For registered MCP servers and connection status "
-    "use hub_list_servers. For shared CPU and memory limits or capacity "
-    "call hub_workspace_capacity with {}. "
+    "with hub_search. For CPU or memory limits call hub_workspace_capacity with {}. "
     "Before recommending a tool or citing a source, read the relevant reference "
     "with hub_read_skill(name, path) and use its original URL. "
     "Use hub_connect when a server is needed, "
@@ -117,7 +174,8 @@ HUB_INSTRUCTIONS = (
     "Propose workspace setup with hub_workspace_configure. Only the user can apply it. "
     "Ask before changing project instructions. Open hub_open_settings when requested. "
     "If approval_required is returned, the tool is still pending. Check hub_approval_status "
-    "and retry only once approved. Independent requests can share the inbox. "
+    "and retry a synchronous request only once approved. A task resumes automatically; "
+    "poll tasks/get with the original taskId. Never resubmit it. "
     "Wait for upstream results before making dependent calls."
 )
 WORKSPACE_INSTRUCTIONS = (
@@ -146,6 +204,10 @@ def text_result(value):
             }
         ]
     }
+
+
+def model_visible(tool):
+    return "model" in tool.get("_meta", {}).get("ui", {}).get("visibility", ["model", "app"])
 
 
 def public_task(task, modern=False, include_result=True):
@@ -243,11 +305,13 @@ class Hub:
         project=None,
         root_hub=None,
         credential_store_factory=None,
+        registration=None,
     ):
         state_dir = Path(state_dir).expanduser().resolve()
         self.state_dir = state_dir
         self.root_hub = root_hub or self
         self.project = project
+        self.registration = registration
         self.profile_id = project["id"] if project else "global"
         self.projects = self.root_hub.projects if root_hub else Projects(state_dir)
         self.profile_hubs = {}
@@ -272,13 +336,14 @@ class Hub:
             else Registry(state_dir)
         )
         self.tasks = TaskStore(state_dir)
-        self.tool_policy = ToolPolicy(state_dir)
+        self.tool_policy = ToolPolicy(state_dir, self.tasks)
         self.auth.consent_reset = self.tool_policy.revoke_server
         from joongi_hub.agent_approval import AgentApprovals
         from joongi_hub.agent_login import AgentLogins
 
         self.secret_manager = secret_manager.SecretManager(self)
         self.environments = environment.Environments(self)
+        self.project_setup = project_setup.ProjectSetup(self)
         self.agent_logins = AgentLogins(self)
         self.agent_approvals = AgentApprovals(self)
         from joongi_hub.agent_panel import AgentPanels
@@ -291,7 +356,9 @@ class Hub:
         self.cancelled = {}
         self.task_threads = set()
         self.remote_tasks = {}
+        self.task_bindings = {}
         self.answered_inputs = {}
+        self.input_locks = {}
         self.input_calls = {}
         self.closing = False
         self.skill_manager = SkillManager(self)
@@ -304,6 +371,62 @@ class Hub:
             state_dir, self.root_hub.connection_settings if project else None
         )
         self.agent_connections = AgentConnections(self)
+        if not root_hub:
+            self.projects.on_attach = self.retire_orphaned_access
+            self.projects.on_detach = self.detach_project
+            self.projects.on_unselect = self.unselect_servers
+
+    def unselect_servers(self, project, identities):
+        child = self.scoped(project["id"])
+        for server in child.registry.list():
+            if server.get("inherited") and server["id"] in identities:
+                child.auth.reset_consent(server)
+                child.disconnect(server["id"])
+
+    def disconnect(self, server_id):
+        with self.lock:
+            client = self.clients.pop(server_id, None)
+            if client:
+                client.close()
+            self.health.pop(server_id, None)
+
+    def registered(self):
+        configs = self.registry.list()
+        active = {item["id"]: item for item in configs if item.get("enabled", True)}
+        with self.lock:
+            for server_id, client in list(self.clients.items()):
+                config = active.get(server_id)
+                if config is None or getattr(client, "config", config) != config:
+                    self.disconnect(server_id)
+        return configs
+
+    def retire_orphaned_access(self, project):
+        # Older releases removed only projects.json entries. Clean up before publishing a new ID.
+        from joongi_hub.local_auth import revoke_project_token
+
+        with self.workspace.detaching(project):
+            revoke_project_token(self.state_dir, project["id"])
+            self.context_shares.detach(project["id"])
+
+    @contextmanager
+    def detach_project(self, project):
+        from joongi_hub.local_auth import revoke_project_token
+
+        identity = project["id"]
+        with self.workspace.detaching(project):
+            child = self.scoped(identity)
+            if child.secret_manager.path.exists() or child.secret_manager.pending:
+                child.secret_manager.manage({"profile": identity, "action": "disable"})
+            for server in child.registry.list():
+                child.auth.reset_consent(server)
+            revoke_project_token(self.state_dir, identity)
+            with self.context_shares.lock:
+                yield
+                self.context_shares.detach(identity)
+        with self.lock:
+            retired = self.profile_hubs.pop(identity, None)
+        if retired:
+            retired.close()
 
     def profile_connection(self, identity, **options):
         return configuration(self.root_hub, identity, **options)
@@ -312,18 +435,28 @@ class Hub:
         root = self.root_hub
         if profile == "global":
             return root
-        project = root.projects.get(profile)
+        project, registration = root.projects.registration(profile)
         with root.lock:
             child = root.profile_hubs.get(profile)
-            if child and child.project != project:
+            if child and (
+                child.registration != registration or child.project["root"] != project["root"]
+            ):
                 child.close()
                 child = None
+            if child and child.project != project:
+                with child.lock:
+                    child.project = project
+                    child.registry.selected = set(project["common_servers"])
+                    child.skills.base.project = project
+                    child.registered()
             if child is None:
                 child = Hub(
                     root.common_skills.directory,
-                    root.projects.state_directory(project),
+                    root.projects.state_directory(project, registration),
                     project=project,
                     root_hub=root,
+                    registration=registration,
+                    credential_store_factory=root.credential_store_factory,
                 )
                 child.auth.callback_url = root.auth.callback_url
                 root.profile_hubs[profile] = child
@@ -331,6 +464,7 @@ class Hub:
 
     def close(self):
         self.closing = True
+        self.project_setup.close()
         self.environments.close()
         self.secret_manager.close()
         if self.root_hub is self:
@@ -350,49 +484,166 @@ class Hub:
             if worker is not threading.current_thread():
                 worker.join(max(0, deadline - time.monotonic()))
 
+    @contextmanager
+    def registration_lock(self):
+        # Registration and source IDs share one namespace. Always acquire common locks first.
+        with (
+            self.root_hub.lock,
+            self.catalog_preferences.lock,
+            self.root_hub.registry.lock,
+            self.lock,
+            self.registry.lock,
+        ):
+            yield
+
+    def server_revision(self, config, *, probe=False):
+        # A completed OAuth callback changes the account just before the user tests the connection.
+        return self.tool_policy.review_revision(
+            config, "probe" if probe else self.auth.consent_epoch(config)
+        )
+
+    @contextmanager
+    def reviewed_server(self, identity, revision, *, probe=False):
+        with self.registration_lock(), self.auth.lock:
+            self.ensure_registered()
+            config = next((row for row in self.registry.list() if row["id"] == identity), None)
+            if not config or not revision or revision != self.server_revision(config, probe=probe):
+                raise RpcError(
+                    -32602, "연결이나 계정이 변경됐습니다. 수정을 취소하고 최신 설정을 확인하세요."
+                )
+            yield config
+
+    def reviewed_connection(self, identity, revision, *, probe=False):
+        with self.reviewed_server(identity, revision, probe=probe):
+            client = self.client(identity)
+            return client, self.auth.consent_epoch(client.config)
+
+    def check_connection(self, client, expected):
+        if expected is not None and (
+            client is not expected[0] or self.auth.consent_epoch(client.config) != expected[1]
+        ):
+            raise RpcError(-32602, "연결이나 계정이 변경됐습니다. 새로고침하고 다시 선택하세요.")
+
+    def section_revision(self, config, section):
+        other = "policy" if section == "auth" else "auth"
+        return self.tool_policy.review_revision(
+            {k: v for k, v in config.items() if k != other}, section
+        )
+
+    def update_section(self, identity, body):
+        if (
+            not isinstance(body, dict)
+            or set(body) != {"section", "value", "revision"}
+            or body["section"] not in ("policy", "auth")
+        ):
+            raise RpcError(-32602, "변경할 인증 또는 정책 설정을 확인하세요.")
+        section = body["section"]
+        with self.registration_lock():
+            config = next((c for c in self.registry.list() if c["id"] == identity), None)
+            if not config or config.get("inherited"):
+                raise RpcError(-32602, "공용 연결의 정책과 인증 방식은 공용 범위에서 수정하세요.")
+            if self.section_revision(config, section) != body["revision"]:
+                raise RpcError(
+                    -32602, "다른 창에서 설정이 바뀌었습니다. 수정 취소 후 최신 설정을 확인하세요."
+                )
+            return self.register({**config, section: body["value"]})
+
+    @classmethod
+    def register_adapter(cls, state_dir, config, replace=False, required_backend=None):
+        hub = cls(Path(__file__).resolve().parent.parent / "skills", state_dir)
+        try:
+            with hub.registration_lock():
+                old = next(
+                    (item for item in hub.registry.list() if item["id"] == config["id"]), None
+                )
+                if old and old != config:
+                    if not replace or (
+                        required_backend
+                        and old.get("sandbox", {}).get("backend") != required_backend
+                    ):
+                        raise RpcError(
+                            -32602,
+                            "기존 등록을 보호했습니다. "
+                            "내용을 확인한 뒤 다른 ID나 --replace를 지정하세요.",
+                        )
+                    config = {**config, **{k: old[k] for k in ("enabled", "policy") if k in old}}
+                return hub.register(config)
+        finally:
+            hub.close()
+
+    def local_source_ids(self):
+        ids = {source["id"] for source in self.catalog_preferences.sources()}
+        if self.project:
+            ids.update(
+                name.split("__", 1)[0] for name in self.project["common_skills"] if "__" in name
+            )
+        return ids
+
     def register(self, data):
         config = validate_server(data)
-        if any(source["id"] == config["id"] for source in self.catalog_preferences.sources()):
-            raise RpcError(-32602, "MCP ID conflicts with a registered local skill source")
-        with self.lock:
-            previous = self.clients.pop(config["id"], None)
-            if previous:
-                previous.close()
-            self.health.pop(config["id"], None)
+        with self.registration_lock():
+            if config["id"] in self.local_source_ids():
+                raise RpcError(-32602, "MCP ID conflicts with a registered local skill source")
             old_config = next((c for c in self.registry.list() if c["id"] == config["id"]), None)
-            if old_config and fingerprint(old_config) != fingerprint(config):
-                self.auth.logout(old_config, revoke=False)
+            if old_config and old_config != config:
+                self.invalidate_config(old_config, config)
+            self.disconnect(config["id"])
             self.registry.put(config)
-        if self.root_hub is self:
-            for child in self.profile_hubs.values():
-                child.close()
-            self.profile_hubs.clear()
         return config
 
     def add_registrations(self, registrations):
-        with self.catalog_preferences.lock:
-            source_ids = {source["id"] for source in self.catalog_preferences.sources()}
+        with self.registration_lock():
+            source_ids = self.local_source_ids()
             return self.registry.add_missing(registrations, source_ids)
 
-    def remove(self, server_id):
-        with self.lock:
-            config = next((c for c in self.registry.list() if c["id"] == server_id), None)
-            self.registry.delete(server_id)
-            if config:
-                self.auth.logout(config)
-            client = self.clients.pop(server_id, None)
-            if client:
-                client.close()
-            self.health.pop(server_id, None)
+    def invalidate_config(self, old, new=None):
+        targets = [(self, old)]
         if self.root_hub is self:
-            for child in self.profile_hubs.values():
-                child.close()
-            self.profile_hubs.clear()
+            for project in self.projects.list():
+                if old["id"] not in project["common_servers"]:
+                    continue
+                child = self.scoped(project["id"])
+                for item in child.registry.list():
+                    if item["id"] == old["id"] and item.get("inherited"):
+                        targets.append((child, item))
+        for hub, config in targets:
+            if new is None or fingerprint(config) != fingerprint(new):
+                hub.auth.logout(config, revoke=new is None)
+            else:
+                hub.auth.reset_consent(config)
+            hub.disconnect(config["id"])
+
+    def remove(self, server_id):
+        with self.registration_lock():
+            config = next((c for c in self.registry.list() if c["id"] == server_id), None)
+            if config and config.get("inherited"):
+                raise RpcError(-32602, "공용 연결은 프로젝트의 공용 서버 선택에서 제외하세요.")
+            if config:
+                self.invalidate_config(config)
+            self.registry.delete(server_id)
+            self.disconnect(server_id)
+
+    def ensure_registered(self):
+        if self.project:
+            project, registration = self.projects.registration(self.profile_id)
+            if registration != self.registration or self.project["root"] != project["root"]:
+                raise RpcError(-32602, "프로젝트 등록이 바뀌었습니다. 연결을 다시 시작하세요.")
+            return project
+        return None
 
     def client(self, server_id):
-        with self.lock:
+        project = self.ensure_registered()
+        with self.root_hub.lock, self.root_hub.registry.lock, self.lock:
             config = next((s for s in self.registry.list() if s["id"] == server_id), None)
-            if not config or not config["enabled"]:
+            if (
+                not config
+                or not config["enabled"]
+                or (
+                    project
+                    and config.get("inherited")
+                    and server_id not in project["common_servers"]
+                )
+            ):
                 raise RpcError(-32602, "Unknown or disabled server")
             if server_id in self.clients and self.clients[server_id].config != config:
                 self.clients.pop(server_id).close()
@@ -400,9 +651,10 @@ class Hub:
                 self.clients[server_id] = Upstream(config, auth=self.auth)
             return self.clients[server_id]
 
-    def probe(self, server_id):
+    def probe(self, server_id, expected_connection=None):
         try:
             client = self.client(server_id)
+            self.check_connection(client, expected_connection)
             client.refresh()
             self.health[server_id] = {"status": "connected", "error": None}
             return {
@@ -454,9 +706,18 @@ class Hub:
             ],
         }
 
+    def management_tasks(self):
+        rows = self.tasks.list()
+        for row in rows:
+            if row["status"] == "input_required" and row.get("inputRequests"):
+                row["input_available"] = (
+                    row["taskId"] in self.input_calls or row["taskId"] in self.input_locks
+                )
+        return rows
+
     def state(self):
         servers = []
-        for config in self.registry.list():
+        for config in self.registered():
             client = self.clients.get(config["id"])
             item = {
                 **config,
@@ -464,11 +725,15 @@ class Hub:
                 "error": None,
                 "tools": [],
                 "capabilities": {},
+                "section_revisions": {
+                    section: self.section_revision(config, section)
+                    for section in ("auth", "policy")
+                },
                 **self.health.get(config["id"], {}),
             }
             if client and client.version:
                 item.update(
-                    protocol_version=client.version,
+                    negotiated_protocol=client.version,
                     tools=client.tools,
                     review_revision=self.tool_policy.review_revision(
                         config, self.auth.consent_epoch(config)
@@ -480,16 +745,20 @@ class Hub:
                     ],
                     capabilities=client.capabilities,
                 )
-            item["auth_status"] = self.auth.status(config)
+            with self.auth.lock:
+                item["connection_revision"] = self.server_revision(config)
+                item["probe_revision"] = self.server_revision(config, probe=True)
+                item["auth_status"] = self.auth.status(config)
             servers.append(item)
         return {
             "version": __version__,
             "storage": describe(self.state_dir, len(servers)),
+            "auth_cleanup_pending": self.auth.cleanup(),
             "profile": self.profile_id,
             "project": self.project,
             "skills": self.skills.list(),
             "servers": servers,
-            "tasks": self.tasks.list(),
+            "tasks": self.management_tasks(),
             "workspace_runs": self.workspace.status(self.project),
             "compatibility": self.compatibility(),
         }
@@ -520,30 +789,61 @@ class Hub:
             self.record_usage("search", "hub_search", outcome, (time.monotonic() - started) * 1000)
 
     def _search(self, query, **options):
-        documents = self.catalog_documents()
-        # A known scoped identifier must not fall back to an unrelated tool in another scope.
-        if options.get("mode", "keyword") == "keyword" and query in (
-            *WORKSPACE_TOOLS,
-            *workspace_modules.TOOLS,
-            *CONTEXT_TOOLS,
-            workspace_settings.TOOL,
+        # A fully spelled Hub identifier must never resolve to a similarly named remote action.
+        name = clean(query).casefold() if isinstance(query, str) else ""
+        if (
+            re.fullmatch(r"hub_[a-z0-9_]+", name)
+            and "__" not in name
+            and options.get("mode", "keyword") in ("keyword", "literal")
+            and options.get("kind", "all") in ("all", "tool")
+            and options.get("server") in (None, "joongi-hub")
         ):
             documents = [
-                doc
-                for doc in documents
-                if doc.value.get("server") == "joongi-hub" and doc.value["name"] == query
+                Document(
+                    item,
+                    {
+                        "name": name,
+                        "description": item["description"],
+                        "aliases": "",
+                        "server": "joongi-hub",
+                        "parameters": "",
+                    },
+                )
+                for item in self.named_hub_tools(name)
             ]
+        else:
+            documents = self.catalog_documents(
+                name if options.get("mode", "keyword") == "keyword" else ""
+            )
+            if options.get("mode") in ("keyword", "literal") and re.fullmatch(
+                r"[a-z0-9][a-z0-9-]{0,47}__[a-z0-9][a-z0-9._-]{0,127}", name
+            ):
+                documents = [d for d in documents if clean(d.value["name"]).casefold() == name]
         return rank(documents, query, cache=self.search_cache, **options)
 
+    def named_hub_tools(self, name):
+        for tool in self.builtin_tools():
+            if tool["name"] == name:
+                yield {"kind": "tool", "server": "joongi-hub", **tool}
+                return
+        for tool, _ in self.scoped_tools():
+            if tool["name"] == name:
+                yield {"kind": "tool", "server": "joongi-hub", **tool}
+                return
+
     def scoped_tools(self):
-        yield updates.descriptor(), "업데이트 허브 자체 버전 최신 update upgrade release"
+        yield (
+            project_setup.descriptor(),
+            "프로젝트 등록 첫 실행 개발 서버 실행 명령 비용 승인 공용 키 project setup",
+        )
+        yield updates.descriptor(), "자체 버전 최신 upgrade release"
         yield (
             environment.descriptor(),
             "dotenv .env local environment variables 환경변수 개발 환경 준비",
         )
         yield (
             secret_manager.descriptor(),
-            "secret manager api key access key password 키 보관 비밀 관리 액세스 키 비밀번호",
+            "secret manager api key access key password 액세스 키 비밀번호",
         )
         yield from workspace_modules.catalog(self.workspace, self.project)
         yield (
@@ -559,6 +859,8 @@ class Hub:
                 "workspace volume storage disk 프로젝트 볼륨 디스크 용량",
             )
             yield from zip(descriptors(), aliases, strict=True)
+        elif self.workspace.has_volume_directory(self.project):
+            yield list(descriptors())[3], "workspace volume storage disk 프로젝트 볼륨 디스크 용량"
         if self.context_shares.received(self.project):
             aliases = (
                 "shared project wiki context search 프로젝트 연동 공유 위키 문맥 검색",
@@ -567,7 +869,8 @@ class Hub:
             yield from zip(context_tools(), aliases, strict=True)
 
     def session_instructions(self):
-        instructions = HUB_INSTRUCTIONS
+        compact = self.catalog_preferences.get()["exposure"] == "compact"
+        instructions = (COMPACT_ROUTE if compact else SETUP_ROUTE) + HUB_INSTRUCTIONS
         try:
             info = self.updates.read()
             if info.get("mode") == "notify" and info.get("status") == "available":
@@ -576,10 +879,10 @@ class Hub:
                 )
         except (OSError, ValueError, RpcError):
             pass
-        if self.catalog_preferences.get()["exposure"] == "compact":
+        if compact:
             instructions += (
-                " In compact mode find hidden Hub actions with hub_search(kind=tool), "
-                "hub_get_item for schema, then hub_call(name, arguments)."
+                ' For other hidden actions use hub_search(kind="tool", '
+                'query=exact name, detail="full") then hub_call(name, arguments).'
             )
         if self.workspace.enabled(self.project):
             instructions += WORKSPACE_INSTRUCTIONS
@@ -587,54 +890,53 @@ class Hub:
             instructions += CONTEXT_INSTRUCTIONS
         return instructions
 
-    def catalog_documents(self):
+    def catalog_documents(self, keyword=""):
         documents = []
         for skill in self.skills.list():
             name = skill["name"]
-            aliases = (
-                BUILTIN_SEARCH_ALIASES.get(name, "") if skill.get("source") == "builtin" else ""
-            )
             documents.append(
                 Document(
                     {"kind": "skill", **skill},
                     {
                         "name": name,
-                        "aliases": f"{name} {aliases}" if aliases else name,
+                        "aliases": skill_search_aliases(name, skill.get("source")),
                         "description": skill["description"],
                         "server": "",
                         "parameters": "",
                     },
                 )
             )
-        if self.catalog_preferences.get()["exposure"] == "compact":
-            for tool in self.builtin_tools():
-                if tool["name"] not in CORE_TOOLS:
-                    documents.append(
-                        Document(
-                            {"kind": "tool", "server": "joongi-hub", **tool},
-                            {
-                                "name": tool["name"],
-                                "aliases": "",
-                                "description": tool["description"],
-                                "server": "joongi-hub",
-                                "parameters": parameter_text(tool["inputSchema"]),
-                            },
-                        )
-                    )
-        for tool, keywords in self.scoped_tools():
+
+        def add_local_tool(tool, keywords=""):
+            aliases = TOOL_SEARCH_ALIASES.get(tool["name"], ())
             documents.append(
                 Document(
                     {"kind": "tool", "server": "joongi-hub", **tool},
                     {
                         "name": tool["name"],
-                        "aliases": keywords,
+                        "aliases": " ".join((keywords, *aliases)).strip(),
                         "description": tool["description"],
                         "server": "joongi-hub",
                         "parameters": parameter_text(tool["inputSchema"]),
                     },
+                    aliases=aliases,
                 )
             )
-        for config in self.registry.list():
+
+        # An explicit alias can locate a directly exposed tool without listing it twice.
+        requested = {
+            key
+            for key, names in TOOL_SEARCH_ALIASES.items()
+            if keyword and any(keyword == clean(alias).casefold() for alias in names)
+        }
+        compact = self.catalog_preferences.get()["exposure"] == "compact"
+        if compact or requested:
+            for tool in self.builtin_tools():
+                if tool["name"] in requested or (compact and tool["name"] not in CORE_TOOLS):
+                    add_local_tool(tool)
+        for tool, keywords in self.scoped_tools():
+            add_local_tool(tool, keywords)
+        for config in self.registered():
             if not self.catalog_server_enabled(config):
                 continue
             client = self.clients.get(config["id"])
@@ -676,6 +978,7 @@ class Hub:
                     "description": description,
                     "server": config["id"],
                     "uri": resource_uri(config["id"], entry["uri"]),
+                    "files": list(skill_resources(entry)),
                 }
                 documents.append(
                     Document(
@@ -690,6 +993,8 @@ class Hub:
                     )
                 )
             for tool in client.tools:
+                if not model_visible(tool):
+                    continue
                 value = {
                     "kind": "tool",
                     "name": config["id"] + "__" + tool["name"],
@@ -711,59 +1016,93 @@ class Hub:
                 )
         return documents
 
+    def _catalog_visibility(self, config, skill=None):
+        selection = self.catalog_preferences.snapshot()
+        common = self.root_hub.catalog_preferences.snapshot() if config.get("inherited") else None
+
+        def decide(kind, name):
+            inherited = common.categories(kind, name) if common else None
+            categories = selection.categories(kind, name, inherited=inherited)
+            visible = selection.allows(kind, name, categories=categories)
+            if common:
+                visible = visible and common.allows(kind, name, categories=inherited)
+            return categories, visible
+
+        server = config["id"]
+        categories, enabled = decide("server", server)
+        if skill is None:
+            return categories, enabled
+        categories, visible = decide("skill", skill)
+        if not enabled or not visible or not config.get("enabled"):
+            return categories, False
+        if self.project and skill in self.project["common_skills"]:
+            return categories, False
+        if any(source["id"] == server for source in selection.value["sources"]):
+            if skill in self.skills._items(selection):
+                return categories, False
+        return categories, True
+
     def catalog_server_enabled(self, config):
-        identity = config["id"]
-        categories = self.catalog_preferences.categories("server", identity)
-        if not self.catalog_preferences.allows("server", identity, categories=categories):
-            return False
-        if config.get("inherited"):
-            root = self.root_hub.catalog_preferences
-            return root.allows("server", identity, categories=root.categories("server", identity))
-        return True
+        return self._catalog_visibility(config)[1]
 
     def remote_skill_enabled(self, server, entry):
         config = next((item for item in self.registry.list() if item["id"] == server), None)
-        if config is None or not self.catalog_server_enabled(config):
+        if config is None:
             return False
         name = server + "__" + entry.get("frontmatter", {}).get("name", "")
-        return self.catalog_preferences.allows(
-            "skill",
-            name,
-            server=server,
-            categories=self.catalog_preferences.categories("skill", name),
-        )
+        return self._catalog_visibility(config, name)[1]
 
     def catalog_settings(self, *, owner=True):
         settings = self.catalog_preferences.get()
+        revision = self.catalog_preferences.revision(settings)
         if not owner:
             settings = copy.deepcopy(settings)
             for source in settings["sources"]:
                 source.pop("path", None)
-        skills = self.skills.inventory()
+        configs = self.registered()
+        warnings = []
+        skills = self.skills.inventory(warnings)
+        local_names = {skill["name"] for skill in skills}
+        by_id = {config["id"]: config for config in configs}
         for server_id, client in list(self.clients.items()):
+            if server_id not in by_id:
+                continue
             for entry in client.skill_entries:
                 identity = server_id + "__" + entry.get("frontmatter", {}).get("name", "")
+                if identity in local_names or (
+                    self.project and identity in self.project["common_skills"]
+                ):
+                    warnings.append(
+                        f"{identity} 이름이 겹쳐 로컬 스킬을 우선합니다. "
+                        "MCP ID나 출처 ID를 바꾸세요."
+                    )
+                    continue
+                categories, enabled = self._catalog_visibility(by_id[server_id], identity)
                 skills.append(
                     {
                         "name": identity,
                         "server": server_id,
                         "description": entry.get("frontmatter", {}).get("description", ""),
                         "source": "mcp:" + server_id,
-                        "categories": self.catalog_preferences.categories("skill", identity),
-                        "search_enabled": self.remote_skill_enabled(server_id, entry),
+                        "categories": categories,
+                        "search_enabled": enabled,
                     }
                 )
-        servers = [
-            {
-                "id": item["id"],
-                "name": item["name"],
-                "search_enabled": self.catalog_server_enabled(item),
-            }
-            for item in self.registry.list()
-        ]
+        servers = []
+        for item in configs:
+            categories, enabled = self._catalog_visibility(item)
+            servers.append(
+                {
+                    "id": item["id"],
+                    "name": item["name"],
+                    "categories": categories,
+                    "search_enabled": enabled,
+                }
+            )
         if not owner:
             return {
                 "settings": settings,
+                "revision": revision,
                 "categories": list(CATEGORIES),
                 "counts": {"skills": len(skills), "servers": len(servers)},
                 "cache": self.search_cache.status(),
@@ -772,15 +1111,16 @@ class Hub:
             }
         return {
             "settings": settings,
+            "revision": revision,
             "categories": list(CATEGORIES),
-            "inventory": {"skills": skills, "servers": servers},
+            "inventory": {"skills": skills, "servers": servers, "warnings": warnings},
             "cache": self.search_cache.status(),
             "profile": self.profile_id,
             "native_installation": "Independent of catalog selection; use an installation plan",
         }
 
-    def configure_catalog(self, patch=None, *, reset=False):
-        with self.catalog_preferences.lock:
+    def configure_catalog(self, patch=None, *, reset=False, revision=None, merge_sources=False):
+        with self.registration_lock():
             if not reset and isinstance(patch, dict) and isinstance(patch.get("sources"), list):
                 server_ids = {item["id"] for item in self.registry.list()}
                 if any(
@@ -791,13 +1131,16 @@ class Hub:
                         -32602, "Local skill source ID conflicts with a registered MCP ID"
                     )
             value = (
-                self.catalog_preferences.reset()
+                self.catalog_preferences.reset(revision=revision)
                 if reset
-                else self.catalog_preferences.update(patch)
+                else self.catalog_preferences.update(
+                    patch, revision=revision, merge_sources=merge_sources
+                )
             )
         self.search_cache.clear()
         return {
             "settings": value,
+            "revision": self.catalog_preferences.revision(value),
             "profile": self.profile_id,
             "reconnect_required_for_native_tools": True,
         }
@@ -819,6 +1162,11 @@ class Hub:
             or not isinstance(name, str)
         ):
             raise RpcError(-32602, "Choose an exact skill/server/tool name")
+        if kind == "tool" and name.startswith("hub_") and "__" not in name:
+            item = next(self.named_hub_tools(name), None)
+            if not item:
+                raise RpcError(-32602, "Hub tool is unavailable in this profile")
+            return item
         candidates = [
             document.value
             for document in self.catalog_documents()
@@ -927,7 +1275,8 @@ class Hub:
                 "name": "hub_read_skill",
                 "annotations": {"readOnlyHint": True},
                 "description": (
-                    "Read a local guide or reference by name and path. For video "
+                    "Read a guide or reference by exact name and path. Only use server__skill "
+                    "for a requested remote source. For video "
                     "subtitles and timestamps read development-workflows path "
                     "references/toolkits-media.md. For design decisions and session "
                     "handoff start with development-workflows SKILL.md."
@@ -982,7 +1331,8 @@ class Hub:
             },
             {
                 "name": "hub_call",
-                "description": "Call a discovered hub_ action or server__tool. "
+                "description": "Use the exact discovered name: hub_... for Hub, "
+                "server__tool only for external actions. Never set name to hub_call. "
                 "Trusted reads can run automatically. Writes or unknown risks may need approval. "
                 "Ask first if the intended source is unclear.",
                 "inputSchema": {
@@ -1101,7 +1451,8 @@ class Hub:
                 "Confirm the source before opening browser review for a pending approval_id. "
                 "Only a local stdio connection can open it. Never approves a call itself. "
                 "Ask the user to review the browser, then hub_approval_status; "
-                "retry the original exact call only after approved.",
+                "retry a synchronous call only after approved. "
+                "Tasks resume automatically. Poll tasks/get.",
             ),
             (
                 "hub_approval_status",
@@ -1146,11 +1497,10 @@ class Hub:
             {
                 "name": "hub_open_settings",
                 "description": "Open Hub settings in the local owner's browser. "
-                "Temporary by default: "
-                "closing the browser stops only the settings web listener, not stdio. "
-                "Use persistent only when the user explicitly wants an always-running panel. "
-                "Reuses an existing persistent panel. Requires a local stdio connection; "
-                "no management URL or token is returned to the agent.",
+                "Local stdio or bridge only. Temporary by default. Reuse running settings UI. "
+                "Use persistent only on explicit request. To reopen this session's pending "
+                "key or environment requests, use view=secrets in temporary mode. "
+                "Use view=projects for pending project setup. No URL or token is returned.",
                 "execution": {"taskSupport": "forbidden"},
                 "annotations": {"readOnlyHint": False, "destructiveHint": False},
                 "inputSchema": {
@@ -1160,7 +1510,12 @@ class Hub:
                             "type": "string",
                             "enum": ["temporary", "persistent"],
                             "default": "temporary",
-                        }
+                        },
+                        "view": {
+                            "type": "string",
+                            "enum": ["settings", "secrets", "projects"],
+                            "default": "settings",
+                        },
                     },
                     "additionalProperties": False,
                 },
@@ -1196,15 +1551,48 @@ class Hub:
                 },
                 {
                     "name": "hub_catalog_configure",
-                    "description": "Change catalog search selection, "
-                    "sources or optional local usage counters at the user's request. "
-                    "Local stdio owner "
-                    "only; HTTP MCP cannot change owner settings. "
-                    "Native installed skills are separate.",
+                    "description": "Change search settings when asked. Read hub_catalog_status "
+                    "first and pass revision. patch.sources merges by id (path only for new "
+                    "folders). patch.remove_sources deletes IDs. Local owner only. "
+                    "Does not modify installed copies.",
                     "execution": {"taskSupport": "forbidden"},
                     "inputSchema": {
                         "type": "object",
-                        "properties": {"patch": {"type": "object"}},
+                        "properties": {
+                            "revision": {"type": "string"},
+                            "patch": {
+                                "type": "object",
+                                "properties": {
+                                    "exposure": {"enum": ["search-first", "compact", "all-native"]},
+                                    "disabled": {
+                                        "type": "object",
+                                        "description": "Replace specified lists only.",
+                                    },
+                                    "usage_enabled": {"type": "boolean"},
+                                    "category_overrides": {"type": "object"},
+                                    "sources": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "required": ["id"],
+                                            "properties": {
+                                                "id": {"type": "string"},
+                                                "name": {"type": "string"},
+                                                "path": {"type": "string"},
+                                                "enabled": {"type": "boolean"},
+                                                "category": {"enum": [*CATEGORIES, None]},
+                                            },
+                                            "additionalProperties": False,
+                                        },
+                                    },
+                                    "remove_sources": {
+                                        "type": "array",
+                                        "items": {"type": "string"},
+                                    },
+                                },
+                                "additionalProperties": False,
+                            },
+                        },
                         "required": ["patch"],
                         "additionalProperties": False,
                     },
@@ -1218,7 +1606,7 @@ class Hub:
                     "execution": {"taskSupport": "forbidden"},
                     "inputSchema": {
                         "type": "object",
-                        "properties": {},
+                        "properties": {"revision": {"type": "string"}},
                         "additionalProperties": False,
                     },
                 },
@@ -1253,6 +1641,7 @@ class Hub:
         return tools
 
     def tools(self):
+        self.registered()
         mode = self.catalog_preferences.get()["exposure"]
         compact = mode == "compact"
         tools = [tool for tool in self.builtin_tools() if not compact or tool["name"] in CORE_TOOLS]
@@ -1282,7 +1671,7 @@ class Hub:
             if not client.version or not has_app or not self.catalog_server_enabled(client.config):
                 continue
             for tool in client.tools:
-                matches = self.alias_matches(tool["name"])
+                matches = self.alias_matches(tool["name"], refresh=False)
                 namespaced = server_id + "__" + tool["name"]
                 if not any(candidate["name"] == namespaced for candidate in tools):
                     scoped = proxy_output(
@@ -1303,14 +1692,40 @@ class Hub:
         )
         return tools
 
-    def alias_matches(self, name):
+    def alias_matches(self, name, *, refresh=True):
+        if refresh:
+            self.registered()
         return [
             (server_id, tool)
             for server_id, client in list(self.clients.items())
-            if client.version
+            if client.version and self.catalog_server_enabled(client.config)
             for tool in client.tools
             if tool.get("name") == name
         ]
+
+    def ensure_task_active(self, task_id):
+        if not self.task_active(task_id):
+            raise RpcError(-32000, "Task is no longer active")
+
+    def task_active(self, task_id):
+        return not self.closing and (
+            not task_id or self.tasks.get(task_id)["status"] in {"working", "input_required"}
+        )
+
+    def connection_epoch(self, client):
+        return self.auth.consent_epoch(client.config), getattr(client, "transport", None)
+
+    def bound_request(self, client, connection, method, params):
+        epoch, transport = connection
+        if (
+            self.client(client.config["id"]) is not client
+            or self.auth.consent_epoch(client.config) != epoch
+        ):
+            raise RpcError(-32040, "연결 또는 인증이 바뀌었습니다. 작업을 다시 시작하세요.")
+        with getattr(client, "lock", nullcontext()), self.auth.guard_consent(client.config, epoch):
+            if getattr(client, "transport", None) is not transport:
+                raise RpcError(-32040, "서버가 다시 연결됐습니다. 이전 작업을 다시 시작하세요.")
+            return client.request(method, params)
 
     def invoke(
         self,
@@ -1321,6 +1736,9 @@ class Hub:
         input_responses=None,
         request_state=None,
         local_owner=False,
+        app_call=False,
+        expected_approval=None,
+        expected_connection=None,
     ):
         started = time.monotonic()
         outcome = "success"
@@ -1333,6 +1751,9 @@ class Hub:
                 input_responses,
                 request_state,
                 local_owner,
+                app_call,
+                expected_approval,
+                expected_connection,
             )
         except Exception as exc:
             outcome = "approval_required" if getattr(exc, "consent_required", False) else "error"
@@ -1359,6 +1780,9 @@ class Hub:
         input_responses=None,
         request_state=None,
         local_owner=False,
+        app_call=False,
+        expected_approval=None,
+        expected_connection=None,
     ):
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise RpcError(-32602, "Tool name and arguments must be a string and object")
@@ -1369,7 +1793,15 @@ class Hub:
         if name == workspace_settings.TOOL:
             return text_result(workspace_settings.request(self.workspace, self.project, arguments))
         if name in WORKSPACE_TOOLS:
-            return text_result(self.workspace.invoke(self.project, name, arguments))
+            return text_result(
+                self.workspace.invoke(
+                    self.project,
+                    name,
+                    arguments,
+                    task_id=local_task_id,
+                    active=self.task_active if local_task_id else None,
+                )
+            )
         if name in CONTEXT_TOOLS:
             return text_result(self.context_shares.invoke(self.project, name, arguments))
         if name == "hub_get_item":
@@ -1385,16 +1817,19 @@ class Hub:
                 raise RpcError(
                     -32043, "Catalog changes require the local stdio owner or management UI"
                 )
+            if "revision" in arguments and not isinstance(arguments["revision"], str):
+                raise RpcError(-32602, "Use revision from hub_catalog_status")
+            revision = arguments.get("revision")
             if name == "hub_catalog_configure":
-                if set(arguments) != {"patch"}:
+                if "patch" not in arguments or set(arguments) - {"patch", "revision"}:
                     raise RpcError(-32602, "Provide a catalog settings patch")
-                self.configure_catalog(arguments["patch"])
+                self.configure_catalog(arguments["patch"], revision=revision, merge_sources=True)
+                return text_result(self.catalog_settings(owner=False))
+            if name == "hub_catalog_reset" and not set(arguments) - {"revision"}:
+                self.configure_catalog(reset=True, revision=revision)
                 return text_result(self.catalog_settings(owner=False))
             if arguments:
-                raise RpcError(-32602, "Reset takes no arguments")
-            if name == "hub_catalog_reset":
-                self.configure_catalog(reset=True)
-                return text_result(self.catalog_settings(owner=False))
+                raise RpcError(-32602, "Unexpected reset arguments")
             self.usage_stats.reset()
             return text_result({"reset": True})
         if name == "hub_catalog_usage":
@@ -1406,8 +1841,8 @@ class Hub:
         if name == "hub_open_settings":
             if not local_owner:
                 raise RpcError(-32043, "설정 창은 로컬 stdio 연결에서만 열 수 있습니다.")
-            if set(arguments) - {"mode"}:
-                raise RpcError(-32602, "설정 화면에는 mode만 지정하세요.")
+            if set(arguments) - {"mode", "view"}:
+                raise RpcError(-32602, "설정 화면에는 mode와 view만 지정하세요.")
             return text_result(self.agent_panels.open(self.profile_id, **arguments))
         if name in {"hub_approval_request", "hub_approval_status"}:
             allowed = (
@@ -1473,7 +1908,7 @@ class Hub:
                         if config["id"] in self.clients
                         else 0,
                     }
-                    for config in self.registry.list()
+                    for config in self.registered()
                 ]
             )
         if name == "hub_status":
@@ -1498,6 +1933,12 @@ class Hub:
                 }
             )
         if name == "hub_call":
+            if arguments.get("name") == "hub_call":
+                raise RpcError(
+                    -32602,
+                    "Nested hub_call is not supported. Use the target name "
+                    "directly as name, with its inputs in arguments.",
+                )
             return self.invoke(
                 arguments.get("name"),
                 arguments.get("arguments", {}),
@@ -1506,6 +1947,9 @@ class Hub:
                 input_responses,
                 request_state,
                 local_owner,
+                app_call,
+                expected_approval,
+                expected_connection,
             )
         if "__" not in name:
             matches = self.alias_matches(name)
@@ -1519,14 +1963,47 @@ class Hub:
                 input_responses,
                 request_state,
                 local_owner,
+                app_call,
+                expected_approval,
+                expected_connection,
             )
         server_id, tool_name = name.split("__", 1)
         client = self.client(server_id)
+        self.check_connection(client, expected_connection)
+        previous = self.task_bindings.get(local_task_id)
+        if previous and (
+            previous[0] is not client
+            or previous[1] != self.auth.consent_epoch(client.config)
+            or (previous[2] is not None and previous[2] is not getattr(client, "transport", None))
+        ):
+            raise RpcError(-32040, "접수 이후 서버나 계정이 변경됐습니다. 작업을 다시 시작하세요.")
         client.connect()
+        if client.version != MODERN and (input_responses is not None or request_state is not None):
+            raise RpcError(-32602, "Interactive input requires a 2026 upstream")
         tool = next((tool for tool in client.tools if tool.get("name") == tool_name), None)
         if tool is None:
             raise RpcError(-32602, "Tool not found on the selected server")
-        consent_epoch = self.auth.consent_epoch(client.config)
+        if not model_visible(tool) and not app_call:
+            raise RpcError(-32602, "This tool is only available inside its MCP App")
+        self.ensure_task_active(local_task_id)
+        connection = self.connection_epoch(client)
+        consent_epoch, transport = connection
+        if expected_connection is not None and consent_epoch != expected_connection[1]:
+            raise RpcError(-32040, "계정이 변경됐습니다. 새로고침하고 다시 선택하세요.")
+        if local_task_id:
+            definition = json.dumps(tool, sort_keys=True)
+            if previous and (
+                previous[1] != consent_epoch
+                or (previous[2] is not None and previous[2] is not transport)
+                or previous[3] != name
+                or (previous[4] is not None and previous[4] != definition)
+            ):
+                raise RpcError(
+                    -32040, "작업의 도구 또는 인증이 변경됐습니다. 작업을 다시 시작하세요."
+                )
+            self.task_bindings[local_task_id] = (client, consent_epoch, transport, name, definition)
+        if isinstance(app_call, tuple) and app_call != (client, connection):
+            raise RpcError(-32040, "App 연결이 변경됐습니다. 다시 열어 주세요.")
         try:
             self.tool_policy.authorize(
                 client.config,
@@ -1534,9 +2011,11 @@ class Hub:
                 arguments,
                 {"inputResponses": input_responses, "requestState": request_state},
                 auth_epoch=consent_epoch,
+                task_id=local_task_id,
+                expected_approval=expected_approval,
             )
         except RpcError as exc:
-            self.approval_error(exc, local_owner)
+            self.approval_error(exc, local_owner, local_task_id)
             raise
         params = {"name": tool_name, "arguments": arguments}
         if input_responses is not None:
@@ -1555,8 +2034,8 @@ class Hub:
                 raise RpcError(-32021, "Upstream requires Tasks but did not advertise support")
             if supports_tasks:
                 params["task"] = {"ttl": 86400000}
-        with self.auth.guard_consent(client.config, consent_epoch):
-            result = client.request("tools/call", params)
+        self.ensure_task_active(local_task_id)
+        result = self.bound_request(client, connection, "tools/call", params)
         if isinstance(result.get("_meta"), dict):
             result["_meta"].pop("joongi-hub/approval", None)
         deadline = time.monotonic() + 3600
@@ -1576,11 +2055,13 @@ class Hub:
             try:
                 while requests and not continuation["event"].wait(0.1):
                     if (
-                        self.closing
+                        not self.task_active(local_task_id)
                         or time.monotonic() >= deadline
                         or (cancel_event and cancel_event.is_set())
                     ):
                         raise RpcError(-32000, "Input wait was cancelled or timed out")
+                params.pop("inputResponses", None)
+                params.pop("requestState", None)
                 if "requestState" in result:
                     params["requestState"] = result["requestState"]
                 if continuation["responses"]:
@@ -1590,32 +2071,38 @@ class Hub:
                         raise RpcError(-32000, "Input retry deadline exceeded")
                     time.sleep(0.1)
                 self.tasks.update(local_task_id, status="working", inputRequests={})
-                with self.auth.guard_consent(client.config, consent_epoch):
-                    result = client.request("tools/call", params)
+                self.ensure_task_active(local_task_id)
+                result = self.bound_request(client, connection, "tools/call", params)
             finally:
                 self.input_calls.pop(local_task_id, None)
         remote = result if result.get("resultType") == "task" else result.get("task")
         if remote:
             remote_id = remote["taskId"]
+            remote_active = True
             if local_task_id:
-                self.remote_tasks[local_task_id] = (client, remote_id)
+                self.remote_tasks[local_task_id] = (client, remote_id, connection)
+                self.input_locks[local_task_id] = threading.Lock()
                 self.answered_inputs[local_task_id] = set()
             deadline = time.monotonic() + 3600
             try:
                 while time.monotonic() < deadline and not self.closing:
-                    if cancel_event and cancel_event.wait(0.5):
-                        try:
-                            client.request("tasks/cancel", {"taskId": remote_id})
-                        finally:
-                            raise RpcError(-32000, "Task cancelled")
+                    if cancel_event and (
+                        cancel_event.wait(0.5) or not self.task_active(local_task_id)
+                    ):
+                        raise RpcError(-32000, "Task cancelled")
                     if not cancel_event:
                         time.sleep(0.5)
-                    task = client.request("tasks/get", {"taskId": remote_id})
+                    task = self.bound_request(
+                        client, connection, "tasks/get", {"taskId": remote_id}
+                    )
+                    remote_active = task["status"] not in {"completed", "failed", "cancelled"}
                     if task["status"] == "completed":
                         result = (
                             task.get("result")
                             if client.version == MODERN
-                            else client.request("tasks/result", {"taskId": remote_id})
+                            else self.bound_request(
+                                client, connection, "tasks/result", {"taskId": remote_id}
+                            )
                         )
                         break
                     if task["status"] == "input_required":
@@ -1623,16 +2110,17 @@ class Hub:
                             raise RpcError(
                                 -32021, "Run this tool as a task to provide interactive input"
                             )
-                        pending = {
-                            key: request
-                            for key, request in task.get("inputRequests", {}).items()
-                            if key not in self.answered_inputs.get(local_task_id, set())
-                        }
-                        self.tasks.update(
-                            local_task_id,
-                            status="input_required" if pending else "working",
-                            inputRequests=pending,
-                        )
+                        with self.input_locks[local_task_id]:
+                            pending = {
+                                key: request
+                                for key, request in task.get("inputRequests", {}).items()
+                                if key not in self.answered_inputs.get(local_task_id, set())
+                            }
+                            self.tasks.update(
+                                local_task_id,
+                                status="input_required" if pending else "working",
+                                inputRequests=pending,
+                            )
                         continue
                     if (
                         local_task_id
@@ -1640,18 +2128,40 @@ class Hub:
                     ):
                         self.tasks.update(local_task_id, status="working", inputRequests={})
                     if task["status"] in {"failed", "cancelled"}:
+                        if local_task_id and task["status"] == "cancelled":
+                            self.tasks.update(
+                                local_task_id,
+                                status="cancelled",
+                                statusMessage="외부 MCP가 작업을 취소했습니다.",
+                            )
+                        error = task.get("error")
+                        if (
+                            isinstance(error, dict)
+                            and type(error.get("code")) is int
+                            and isinstance(error.get("message"), str)
+                        ):
+                            raise RpcError(error["code"], error["message"][:1024])
                         raise RpcError(-32000, "Upstream task " + task["status"])
                 else:
                     raise RpcError(-32000, "Task polling exceeded one hour or hub is stopping")
             finally:
+                if remote_active:
+                    try:
+                        self.bound_request(
+                            client, connection, "tasks/cancel", {"taskId": remote_id}
+                        )
+                    except (RpcError, OSError):
+                        # Keep the original failure when the remote session is no longer available.
+                        pass
                 if local_task_id:
-                    self.remote_tasks.pop(local_task_id, None)
-                    self.answered_inputs.pop(local_task_id, None)
+                    with self.input_locks.pop(local_task_id):
+                        self.remote_tasks.pop(local_task_id, None)
+                        self.answered_inputs.pop(local_task_id, None)
         if isinstance(result.get("_meta"), dict):
             result["_meta"].pop("joongi-hub/approval", None)
         return rewrite_resources(result, server_id)
 
-    def approval_error(self, exc, local_owner):
+    def approval_error(self, exc, local_owner, task_id=None):
         if exc.code != -32043 or not isinstance(exc.data, dict) or not exc.data.get("approval_id"):
             return
         data = {
@@ -1664,21 +2174,36 @@ class Hub:
                 data.update(self.agent_approvals.request(exc.data["approval_id"]))
             except Exception:
                 data["browser_opened"] = False
-        if data.get("browser_opened"):
+        if not local_owner or data.get("browser_opened"):
             data["next_tool"] = "hub_approval_status"
             data["arguments"] = {"approval_id": exc.data["approval_id"], "wait_seconds": 20}
+        if not local_owner:
+            data["instructions"] = (
+                "로컬 Hub 연결 화면의 승인함에서 검토하세요. "
+                "승인된 동기 호출만 같은 인수로 한 번 다시 실행하세요."
+            )
+        if task_id:
+            data.pop("next_tool", None)
+            data.update(
+                next_method="tasks/get",
+                arguments={"taskId": task_id},
+                instructions=(
+                    "사용자 승인 후 기존 작업이 자동으로 계속됩니다. "
+                    "같은 도구를 다시 호출하지 말고 원래 taskId로 tasks/get을 조회하세요."
+                ),
+            )
         data["status"] = "approval_required"
         data["execution"] = "not_started"
         exc.consent_required = True
         exc.data = data
-        exc.args = (
-            "사용자가 로컬 브라우저에서 호출을 검토해야 합니다. "
-            "hub_approval_status로 확인하고 approved일 때 원래 요청을 재시도하세요.",
-        )
+        exc.args = (data.get("instructions", "로컬 Hub에서 사용자 승인을 확인하세요."),)
 
     @staticmethod
     def approval_result(data, modern=False):
-        payload = {**data, "status": "approval_required", "execution": "not_started"}
+        status = {"changed": "unavailable", "decline": "denied", "cancel": "denied"}.get(
+            data.get("host_consent"), "approval_required"
+        )
+        payload = {**data, "status": status, "execution": "not_started"}
         result = {
             **text_result(payload),
             "structuredContent": payload,
@@ -1690,13 +2215,68 @@ class Hub:
             result["_meta"]["io.modelcontextprotocol/serverInfo"] = INFO
         return result
 
-    def start_task(self, name, arguments, owner, local_owner=False):
+    def task_support(self, name, arguments):
+        target = arguments.get("name") if name == "hub_call" else name
+        if not isinstance(target, str) or target == "hub_call":
+            raise RpcError(-32602, "Invalid nested tool call")
+        if "__" in target:
+            identity, original = target.split("__", 1)
+            client = self.client(identity)
+            client.connect()
+            definition = next((t for t in client.tools if t["name"] == original), {})
+        elif target.startswith("hub_"):
+            definition = next((t for t in self.builtin_tools() if t["name"] == target), {})
+            if not definition:
+                definition = next((t for t, _ in self.scoped_tools() if t["name"] == target), {})
+        else:
+            matches = self.alias_matches(target)
+            definition = matches[0][1] if len(matches) == 1 else {}
+        return definition.get("execution", {}).get("taskSupport", "optional")
+
+    def task_binding(self, name, arguments):
+        target = arguments.get("name") if name == "hub_call" else name
+        if not isinstance(target, str):
+            raise RpcError(-32602, "Invalid tool name")
+        if "__" not in target:
+            if target.startswith("hub_"):
+                return None
+            matches = self.alias_matches(target)
+            if len(matches) != 1:
+                raise RpcError(-32602, "Unknown or ambiguous app tool name; use server__tool")
+            target = matches[0][0] + "__" + target
+        server, original = target.split("__", 1)
+        client = self.client(server)
+        epoch, transport = self.connection_epoch(client)
+        definition = next(
+            (json.dumps(t, sort_keys=True) for t in client.tools if t["name"] == original), None
+        )
+        return (client, epoch, transport, target, definition)
+
+    def start_task(
+        self,
+        name,
+        arguments,
+        owner,
+        local_owner=False,
+        *,
+        input_responses=None,
+        request_state=None,
+        app_call=False,
+        expected_connection=None,
+    ):
         if self.closing:
             raise RpcError(-32000, "Hub is shutting down")
         if not self.task_slots.acquire(blocking=False):
             raise RpcError(-32000, "Eight tasks are already running; retry later")
         try:
+            binding = self.task_binding(name, arguments)
+            if expected_connection is not None and (
+                not binding or binding[:2] != expected_connection
+            ):
+                raise RpcError(-32602, "실행 대상이 변경됐습니다. 다시 선택하세요.")
             task = self.tasks.create(name, owner)
+            if binding:
+                self.task_bindings[task["taskId"]] = binding
         except Exception:
             self.task_slots.release()
             raise
@@ -1704,11 +2284,20 @@ class Hub:
         self.cancelled[task["taskId"]] = event
 
         def work():
+            approval_id = None
             try:
-                while not event.is_set() and not self.closing:
+                while not event.is_set() and self.task_active(task["taskId"]):
                     try:
                         result = self.invoke(
-                            name, arguments, event, task["taskId"], local_owner=local_owner
+                            name,
+                            arguments,
+                            event,
+                            task["taskId"],
+                            local_owner=local_owner,
+                            input_responses=input_responses,
+                            request_state=request_state,
+                            app_call=app_call,
+                            expected_approval=approval_id,
                         )
                         self.tasks.update(task["taskId"], status="completed", result=result)
                         return
@@ -1722,11 +2311,11 @@ class Hub:
                             statusMessage="사용자 승인 대기 · 승인함에서 요청을 검토하세요.",
                             _meta={"joongi-hub/approval-wait": exc.data},
                         )
-                        while not event.is_set() and not self.closing:
+                        while not event.is_set() and self.task_active(task["taskId"]):
                             state = self.agent_approvals.wait_status(approval_id, 0.25)
                             if state["status"] != "pending":
                                 break
-                        if event.is_set() or self.closing:
+                        if event.is_set() or not self.task_active(task["taskId"]):
                             break
                         if state["status"] != "approved":
                             self.tasks.update(
@@ -1752,13 +2341,16 @@ class Hub:
                 self.tasks.update(task["taskId"], status="failed", error=error)
             finally:
                 self.cancelled.pop(task["taskId"], None)
+                self.task_bindings.pop(task["taskId"], None)
                 self.task_slots.release()
+                self.tool_policy.withdraw_task(task["taskId"])
                 with self.lock:
                     self.task_threads.discard(threading.current_thread())
 
         with self.lock:
             if self.closing:
                 self.cancelled.pop(task["taskId"], None)
+                self.task_bindings.pop(task["taskId"], None)
                 self.task_slots.release()
                 self.tasks.update(
                     task["taskId"],
@@ -1776,13 +2368,20 @@ class Hub:
         task = self.tasks.get(task_id, owner)
         if task["status"] not in {"working", "input_required"}:
             raise RpcError(-32602, "Task is already terminal")
-        if task_id in self.cancelled:
-            self.cancelled[task_id].set()
-        return self.tasks.update(
+        result = self.tasks.update(
             task_id,
             status="cancelled",
             statusMessage="Cancellation requested; completed upstream effects cannot be undone",
         )
+        if result["status"] != "cancelled":
+            raise RpcError(-32602, "Task is already terminal")
+        self.tool_policy.withdraw_task(task_id)
+        if task.get("name") in {"hub_call", WORKSPACE_TOOLS[1]}:
+            self.workspace.cancel_submission(self.project, task_id)
+        event = self.cancelled.get(task_id)
+        if event:
+            event.set()
+        return result
 
     def respond_task(self, task_id, responses, owner=None):
         task = self.tasks.get(task_id, owner)
@@ -1796,30 +2395,99 @@ class Hub:
             return {}
         continuation = self.input_calls.get(task_id)
         if continuation:
-            continuation["responses"].update(accepted)
-            remaining = {key: value for key, value in pending.items() if key not in accepted}
-            self.tasks.update(task_id, inputRequests=remaining)
-            continuation["event"].set()
+            with self.lock:
+                if (
+                    self.input_calls.get(task_id) is not continuation
+                    or continuation["event"].is_set()
+                ):
+                    return {}
+                pending = self.tasks.get(task_id, owner).get("inputRequests", {})
+                continuation["responses"].update(
+                    {k: v for k, v in accepted.items() if k in pending}
+                )
+                remaining = {key: value for key, value in pending.items() if key not in accepted}
+                self.tasks.update(task_id, inputRequests=remaining)
+                if not remaining:
+                    continuation["event"].set()
             return {}
-        remote = self.remote_tasks.get(task_id)
-        if not remote:
-            raise RpcError(-32000, "Task input connection is unavailable")
-        client, remote_id = remote
-        if client.version != MODERN:
-            raise RpcError(-32602, "Interactive task input requires the 2026 protocol")
-        client.request("tasks/update", {"taskId": remote_id, "inputResponses": accepted})
-        self.answered_inputs.setdefault(task_id, set()).update(accepted)
-        remaining = {key: value for key, value in pending.items() if key not in accepted}
-        self.tasks.update(
-            task_id, status="input_required" if remaining else "working", inputRequests=remaining
+        input_lock = self.input_locks.get(task_id)
+        if not input_lock:
+            raise RpcError(-32000, "작업을 시작한 에이전트나 해당 연결의 설정 화면에서 응답하세요.")
+        with input_lock:
+            pending = self.tasks.get(task_id, owner).get("inputRequests", {})
+            accepted = {k: v for k, v in responses.items() if k in pending}
+            if not accepted:
+                return {}
+            remote = self.remote_tasks.get(task_id)
+            if not remote:
+                raise RpcError(-32000, "Task input connection is unavailable")
+            client, remote_id, epoch = remote
+            if client.version != MODERN:
+                raise RpcError(-32602, "Interactive task input requires the 2026 protocol")
+            self.ensure_task_active(task_id)
+            self.bound_request(
+                client, epoch, "tasks/update", {"taskId": remote_id, "inputResponses": accepted}
+            )
+            self.answered_inputs[task_id].update(accepted)
+            remaining = {key: value for key, value in pending.items() if key not in accepted}
+            self.tasks.update(
+                task_id,
+                status="input_required" if remaining else "working",
+                inputRequests=remaining,
+            )
+            return {}
+
+    def remote_skill(self, name, path, server):
+        client = self.clients.get(server)
+        entries = (
+            [
+                entry
+                for entry in client.skill_entries
+                if entry.get("frontmatter", {}).get("name") == name.split("__", 1)[1]
+            ]
+            if client
+            else []
         )
-        return {}
+        if len(entries) != 1 or not self.remote_skill_enabled(server, entries[0]):
+            raise RpcError(-32602, "Remote skill is unavailable in this profile")
+        original = skill_resources(entries[0]).get(path)
+        if not original:
+            raise RpcError(-32602, "Choose a file listed by this skill")
+        uri = resource_uri(server, original)
+        result = self.read_resource(uri)
+        contents = result.get("contents", [])
+        if (
+            not isinstance(contents, list)
+            or len(contents) != 1
+            or not isinstance(contents[0], dict)
+            or contents[0].get("uri") != uri
+        ):
+            raise RpcError(-32000, "Unexpected skill resource")
+        file = contents[0]
+        content = {
+            "name": name,
+            "path": path,
+            "mimeType": file.get("mimeType", "text/markdown"),
+            "server": server,
+        }
+        if isinstance(file.get("text"), str):
+            content["content"] = file["text"]
+        elif isinstance(file.get("blob"), str):
+            content["blob"] = file["blob"]
+        else:
+            raise RpcError(-32000, "Missing skill content")
+        return content
 
     def read_skill(self, name, path="SKILL.md"):
         started = time.monotonic()
         identity, outcome = "unavailable", "error"
         try:
-            result = self.skills.read(name, path)
+            if not isinstance(name, str) or not isinstance(path, str):
+                raise RpcError(-32602, "Provide the skill name and a file path")
+            server = self._catalog_item("skill", name).get("server") if "__" in name else None
+            result = (
+                self.remote_skill(name, path, server) if server else self.skills.read(name, path)
+            )
             identity, outcome = result["name"], "success"
             return result
         finally:
@@ -1837,11 +2505,11 @@ class Hub:
 
     def remote_resource_allowed(self, server_id, original, *, directory=False, skill=False):
         config = next((item for item in self.registry.list() if item["id"] == server_id), None)
-        if config is None or not self.catalog_server_enabled(config):
+        if not config or not config.get("enabled") or not self.catalog_server_enabled(config):
             return False
         client = self.clients.get(server_id)
-        if not client:
-            return not skill
+        if not client or not client.version or client.config != config:
+            return False
         matching = []
         for entry in client.skill_entries:
             manifest = entry.get("resources", [])
@@ -1863,15 +2531,52 @@ class Hub:
                 )
             ):
                 matching.append(entry)
-        if skill and not matching:
+        if skill and not any(entry["uri"] == original for entry in matching):
+            return False
+        if not directory and any(
+            entry.get("uri") != original
+            and isinstance(entry.get("resources"), list)
+            and not any(
+                isinstance(file, dict) and file.get("uri") == original
+                for file in entry["resources"]
+            )
+            for entry in matching
+        ):
             return False
         return all(self.remote_skill_enabled(server_id, entry) for entry in matching)
 
     def require_remote_resource(self, server_id, original, *, directory=False, skill=False):
-        if not self.remote_resource_allowed(server_id, original, directory=directory, skill=skill):
-            raise RpcError(-32602, "Resource is disabled or unavailable in this catalog")
+        self.ensure_registered()
+        client = self.clients.get(server_id)
+        if (
+            not client
+            or not self.remote_resource_allowed(
+                server_id, original, directory=directory, skill=skill
+            )
+            or self.clients.get(server_id) is not client
+        ):
+            raise RpcError(
+                -32602,
+                "Resource is disabled or unavailable. Use hub_connect to refresh the catalog.",
+            )
+        return client
+
+    def remote_read(self, server_id, original, method):
+        options = {
+            "directory": method == "resources/directory/read",
+            "skill": method == "skills/get",
+        }
+        client = self.require_remote_resource(server_id, original, **options)
+        epoch = self.connection_epoch(client)
+        result = client.request(method, {"uri": original})
+        if self.require_remote_resource(
+            server_id, original, **options
+        ) is not client or epoch != self.connection_epoch(client):
+            raise RpcError(-32602, "Resource connection changed. Refresh the catalog.")
+        return client, result
 
     def resources(self):
+        self.registered()
         items = [
             {
                 "uri": item["uri"],
@@ -1908,31 +2613,44 @@ class Hub:
             )
             return {"contents": [content]}
         server_id, original = unwrap_resource(uri)
-        self.require_remote_resource(server_id, original)
-        client = self.client(server_id)
-        result = client.request("resources/read", {"uri": original})
+        client, result = self.remote_read(server_id, original, "resources/read")
         # A proxy must not silently serve bytes that differ from its advertised skill manifest.
         protected_skill = False
         for entry in client.skill_entries:
             manifest = entry.get("resources", [])
             if not isinstance(manifest, list):
                 continue
-            file = next((file for file in manifest if file["uri"] == original), None)
+            file = next(
+                (
+                    file
+                    for file in manifest
+                    if isinstance(file, dict) and file.get("uri") == original
+                ),
+                None,
+            )
             if file:
                 protected_skill = True
                 contents = result.get("contents", [])
                 if len(contents) != 1:
                     raise RpcError(-32000, "Skill resource does not match its manifest")
                 content = contents[0]
-                raw = (
-                    content["text"].encode("utf-8")
-                    if "text" in content
-                    else base64.b64decode(content.get("blob", ""), validate=True)
-                )
                 if (
-                    len(raw) != file["size"]
-                    or "sha256:" + hashlib.sha256(raw).hexdigest() != file["digest"]
+                    not isinstance(content, dict)
+                    or content.get("uri") != original
+                    or ("text" in content) == ("blob" in content)
                 ):
+                    raise RpcError(-32000, "Unexpected skill resource")
+                try:
+                    raw = (
+                        content["text"].encode("utf-8")
+                        if "text" in content
+                        else base64.b64decode(content["blob"], validate=True)
+                    )
+                except (TypeError, ValueError, AttributeError) as exc:
+                    raise RpcError(-32000, "Invalid skill resource bytes") from exc
+                if len(raw) != file.get("size") or "sha256:" + hashlib.sha256(
+                    raw
+                ).hexdigest() != file.get("digest"):
                     raise RpcError(
                         -32000, "Skill content changed; reconnect to refresh its manifest"
                     )
@@ -1948,9 +2666,14 @@ class Hub:
         return rewrite_resources(result, server_id)
 
     def prompts(self):
+        self.registered()
         items = []
         for server_id, client in list(self.clients.items()):
-            if client.version and "prompts" in client.capabilities:
+            if (
+                client.version
+                and "prompts" in client.capabilities
+                and self.catalog_server_enabled(client.config)
+            ):
                 for prompt in client.list_items("prompts/list", "prompts"):
                     items.append({**prompt, "name": server_id + "__" + prompt["name"]})
         return items
@@ -1987,6 +2710,15 @@ class Hub:
             if profile != self.profile_id:
                 context["profile"] = profile
                 return self.scoped(profile).rpc(message, context)
+            if self.project:
+                current = self.scoped(self.profile_id)
+                if (
+                    current is not self
+                    or context.setdefault("project_registration", self.registration)
+                    != self.registration
+                    or meta.get("joongi-hub/registration", self.registration) != self.registration
+                ):
+                    raise RpcError(-32602, "프로젝트 등록이 바뀌었습니다. 연결을 다시 시작하세요.")
             context.setdefault("profile", profile)
             version = meta.get("io.modelcontextprotocol/protocolVersion") or context.get("version")
             if method == "initialize":
@@ -2025,6 +2757,7 @@ class Hub:
                 if not isinstance(extensions, dict):
                     raise RpcError(-32602, "Client extensions must be an object")
                 owner = context.get("owner", "local")
+                task_owner = context.get("task_owner", owner)
                 if method == "server/discover":
                     result = {
                         "supportedVersions": VERSIONS,
@@ -2041,13 +2774,17 @@ class Hub:
                         if modern:
                             tool.pop("execution", None)
                         else:
-                            tool.setdefault("execution", {"taskSupport": "optional"})
+                            direct = tool["name"] in (
+                                secret_manager.TOOL,
+                                environment.TOOL,
+                                project_setup.TOOL,
+                                updates.TOOL,
+                            )
+                            tool.setdefault(
+                                "execution", {"taskSupport": "forbidden" if direct else "optional"}
+                            )
                     if UI_EXTENSION not in extensions:
-                        result["tools"] = [
-                            tool
-                            for tool in result["tools"]
-                            if tool.get("_meta", {}).get("ui", {}).get("visibility") != ["app"]
-                        ]
+                        result["tools"] = [tool for tool in result["tools"] if model_visible(tool)]
                         for tool in result["tools"]:
                             if isinstance(tool.get("_meta"), dict):
                                 tool["_meta"].pop("ui", None)
@@ -2057,6 +2794,7 @@ class Hub:
                         raise RpcError(-32021, "Skills extension capability is required")
                     result = {"ttlMs": 0, "cacheScope": "private"}
                     if method == "skills/list":
+                        self.registered()
                         result["skills"] = self.skills.entries()
                         for server_id, client in list(self.clients.items()):
                             if client.version:
@@ -2079,11 +2817,22 @@ class Hub:
                             result["skill"] = self.skills.entry(file["name"])
                         else:
                             server_id, original = unwrap_resource(uri)
-                            self.require_remote_resource(server_id, original, skill=True)
-                            client = self.client(server_id)
-                            entry = client.request("skills/get", {"uri": original})["skill"]
-                            if not self.remote_skill_enabled(server_id, entry):
-                                raise RpcError(-32602, "Skill is disabled in this catalog")
+                            client, listing = self.remote_read(server_id, original, "skills/get")
+                            entry = listing.get("skill")
+                            validate_remote_skills([entry])
+                            previous = next(
+                                (item for item in client.skill_entries if item["uri"] == original),
+                                None,
+                            )
+                            if (
+                                not previous
+                                or entry["uri"] != original
+                                or entry["frontmatter"]["name"] != previous["frontmatter"]["name"]
+                                or not self.remote_skill_enabled(server_id, entry)
+                            ):
+                                raise RpcError(
+                                    -32602, "Skill changed or is disabled. Refresh the catalog."
+                                )
                             client.skill_entries = [
                                 cached
                                 for cached in client.skill_entries
@@ -2094,11 +2843,20 @@ class Hub:
                     name, arguments = params.get("name"), params.get("arguments", {})
                     if not isinstance(name, str) or not isinstance(arguments, dict):
                         raise RpcError(-32602, "Invalid tool name or arguments")
+                    expected_approval = meta.get("joongi-hub/retryApproval")
+                    if expected_approval is not None:
+                        ticket = self.tool_policy.get(expected_approval)
+                        target = arguments.get("name") if name == "hub_call" else name
+                        if ticket["status"] != "approved" or target not in (
+                            ticket["tool"],
+                            ticket["server"] + "__" + ticket["tool"],
+                        ):
+                            raise RpcError(-32043, "승인한 요청이 변경되었거나 만료됐습니다.")
+                    app_call = context.get("app_origin") or (
+                        UI_EXTENSION in extensions and name != "hub_call"
+                    )
                     if not modern:
-                        definition = next(
-                            (tool for tool in self.tools() if tool["name"] == name), {}
-                        )
-                        support = definition.get("execution", {}).get("taskSupport", "optional")
+                        support = self.task_support(name, arguments)
                         if support == "required" and "task" not in params:
                             raise RpcError(-32602, "This tool requires a task-augmented request")
                         if support == "forbidden" and "task" in params:
@@ -2108,7 +2866,12 @@ class Hub:
                         and TASK_EXTENSION in extensions
                         and (name == "hub_call" or "__" in name)
                     ) or (not modern and "task" in params)
-                    special = (secret_manager.TOOL, environment.TOOL, updates.TOOL)
+                    special = (
+                        secret_manager.TOOL,
+                        environment.TOOL,
+                        project_setup.TOOL,
+                        updates.TOOL,
+                    )
                     secret_direct = name in special
                     secret_wrapped = name == "hub_call" and arguments.get("name") in special
                     if secret_direct or secret_wrapped:
@@ -2121,7 +2884,9 @@ class Hub:
                         args = arguments if secret_direct else arguments["arguments"]
                         selected = name if secret_direct else arguments["name"]
                         handler = (
-                            self.environments
+                            self.project_setup
+                            if selected == project_setup.TOOL
+                            else self.environments
                             if selected == environment.TOOL
                             else self.secret_manager
                         )
@@ -2132,7 +2897,13 @@ class Hub:
                         )
                     elif as_task:
                         task = self.start_task(
-                            name, arguments, owner, local_owner=context.get("local_owner", False)
+                            name,
+                            arguments,
+                            task_owner,
+                            local_owner=context.get("local_owner", False),
+                            input_responses=params.get("inputResponses"),
+                            request_state=params.get("requestState"),
+                            app_call=app_call,
                         )
                         result = (
                             public_task(task, modern, include_result=False)
@@ -2158,6 +2929,8 @@ class Hub:
                             request_state=params.get("requestState"),
                             local_owner=context.get("local_owner", False)
                             and (not context.get("consent_in_host", False) or owner_action),
+                            app_call=app_call,
+                            expected_approval=expected_approval,
                         )
                         if not modern and result.get("resultType") == "input_required":
                             raise RpcError(-32021, "Run as a task to provide interactive input")
@@ -2192,16 +2965,17 @@ class Hub:
                         }
                     else:
                         server_id, original = unwrap_resource(uri)
-                        self.require_remote_resource(server_id, original, directory=True)
-                        result = rewrite_resources(
-                            self.client(server_id).request(method, {"uri": original}), server_id
-                        )
+                        _, listing = self.remote_read(server_id, original, method)
+                        result = rewrite_resources(listing, server_id)
                 elif method == "prompts/list":
                     result = {"prompts": self.prompts()}
                 elif method == "prompts/get":
                     server_id, separator, name = params.get("name", "").partition("__")
                     if not separator:
                         raise RpcError(-32602, "Use a server__prompt name")
+                    config = next((s for s in self.registered() if s["id"] == server_id), None)
+                    if not config or not self.catalog_server_enabled(config):
+                        raise RpcError(-32602, "Prompt is disabled or unavailable in this catalog")
                     result = rewrite_resources(
                         self.client(server_id).request(
                             "prompts/get", {"name": name, "arguments": params.get("arguments", {})}
@@ -2211,22 +2985,24 @@ class Hub:
                 elif method == "tasks/list" and not modern:
                     result = {
                         "tasks": [
-                            public_task(task, False, False) for task in self.tasks.list(owner)
+                            public_task(task, False, False) for task in self.tasks.list(task_owner)
                         ]
                     }
                 elif method in {"tasks/get", "tasks/cancel", "tasks/result", "tasks/update"}:
+                    if method == "tasks/update" and not modern:
+                        raise RpcError(-32601, "tasks/update requires the 2026 protocol")
                     if modern and TASK_EXTENSION not in extensions:
                         raise RpcError(-32021, "Tasks extension capability is required")
                     task_id = params.get("taskId", "")
-                    task = self.tasks.get(task_id, owner)
+                    task = self.tasks.get(task_id, task_owner)
                     if method == "tasks/cancel":
-                        task = self.cancel_task(task_id, owner)
+                        task = self.cancel_task(task_id, task_owner)
                         if modern:
                             result = {}
                             result["resultType"] = "complete"
                             return {"jsonrpc": "2.0", "id": request_id, "result": result}
                     elif method == "tasks/update":
-                        self.respond_task(task_id, params.get("inputResponses"), owner)
+                        self.respond_task(task_id, params.get("inputResponses"), task_owner)
                         return {
                             "jsonrpc": "2.0",
                             "id": request_id,
@@ -2242,7 +3018,7 @@ class Hub:
                             and time.monotonic() < deadline
                         ):
                             time.sleep(0.05)
-                            task = self.tasks.get(task_id, owner)
+                            task = self.tasks.get(task_id, task_owner)
                         if task["status"] == "completed":
                             return {"jsonrpc": "2.0", "id": request_id, "result": task["result"]}
                         if task["status"] == "failed":

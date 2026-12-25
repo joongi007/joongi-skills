@@ -86,7 +86,7 @@ def main():
 
         with urllib.request.urlopen(BASE + "/joongi-skills.sigstore.jsonl", timeout=30) as response:
             attestation = response.read(2 * 1024**2 + 1)
-        verify_download(script, attestation)
+        verified = verify_download(script, attestation)
         for changed, revision in ((script + b"\n# tampered\n", None), (script, "0" * 40)):
             try:
                 verify_download(changed, attestation, revision=revision)
@@ -170,12 +170,19 @@ def main():
         search = next(x for x in responses if x.get("id") == 2)["result"]
         assert not search.get("isError") and "usual-korean" in search["content"][0]["text"]
         manifest = home / ".local/share/joongi-skills/installation.json"
-        assert json.loads(manifest.read_text(encoding="utf-8"))["download_base"] == BASE
+        before = json.loads(manifest.read_text(encoding="utf-8"))
+        assert before["download_base"] == BASE
+        # Simulate a stale source and revision in the disposable install. Only a
+        # fresh verified download can restore the signed release identifier.
+        before["source"] = str(temp / "missing-source")
+        before["release_revision"] = "0" * 40
+        manifest.write_text(json.dumps(before), encoding="utf-8")
         (home / ".copilot").mkdir()
         run([manager, "update", "--home", home])
-        assert not Path(json.loads(manifest.read_text(encoding="utf-8"))["source"]).exists(), (
-            "Update reused a local snapshot"
-        )
+        updated = json.loads(manifest.read_text(encoding="utf-8"))
+        assert updated["download_base"] == BASE
+        assert updated["release_revision"] == verified["revision"], "Unverified update source"
+        assert Path(updated["source"]).resolve() == runtime.resolve()
         assert (home / ".copilot/mcp-config.json").is_file(), (
             "New agent was not registered during remote update"
         )

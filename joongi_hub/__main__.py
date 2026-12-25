@@ -6,9 +6,11 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from joongi_hub import __version__
 from joongi_hub.connections import ConnectionSettings, running, select_bridge
+from joongi_hub.credential_lock import CredentialLock
 from joongi_hub.errors import RpcError
 from joongi_hub.lifecycle import manage
 from joongi_hub.local_auth import LocalAuth
@@ -27,6 +29,14 @@ from joongi_hub.upstream import MAX_MESSAGE, HttpTransport
 
 
 def serve_stdio(hub, bridge=None, profile="global"):
+    try:
+        _serve_stdio(hub, bridge, profile)
+    finally:
+        if isinstance(bridge, HttpTransport):
+            bridge.close()
+
+
+def _serve_stdio(hub, bridge, profile):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     context = {"owner": "stdio-" + str(os.getpid()), "profile": profile, "local_owner": True}
@@ -77,19 +87,31 @@ def serve_stdio(hub, bridge=None, profile="global"):
                 }
             elif bridge:
                 try:
+                    if not isinstance(message.get("method"), str):
+                        raise RpcError(-32600, "Missing request method")
                     params = message.setdefault("params", {})
-                    if isinstance(params, dict):
-                        meta = params.setdefault("_meta", {})
-                        if isinstance(meta, dict):
-                            if meta.get("joongi-hub/profile", profile) != profile:
-                                raise RpcError(-32602, "이 연결의 프로젝트를 변경할 수 없습니다.")
-                            meta["joongi-hub/profile"] = profile
-                    params = message.get("params", {})
-                    meta = params.get("_meta", {}) if isinstance(params, dict) else {}
-                    if isinstance(meta, dict) and meta.get(
-                        "io.modelcontextprotocol/protocolVersion"
-                    ):
-                        bridge.version = meta["io.modelcontextprotocol/protocolVersion"]
+                    if not isinstance(params, dict):
+                        raise RpcError(-32602, "params must be an object")
+                    meta = params.setdefault("_meta", {})
+                    if not isinstance(meta, dict):
+                        raise RpcError(-32602, "_meta must be an object")
+                    if meta.get("joongi-hub/profile", profile) != profile:
+                        raise RpcError(-32602, "이 연결의 프로젝트를 변경할 수 없습니다.")
+                    meta["joongi-hub/profile"] = profile
+                    if profile != "global":
+                        hub.ensure_registered()
+                        meta["joongi-hub/registration"] = hub.registration
+                    version = meta.get("io.modelcontextprotocol/protocolVersion")
+                    if version is not None:
+                        if (
+                            not isinstance(version, str)
+                            or not version.isascii()
+                            or not version.isprintable()
+                        ):
+                            raise RpcError(-32602, "Invalid protocol version")
+                        bridge.version = version
+                    if message["method"] == "initialize" and isinstance(bridge, HttpTransport):
+                        bridge.close()
                     # Owner-only review is handled in this local process, never
                     # authorized by an HTTP bearer or client-controlled metadata.
                     call = params if message.get("method") == "tools/call" else {}
@@ -97,11 +119,14 @@ def serve_stdio(hub, bridge=None, profile="global"):
                     tool_args = call.get("arguments", {})
                     if tool_name == "hub_call" and isinstance(tool_args, dict):
                         tool_name, tool_args = tool_args.get("name"), tool_args.get("arguments", {})
+                    if tool_name is not None and not isinstance(tool_name, str):
+                        raise RpcError(-32602, "Invalid tool name")
                     if tool_name in {
                         "hub_approval_request",
                         "hub_approval_status",
                         "hub_update",
                         "hub_environment",
+                        "hub_project_setup",
                         "hub_secret",
                         "hub_open_settings",
                         "hub_catalog_configure",
@@ -139,7 +164,7 @@ def serve_stdio(hub, bridge=None, profile="global"):
                             waiting = meta_value.get("joongi-hub/approval-wait")
                             if isinstance(waiting, dict) and waiting.get("approval_id"):
                                 exc = RpcError(-32043, "사용자 승인 대기", waiting)
-                                hub.approval_error(exc, True)
+                                hub.approval_error(exc, True, params.get("taskId"))
                                 meta_value["joongi-hub/approval-wait"] = exc.data
                     if message.get("method") == "initialize" and result and "result" in result:
                         bridge.version = result["result"]["protocolVersion"]
@@ -152,7 +177,12 @@ def serve_stdio(hub, bridge=None, profile="global"):
             else:
                 context["consent_in_host"] = supports_form(context, message)
                 result = hub.rpc(message, context)
-            if supports_form(context, message) and isinstance(result, dict):
+            if (
+                isinstance(message, dict)
+                and isinstance(message.get("params", {}), dict)
+                and supports_form(context, message)
+                and isinstance(result, dict)
+            ):
                 value = result.get("result", {})
                 meta = value.get("_meta", {}) if isinstance(value, dict) else {}
                 pending = meta.get("joongi-hub/approval") if isinstance(meta, dict) else None
@@ -162,15 +192,33 @@ def serve_stdio(hub, bridge=None, profile="global"):
                         scoped, pending["approval_id"], channel, parent_id=message.get("id")
                     )
                     if accepted:
-                        # Retry only this exact original wire request after its one-time grant.
-                        channel.deferred.appendleft(line)
+                        # The retry must consume this decision, even if the server policy changes.
+                        message["params"].setdefault("_meta", {})["joongi-hub/retryApproval"] = (
+                            pending["approval_id"]
+                        )
+                        channel.deferred.appendleft(
+                            json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode()
+                        )
                         continue
                     data = {**pending, "host_consent": outcome}
-                    data["instructions"] = (
-                        "호스트 승인 폼의 결과를 확인하세요. 호출은 실행되지 않았습니다. "
-                        "decline/cancel이면 중단하세요. 그 외에는 사용자 요청 시 "
-                        "hub_approval_request로 브라우저 승인함을 열 수 있습니다."
-                    )
+                    if outcome in {"changed", "decline", "cancel"}:
+                        data.pop("next_tool", None)
+                        data.pop("arguments", None)
+                        data["instructions"] = (
+                            "승인 요청이 변경되거나 만료되었습니다. "
+                            "실행하지 않았습니다. 여기서 중단하세요."
+                            if outcome == "changed"
+                            else "사용자가 거절하거나 취소했습니다. 다시 요청하지 말고 중단하세요."
+                        )
+                    else:
+                        data["instructions"] = (
+                            "이번 호출은 아직 승인되지 않았습니다. 사용자가 요청하면 "
+                            "hub_approval_request로 승인함을 여세요."
+                        )
+                        data.update(
+                            next_tool="hub_approval_request",
+                            arguments={"approval_id": pending["approval_id"]},
+                        )
                     result["result"] = hub.approval_result(data, False)
         if result is not None:
             send(result)
@@ -224,6 +272,10 @@ def main(argv=None):
             ),
         )
         if name == "run":
+            from joongi_hub.environment import RUN_NOTICE
+
+            command.description = "프로젝트 루트에서 승인한 구성으로 프로그램을 실행합니다."
+            command.epilog = RUN_NOTICE
             command.add_argument("--profile")
             command.add_argument("--preset", default="dev")
             command.add_argument("argv", nargs=argparse.REMAINDER)
@@ -235,10 +287,20 @@ def main(argv=None):
             command.add_argument(
                 "--profile", default="global", help="Registered project ID, or global"
             )
+        if name == "stdio":
+            command.add_argument(
+                "--registration", help="Bind this connection to one project registration"
+            )
+        if name == "configure":
+            command.add_argument(
+                "--direct-http",
+                action="store_true",
+                help="Include the short-lived bearer token for a direct HTTP client",
+            )
         if name == "serve":
             command.add_argument("--host", choices=["127.0.0.1", "localhost"], default="127.0.0.1")
         if name in {"serve", "start", "restart", "open"}:
-            command.add_argument("--port", type=int, default=8765 if name == "serve" else None)
+            command.add_argument("--port", type=int)
         if name == "state":
             operation = command.add_mutually_exclusive_group()
             operation.add_argument(
@@ -358,7 +420,6 @@ def main(argv=None):
             return 1
     if args.command == "browser":
         from joongi_hub.browser_runtime import prepare, server_config
-        from joongi_hub.storage import Registry
 
         try:
             if args.prepare == args.register:
@@ -369,19 +430,9 @@ def main(argv=None):
                 result = prepare()
             else:
                 config = server_config(args.image or "", args.origin, args.display)
-                registry = Registry(args.state_dir)
-                with registry.lock:
-                    old = next((s for s in registry.list() if s["id"] == "playwright"), None)
-                    if old is not None and old != config:
-                        if (
-                            not args.replace
-                            or old.get("sandbox", {}).get("backend") != "first-party-browser"
-                        ):
-                            raise RpcError(
-                                -32602,
-                                "기존 등록을 보존했습니다. 변경하려면 --replace를 지정하세요.",
-                            )
-                    registry.put(config)
+                config = Hub.register_adapter(
+                    args.state_dir, config, args.replace, "first-party-browser"
+                )
                 result = {
                     "server": "playwright",
                     "registered": True,
@@ -480,10 +531,18 @@ def main(argv=None):
             for key in ("mode", "url", "fallback"):
                 if getattr(args, key) is not None:
                     settings[key] = getattr(args, key)
-            scoped.connection_settings.put(settings)
+            if args.direct_http and settings["mode"] != "http":
+                raise RpcError(-32602, "--direct-http는 HTTP 모드에서만 사용할 수 있습니다.")
+            if any(getattr(args, key) is not None for key in ("mode", "url", "fallback")):
+                scoped.connection_settings.put(settings)
             print(
                 json.dumps(
-                    {"settings": settings, "connection": hub.profile_connection(args.profile)},
+                    {
+                        "settings": settings,
+                        "connection": hub.profile_connection(
+                            args.profile, direct_http=args.direct_http
+                        ),
+                    },
                     ensure_ascii=False,
                 )
             )
@@ -501,9 +560,19 @@ def main(argv=None):
                 from joongi_hub.profiles import Projects
 
                 projects = Projects(args.state_dir)
+                project, registration = projects.registration(args.profile)
+                if args.registration is not None and args.registration != registration:
+                    raise RpcError(
+                        -32602,
+                        "프로젝트 등록이 바뀌었습니다. "
+                        "현재 프로젝트에서 에이전트 연결을 다시 등록하세요.",
+                    )
+                args.registration = registration
                 settings = ConnectionSettings(
-                    projects.state_directory(projects.get(args.profile)), settings
+                    projects.state_directory(project, registration), settings
                 )
+            elif args.registration is not None:
+                raise RpcError(-32602, "공용 연결에는 프로젝트 등록 ID를 지정할 수 없습니다.")
             selected = settings.get()
             for key in ("mode", "url", "fallback"):
                 if getattr(args, key) is not None:
@@ -532,40 +601,55 @@ def main(argv=None):
         signal.signal(signal.SIGTERM, terminate)
     try:
         if args.command == "serve":
-            if running(args.state_dir):
-                parser.error(
-                    "A panel already uses this state directory; open its URL or choose --state-dir"
-                )
-            server = HubServer((args.host, args.port), hub)
-            atomic_json(
-                endpoint,
-                {
-                    "pid": os.getpid(),
-                    "url": f"http://127.0.0.1:{server.server_address[1]}",
-                    "instance": server.instance_id,
-                },
-            )
-            print(f"Joongi Hub http://127.0.0.1:{server.server_address[1]}", file=sys.stderr)
-            try:
-                server.serve_forever(poll_interval=0.25)
-            finally:
-                server.server_close()
-                endpoint.unlink(missing_ok=True)
+            with CredentialLock(args.state_dir / "serve.lock", timeout=0):
+                if running(args.state_dir):
+                    raise RpcError(-32000, "A panel already uses this state directory")
+                configured = ConnectionSettings(args.state_dir).get()["url"]
+                port = args.port if args.port is not None else urlsplit(configured).port
+                with HubServer((args.host, port), hub) as server:
+                    atomic_json(
+                        endpoint,
+                        {
+                            "pid": os.getpid(),
+                            "url": f"http://127.0.0.1:{server.server_address[1]}",
+                            "instance": server.instance_id,
+                            "configured_url": configured,
+                        },
+                    )
+                    print(
+                        f"Joongi Hub http://127.0.0.1:{server.server_address[1]}", file=sys.stderr
+                    )
+                    try:
+                        server.serve_forever(poll_interval=0.25)
+                    finally:
+                        if (
+                            endpoint.is_file()
+                            and not endpoint.is_symlink()
+                            and json.loads(endpoint.read_text(encoding="utf-8")).get("instance")
+                            == server.instance_id
+                        ):
+                            endpoint.unlink(missing_ok=True)
         else:
-            if bridge or not hub:
-                serve_stdio(hub.scoped(args.profile) if hub else None, bridge, args.profile)
+            scoped = hub.scoped(args.profile)
+            if args.registration is not None and scoped.registration != args.registration:
+                raise RpcError(-32602, "프로젝트가 변경됐습니다. 다시 연결하세요.")
+            if bridge:
+                serve_stdio(scoped, bridge, args.profile)
             else:
                 from joongi_hub.workspace_sessions import Session, current
 
                 session = Session(hub.workspace)
                 token = current.set(session)
                 try:
-                    serve_stdio(hub.scoped(args.profile), None, args.profile)
+                    serve_stdio(scoped, None, args.profile)
                 finally:
                     current.reset(token)
                     session.close()
     except KeyboardInterrupt:
         pass
+    except (RpcError, OSError) as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
     finally:
         if hub:
             hub.close()

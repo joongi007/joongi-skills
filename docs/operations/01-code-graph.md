@@ -2,7 +2,7 @@
 
 문서 ID: OPS-CODEGRAPH · 요구사항: REQ-REGISTRY, REQ-CALL
 
-Python 프로젝트는 추가 설치 없이 포함된 읽기 전용 AST 그래프 MCP를 바로 연결한다.
+내장 Python 그래프 MCP는 읽기 전용으로 프로젝트의 추상 구문 트리(AST)를 분석한다.
 함수·클래스·모듈 검색, 소스 문맥, 호출자·호출 대상, 역방향 영향 분석을 제공한다.
 대상 코드를 import하거나 실행하지 않으며 AST로 파싱한다.
 
@@ -15,16 +15,20 @@ Hub를 통해 심볼·호출 관계를 조회했다. [Serena](https://github.com
 
 ## 내장 Python 그래프 바로 사용
 
-```bash
-# 임시 Hub에서 실제 프로젝트 파싱·MCP 연결·도구 호출까지 검증. 설정을 남기지 않는다.
-python3 scripts/check_code_graph.py --target /path/to/project
+Linux·WSL의 일반 사용자로 실행한다. 기본 격리는 Landlock ABI 6 이상과 libseccomp를 사용한다.
+둘 중 하나라도 없거나 root로 실행하면 Docker가 필요하다. WSL의 `/mnt/c/`처럼 Windows 드라이브에
+클론이나 분석 대상이 있는 경우에도 Docker를 사용하므로 먼저 `joongi-hub sandbox --prepare`를 실행한다.
+macOS와 네이티브 Windows에서는 이 자동 격리 방식으로 연결할 수 없다.
 
-# 지정한 Hub에 등록하고 실접속 검증한다. UI를 새로고침하고 연결 확인을 누른다.
-python3 scripts/check_code_graph.py --target /path/to/project --state-dir ~/.local/share/joongi-hub --register
+클론의 루트에서 `/path/to/project`를 분석할 프로젝트 경로로 바꾸고 필요한 명령만 실행한다.
 
-# UI에 직접 입력할 command/args/id JSON을 생성한다.
-python3 scripts/check_code_graph.py --target /path/to/project --print-config
-```
+| 목적 | 명령 |
+|---|---|
+| 설정을 쓰지 않고 실행 명령과 허용 경로 확인 | `python3 scripts/check_code_graph.py --target /path/to/project --print-config` |
+| 임시 Hub에서 파싱·MCP 연결·도구 호출 검증 | `python3 scripts/check_code_graph.py --target /path/to/project` |
+| 검증하고 공용 Hub에도 등록 | `python3 scripts/check_code_graph.py --target /path/to/project --state-dir ~/.local/share/joongi-hub --register` |
+
+관리 화면의 공용 범위에서 연결을 확인한다. 프로젝트에서도 쓰려면 **프로젝트 범위 → 설정 → 가져올 공용 MCP**에서 등록한 ID를 선택해 저장한다.
 
 같은 ID의 다른 등록을 덮어쓰지 않는다. 대상을 바꾸려면 `--id`로 새 ID를 쓰거나
 의도적으로 `--replace`를 지정한다. command/args는 소스·설치 런타임 위치를 절대 경로로
@@ -32,12 +36,9 @@ python3 scripts/check_code_graph.py --target /path/to/project --print-config
 
 설치된 Hub 명령에서도 실행할 수 있다.
 
-```bash
-python3 -m joongi_hub.code_graph --project /path/to/project --summary
-python3 -m joongi_hub.code_graph --project /path/to/project
-```
+요약만 확인할 때는 `python3 -m joongi_hub.code_graph --project /path/to/project --summary`를 사용한다.
 
-두 번째 명령은 stdio MCP 서버이므로 대화형 메뉴가 아니라 JSON-RPC를 기다린다.
+직접 실행하려면 `python3 -m joongi_hub.code_graph --project /path/to/project`를 쓴다. 이 명령은 stdio MCP 서버를 시작하고 JSON-RPC 입력을 기다린다.
 설치 런타임이 Python site-packages에 있지 않다면 복제 저장소에서 실행하거나
 설치기의 런타임 경로를 사용하는 등록 JSON을 쓴다.
 

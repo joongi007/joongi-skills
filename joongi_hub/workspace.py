@@ -21,8 +21,16 @@ from joongi_hub.catalog_preferences import safe_path
 from joongi_hub.credential_lock import CredentialLock
 from joongi_hub.errors import RpcError
 from joongi_hub.profiles import Projects
-from joongi_hub.workspace_runtime import Runtime, host_sample, kube_credentials
+from joongi_hub.workspace_runtime import (
+    HostPortInUse,
+    KubeConfigChanged,
+    Runtime,
+    host_sample,
+    kube_credentials,
+)
 from joongi_hub.workspace_volumes import (
+    VOLUMES,
+    VolumeScanLimit,
     checked_directory,
     existing_volumes,
     measure,
@@ -244,6 +252,8 @@ def get_preset(value, root):
         fail("GPU 실행 구성은 구성요소 하나를 지정하세요.")
     for name, spec in components.items():
         identifier(name, r"[a-z][a-z0-9-]{0,15}")
+        if name == "db-access":
+            fail("db-access는 관리형 DB 전용 경로입니다.")
         unit = dict(
             shape(
                 spec,
@@ -297,6 +307,8 @@ def get_preset(value, root):
             if "host_port" not in unit:
                 fail("로컬 도메인에는 host_port가 필요합니다.")
         if "source" in unit:
+            if not isinstance(unit["source"], str) or not unit["source"] or "\0" in unit["source"]:
+                fail("소스 폴더의 상대 경로를 확인하세요.")
             relative = Path(unit["source"])
             source = root / relative
             if (
@@ -389,6 +401,11 @@ def resources(preset):
     }
 
 
+def preset_revision(config, registration, binding=None):
+    snapshot = json.dumps([config, registration, binding], sort_keys=True)
+    return hashlib.sha256(snapshot.encode()).hexdigest()[:24]
+
+
 def descriptors():
     fields = [
         (
@@ -398,11 +415,14 @@ def descriptors():
         ),
         (
             "Start or reuse an approved development environment, or queue a test/render job. "
-            "Use a preset name. Full jobs need a reason. Wait up to 15s for assigned ports. "
-            "For a single non-adaptive, non-shared unit, limits can reduce preset CPU and RAM. "
-            "Check session_cleanup and keep_running. Never guess endpoints.",
+            "Pass the preset name and its revision from status. Full jobs need a reason. "
+            "Wait up to 15s for assigned ports. "
+            "Only if limits_supported, limits can reduce preset CPU and RAM. "
+            "Check session_cleanup and keep_running. Never guess endpoints. "
+            "Use hub_workspace_stop with the job id after submission completes.",
             {
                 "preset": {"type": "string"},
+                "revision": {"type": "string", "pattern": "^[a-f0-9]{24}$"},
                 "reason": {"type": "string"},
                 "request_id": {"type": "string"},
                 "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 15},
@@ -484,6 +504,46 @@ class Workspace:
         finally:
             db.close()
 
+    @contextmanager
+    def detaching(self, project):
+        if not self.path.exists():
+            yield
+            return
+        # A detached ID can have records from several roots after a legacy re-registration.
+        scope = (project["id"],)
+        with self.db() as db:
+            rows = db.execute("SELECT * FROM jobs WHERE finished IS NULL").fetchall()
+            for row in rows:
+                if row["profile"] == project["id"]:
+                    if row["state"] != "queued":
+                        fail(
+                            "공용 범위의 실행 작업에서 이 프로젝트의 이전 환경을 중지하고 "
+                            "정리가 끝난 뒤 다시 등록하세요."
+                        )
+                    db.execute(
+                        "UPDATE jobs SET state='cancelled',note='registration_changed',"
+                        "finished=? WHERE id=?",
+                        (time.time(), row["id"]),
+                    )
+                else:
+                    key = "lease:" + row["id"]
+                    leases = self.setting(db, key, {})
+                    remaining = {
+                        k: v for k, v in leases.items() if k.split(":")[0] != project["id"]
+                    }
+                    if remaining != leases:
+                        self.save(db, key, remaining)
+                        if not remaining:
+                            finish_lease(db, row)
+            db.execute("DELETE FROM presets WHERE profile=?", scope)
+            db.execute("DELETE FROM setting WHERE key=?", ("workspace-review:" + project["id"],))
+            # Keep history but detach logs and request IDs from future registrations.
+            db.execute(
+                "UPDATE jobs SET root='' WHERE profile=? AND root<>'' AND finished IS NOT NULL",
+                scope,
+            )
+            yield
+
     def enabled(self, project):
         if not project or not self.path.is_file():
             return False
@@ -494,6 +554,17 @@ class Workspace:
                     (project["id"], project["root"]),
                 ).fetchone()
             )
+
+    @staticmethod
+    def has_volume_directory(project):
+        if not project:
+            return False
+        root = Path(project["root"])
+        directory = root / VOLUMES / project["id"]
+        try:
+            return directory.is_dir() and checked_directory(root, directory).is_dir()
+        except (OSError, RuntimeError, ValueError):
+            return False
 
     @staticmethod
     def setting(db, key, default=None):
@@ -507,6 +578,9 @@ class Workspace:
     def configure(self, project, value):
         with self.db() as db:
             self.save_config(db, project, value)
+            auto = "policy" in value and self.setting(db, "policy", {}).get("auto_worker")
+        if auto:
+            self.wake()
         return self.status(project)
 
     def save_config(self, db, project, value, *, merge=False):
@@ -519,9 +593,14 @@ class Workspace:
         }
         for preset in configs.values():
             if "share_with" in preset:
-                projects = Projects(self.directory.parent)
-                preset["peers"] = {
-                    peer: projects.get(peer)["root"] for peer in preset["share_with"]
+                identities = Projects(self.directory.parent).registrations()
+                if any(
+                    peer not in identities or peer == project["id"] for peer in preset["share_with"]
+                ):
+                    fail("공유 대상은 등록된 다른 프로젝트로 지정하세요.")
+                preset["peers"] = {peer: identities[peer][0] for peer in preset["share_with"]}
+                preset["peer_registrations"] = {
+                    peer: identities[peer][1] for peer in preset["share_with"]
                 }
         if "policy" in value:
             self.save(db, "policy", get_policy(value["policy"]))
@@ -535,8 +614,8 @@ class Workspace:
             if (
                 new
                 and (old.get("database") or new.get("database"))
-                and (old.get("database"), old.get("peers"))
-                != (new.get("database"), new.get("peers"))
+                and (old.get("database"), old.get("peers"), peer_identity(old))
+                != (new.get("database"), new.get("peers"), peer_identity(new))
             ):
                 fail("DB 종류나 허용 프로젝트가 달라지면 새 구성 이름을 사용하세요.")
             if new and old["backend"] == new["backend"]:
@@ -599,37 +678,46 @@ class Workspace:
         with self.db(write=False) as db:
             if not self.setting(db, "policy", {}).get("infrastructure"):
                 return []
-            projects = {p["id"]: p["root"] for p in Projects(self.directory.parent).list()}
+            identities = Projects(self.directory.parent).registrations()
+            projects = {k: v[0] for k, v in identities.items()}
             if projects.get(project["id"]) != project["root"]:
                 return []
             result = []
             for row in db.execute("SELECT * FROM presets ORDER BY profile,name"):
-                if (
-                    projects.get(row["profile"]) != row["root"]
-                    or json.loads(row["config"]).get("peers", {}).get(project["id"])
-                    != project["root"]
+                if projects.get(row["profile"]) != row["root"] or not shared_with(
+                    json.loads(row["config"]), project["id"], identities
                 ):
                     continue
-                item = {"service": row["profile"] + "/" + row["name"], "state": "idle"}
+                item = {
+                    "service": row["profile"] + "/" + row["name"],
+                    "state": "idle",
+                    "revision": preset_revision(row["config"], identities[row["profile"]][1]),
+                }
                 active = db.execute(
                     "SELECT * FROM jobs WHERE profile=? AND root=? AND name=? AND finished IS NULL",
                     (row["profile"], row["root"], row["name"]),
                 ).fetchone()
                 if active and original(active) == row["config"]:
                     leases = self.setting(db, "lease:" + active["id"], {})
-                    until = max(
-                        (v for k, v in leases.items() if k.split(":")[0] == project["id"]),
-                        default=0,
+                    who = workspace_sessions.identity(
+                        self.setting(db, "policy", DEFAULTS), project, leases
+                    )
+                    until = workspace_sessions.expires(active, leases.get(who, 0))
+                    item["other_sessions"] = sum(
+                        key != who
+                        and key.split(":")[0] == project["id"]
+                        and workspace_sessions.expires(active, expiry) > time.time()
+                        for key, expiry in leases.items()
                     )
                     item["state"] = active["state"]
                     if until > time.time():
                         item.update(
-                            expires=until, endpoints=self.public(active).get("endpoints", [])
+                            expires=until, endpoints=self.public(db, active).get("endpoints", [])
                         )
                 result.append(item)
             return result
 
-    def lease(self, project, service, action):
+    def lease(self, project, service, action, revision=None):
         if (
             not project
             or not isinstance(service, str)
@@ -641,8 +729,8 @@ class Workspace:
         owner = Projects(self.directory.parent).get(provider)
         if Projects(self.directory.parent).get(project["id"])["root"] != project["root"]:
             fail("프로젝트 경로를 확인하세요.")
-        result = self.submit(owner, name, consumer=(project, action))
-        if result["state"] in ("queued", "cleaning"):
+        result = self.submit(owner, name, consumer=(project, action), revision=revision)
+        if result["state"] in ("queued", "starting", "running", "cleaning", "released"):
             self.wake()
         return result
 
@@ -656,7 +744,7 @@ class Workspace:
             ).fetchall()
             jobs = db.execute(
                 "SELECT name,config,state FROM jobs WHERE profile=? AND root=? "
-                "ORDER BY created DESC LIMIT 128",
+                "ORDER BY finished IS NULL DESC, created DESC LIMIT 128",
                 scope,
             ).fetchall()
         records = {}
@@ -664,7 +752,7 @@ class Workspace:
         for row in [*presets, *jobs]:
             preset = json.loads(row["config"])
             for component, unit in preset["components"].items():
-                if not unit.get("data"):
+                if component == "db-access" or not unit.get("data"):
                     continue
                 storage = (
                     "project"
@@ -677,20 +765,26 @@ class Workspace:
                 records.setdefault(key, unit["data"])
                 if "state" in row.keys() and row["state"] in RESERVED:
                     held.add(key)
+        limited = False
         try:
             for preset_name, component in existing_volumes(root, profile):
                 records.setdefault((preset_name, component, "project"), None)
             scan_error = None
-        except (OSError, ValueError):
+        except VolumeScanLimit:
+            limited = True
+            scan_error = None
+        except (OSError, RuntimeError, ValueError):
             scan_error = "project_volume_paths_unavailable"
         deadline = time.monotonic() + 0.75
         result = []
-        for (preset_name, component, storage), mount in sorted(records.items())[:128]:
+        for preset_name, component, storage in sorted(
+            records, key=lambda key: (key not in held, key)
+        )[:128]:
             item = {
                 "preset": preset_name,
                 "component": component,
                 "storage": storage,
-                "mount": mount,
+                "mount": records[(preset_name, component, storage)],
                 "workspace_active": (preset_name, component, storage) in held,
             }
             if storage == "project":
@@ -704,16 +798,22 @@ class Workspace:
             "profile": profile,
             "volumes": result,
             "error": scan_error,
-            "partial": len(records) > 128 or any(item["status"] == "partial" for item in result),
+            "partial": limited
+            or bool(scan_error)
+            or len(records) > 128
+            or any(item["status"] == "partial" for item in result),
         }
 
     def apply_policy(self, value):
+        policy = get_policy(value)
         with self.db() as db:
-            self.save(db, "policy", get_policy(value))
+            self.save(db, "policy", policy)
+        if policy["auto_worker"]:
+            self.wake()
         return self.status()
 
     @staticmethod
-    def public(row, details=False):
+    def public(db, row, details=False):
         item = {
             key: row[key]
             for key in ("id", "name", "state", "note", "created", "started", "finished")
@@ -727,7 +827,25 @@ class Workspace:
             allocation=resources(effective(config)),
             keep_running=config.get("keep_running", False),
         )
-        if config["kind"] == "service" and row["state"] == "running":
+        if row["state"] in ("starting", "running") and not row["target"]:
+            if (
+                not config.get("keep_running")
+                and row["started"]
+                and time.time() >= row["started"] + config["seconds"]
+            ):
+                item["note"] = "lease_expired_or_runtime_missing"
+            elif (
+                row["state"] == "running"
+                and not row["note"]
+                and time.time() - Workspace.setting(db, "check:" + row["id"], 0) > 45
+            ):
+                item["note"] = "worker_sample_stale"
+        if (
+            config["kind"] == "service"
+            and row["state"] == "running"
+            and not row["target"]
+            and not item["note"]
+        ):
             item["endpoints"] = (
                 [
                     endpoint(
@@ -758,19 +876,42 @@ class Workspace:
         with self.db(write=False) as db:
             if identity is not None:
                 row = self.find(db, project, identity)
-                return self.public(row, True)
+                result = self.public(db, row, True)
+                result["session_cleanup"] = row["finished"] is None and bool(
+                    self.setting(db, "agent:" + row["id"])
+                )
+                return result
             scope = (project["id"], project["root"]) if project else ()
             condition = "WHERE profile=? AND root=?" if project else ""
             presets = db.execute(
                 "SELECT * FROM presets " + condition + " ORDER BY profile,name", scope
             )
+            linked = {}
+            if project:
+                _, registration = Projects(self.directory.parent).registration(project["id"])
+                state = environment.workspace_vault(self.directory.parent, project).state()
+                linked = {
+                    name: [item.get("ref"), state.get("env_epoch", 0)]
+                    for name, item in state.get("environments", {}).items()
+                    if item["mode"] == "compose"
+                }
             choices = [
                 {
                     "name": row["name"],
                     "profile": row["profile"],
+                    **(
+                        {
+                            "revision": preset_revision(
+                                row["config"], registration, linked.get(row["name"])
+                            )
+                        }
+                        if project
+                        else {}
+                    ),
                     **{key: spec[key] for key in ("backend", "kind", "level", "seconds")},
                     "resources": resources(spec),
-                    "limits_supported": len(spec["components"]) == 1
+                    "limits_supported": row["name"] not in linked
+                    and len(spec["components"]) == 1
                     and not any(spec.get(k) for k in ("peers", "database", "adaptive")),
                     "ports": {
                         k: u["host_port"] for k, u in spec["components"].items() if "host_port" in u
@@ -817,12 +958,12 @@ class Workspace:
                 "maintenance": self.setting(db, "maintenance"),
                 "jobs": [
                     {
-                        **self.public(row),
-                        "session_count": len(self.setting(db, "agent:" + row["id"], {}))
-                        if row["finished"] is None
-                        else 0,
+                        **self.public(db, row),
+                        "session_cleanup": bool(holders) and row["finished"] is None,
+                        "session_count": len(holders) if row["finished"] is None else 0,
                     }
                     for row in jobs
+                    for holders in [self.setting(db, "agent:" + row["id"], {})]
                 ],
             }
 
@@ -850,7 +991,18 @@ class Workspace:
             fail("이 범위에서 해당 실행 작업을 찾을 수 없습니다.")
         return row
 
-    def submit(self, project, preset, reason="", request_id=None, limits=None, *, consumer=None):
+    def submit(
+        self,
+        project,
+        preset,
+        reason="",
+        request_id=None,
+        limits=None,
+        *,
+        consumer=None,
+        revision=None,
+        task_id=None,
+    ):
         identifier(preset)
         if request_id is not None:
             identifier(request_id, r"[a-zA-Z0-9_.-]{1,80}")
@@ -858,6 +1010,12 @@ class Workspace:
             fail("사유는 240자까지 지정할 수 있습니다.")
         scope = (project["id"], project["root"])
         with self.db() as db:
+            projects = Projects(self.directory.parent)
+            current, registration = projects.registration(project["id"])
+            if current["root"] != project["root"] or (
+                consumer and projects.get(consumer[0]["id"])["root"] != consumer[0]["root"]
+            ):
+                fail("프로젝트 경로가 바뀌었습니다. 새 연결을 확인하세요.")
             spec = db.execute(
                 "SELECT config FROM presets WHERE profile=? AND root=? AND name=?", (*scope, preset)
             ).fetchone()
@@ -865,6 +1023,10 @@ class Workspace:
                 fail("이 프로젝트에 등록된 실행 구성을 선택하세요.")
             config = json.loads(spec["config"])
             ref = environment.workspace_ref(self.directory.parent, project, preset)
+            if revision is not None and revision != preset_revision(
+                spec["config"], registration, ref
+            ):
+                fail("실행 구성이나 변수 연결이 바뀌었습니다. 새로고침 후 다시 확인하세요.")
             if ref:
                 if limits or consumer or not environment.eligible(config):
                     fail("비밀 연결 구성과 실행 조건을 다시 확인하세요.")
@@ -887,12 +1049,11 @@ class Workspace:
                 }
             if consumer:
                 peer, action = consumer
-                if (
-                    not policy.get("infrastructure")
-                    or config.get("peers", {}).get(peer["id"]) != peer["root"]
+                if not policy.get("infrastructure") or not shared_with(
+                    config, peer["id"], projects.registrations()
                 ):
                     fail("이 프로젝트에 공유된 서비스가 아닙니다.")
-            if not allowed(config, policy):
+            if not (consumer and action == "release") and not allowed(config, policy):
                 fail("공용 설정에서 필요한 모듈을 먼저 켜세요.")
             if config["level"] == "full" and len(reason.strip()) < 8:
                 fail("전수 검사에는 실행이 필요한 이유를 8자 이상 적어 주세요.")
@@ -905,6 +1066,8 @@ class Workspace:
                     if (
                         previous["name"] != preset
                         or previous["why"] != reason
+                        or original(previous) != spec["config"]
+                        or json.loads(previous["config"]).get("_env_ref") != ref
                         or (
                             not config.get("adaptive")
                             and json.loads(previous["config"]).get("_limits") != limits
@@ -912,8 +1075,10 @@ class Workspace:
                     ):
                         fail("같은 요청 ID의 실행 구성이나 사유가 다릅니다.")
                     if not previous["target"]:
-                        workspace_sessions.attach(self, db, previous, project, policy)
-                    return self.public(previous)
+                        workspace_sessions.attach(
+                            self, db, previous, project, policy, task_id=task_id
+                        )
+                    return self.public(db, previous)
             if config["kind"] == "service":
                 previous = db.execute(
                     "SELECT * FROM jobs WHERE profile=? AND root=? AND name=? AND finished IS NULL",
@@ -932,8 +1097,8 @@ class Workspace:
                         return self.update_lease(db, previous, peer, action)
                     if self.setting(db, "lease:" + previous["id"]) is not None:
                         fail("다른 프로젝트에 임대한 서비스입니다.")
-                    workspace_sessions.attach(self, db, previous, project, policy)
-                    return self.public(previous)
+                    workspace_sessions.attach(self, db, previous, project, policy, task_id=task_id)
+                    return self.public(db, previous)
             if consumer and action == "release":
                 fail("사용 중인 공유 서비스가 없습니다.")
             policy = self.setting(db, "policy", DEFAULTS)
@@ -963,8 +1128,8 @@ class Workspace:
             row = self.find(db, project, identity)
             if consumer:
                 return self.update_lease(db, row, peer, action, new=True)
-            workspace_sessions.attach(self, db, row, project, policy, new=True)
-            return self.public(row)
+            workspace_sessions.attach(self, db, row, project, policy, new=True, task_id=task_id)
+            return self.public(db, row)
 
     def update_lease(self, db, row, peer, action, new=False):
         key = "lease:" + row["id"]
@@ -972,22 +1137,73 @@ class Workspace:
         if leases is None and not new:
             fail("소유자가 직접 실행한 서비스는 임대할 수 없습니다.")
         leases = {k: v for k, v in (leases or {}).items() if v > time.time()}
-        who = workspace_sessions.holder(self.setting(db, "policy", DEFAULTS), peer)
+        who = workspace_sessions.holder(
+            self.setting(db, "policy", DEFAULTS), peer, leases, activate=action == "acquire"
+        )
         if action == "release":
-            leases.pop(who, None)
+            if who not in leases:
+                fail("현재 세션에서 사용 중인 공유 서비스가 없습니다.")
+            del leases[who]
         else:
             until = time.time() + (workspace_sessions.TTL if ":" in who else 1800)
-            if row["started"]:
-                until = min(until, row["started"] + json.loads(row["config"])["seconds"])
-            leases[who] = until
+            leases[who] = workspace_sessions.expires(row, until)
+            if leases[who] <= time.time():
+                fail("서비스 실행 시간이 끝났습니다. 정리 후 다시 요청하세요.")
         self.save(db, key, leases)
         if not leases:
             finish_lease(db, row)
         return {
             "state": row["state"] if action == "acquire" else "released",
             "expires": leases.get(who),
-            "endpoints": self.public(row).get("endpoints", []) if action == "acquire" else [],
+            "endpoints": self.public(db, row).get("endpoints", []) if action == "acquire" else [],
         }
+
+    def cancel_submission(self, project, task_id):
+        if not project or not self.path.exists():
+            return
+        with self.db() as db:
+            entries = db.execute(
+                "SELECT jobs.*,value FROM jobs JOIN setting ON key='owner:'||jobs.id "
+                "WHERE profile=? AND root=? AND finished IS NULL",
+                (project["id"], project["root"]),
+            )
+            for row in entries:
+                owners = json.loads(row["value"])
+                if task_id not in owners.values():
+                    continue
+                who = next(key for key, owner in owners.items() if owner == task_id)
+                del owners[who]
+                self.save(db, "owner:" + row["id"], owners)
+                if who != "@single":
+                    key = "agent:" + row["id"]
+                    holders = self.setting(db, key, {})
+                    if who not in holders:
+                        return
+                    del holders[who]
+                    self.save(db, key, holders)
+                    if holders:
+                        return
+                result = self._stop(db, project, row)
+                break
+            else:
+                return
+        if result["state"] == "cleaning":
+            self.wake()
+
+    def _stop(self, db, project, row):
+        identity = row["id"]
+        if row["state"] == "queued":
+            db.execute(
+                "UPDATE jobs SET state='cancelled',finished=? WHERE id=?",
+                (time.time(), identity),
+            )
+        elif row["state"] in RESERVED and not row["target"]:
+            target = "stopped" if json.loads(row["config"])["kind"] == "service" else "cancelled"
+            db.execute(
+                "UPDATE jobs SET target=?,state='cleaning',note='stop_requested' WHERE id=?",
+                (target, identity),
+            )
+        return self.public(db, self.find(db, project, identity))
 
     def stop(self, project, identity):
         with self.db() as db:
@@ -997,32 +1213,24 @@ class Workspace:
                 key = "agent:" + identity
                 holders = self.setting(db, key)
                 if holders is not None:
-                    holders.pop(project["id"] + ":" + session.id, None)
+                    who = project["id"] + ":" + session.id
+                    if holders.get(who, 0) <= time.time():
+                        fail("이 세션에서 시작하거나 사용한 환경만 반납할 수 있습니다.")
+                    del holders[who]
                     self.save(db, key, holders)
                     if holders:
                         return {"id": identity, "state": "released", "other_sessions": len(holders)}
                 elif self.setting(db, "lease:" + identity) is not None:
                     fail("공유 서비스는 hub_infra_lease로 반납하세요.")
-            if row["state"] == "queued":
-                db.execute(
-                    "UPDATE jobs SET state='cancelled',finished=? WHERE id=?",
-                    (time.time(), identity),
-                )
-            elif row["state"] in RESERVED and not row["target"]:
-                target = (
-                    "stopped" if json.loads(row["config"])["kind"] == "service" else "cancelled"
-                )
-                db.execute(
-                    "UPDATE jobs SET target=?,state='cleaning',note='stop_requested' WHERE id=?",
-                    (target, identity),
-                )
-            result = self.public(self.find(db, project, identity))
+            result = self._stop(db, project, row)
         if result["state"] == "cleaning":
             self.wake()
         return result
 
-    def invoke(self, project, tool, arguments):
-        if not self.enabled(project):
+    def invoke(self, project, tool, arguments, *, task_id=None, active=None):
+        if not self.enabled(project) and not (
+            tool == NAMES[3] and self.has_volume_directory(project)
+        ):
             fail("이 프로젝트의 로컬 작업 관리가 설정되지 않았습니다.")
         if tool == NAMES[0]:
             return self.status(project, shape(arguments, ("id",)).get("id"))
@@ -1030,19 +1238,32 @@ class Workspace:
             args = dict(
                 shape(
                     arguments,
-                    ("preset", "reason", "request_id", "wait_seconds", "limits"),
+                    ("preset", "reason", "request_id", "wait_seconds", "limits", "revision"),
                     ("preset",),
                 )
             )
             wait = integer(args.pop("wait_seconds", 0), 0, 15)
-            job = self.submit(project, **args)
-            if job["state"] == "queued":
+            if active and not active(task_id):
+                fail("이미 종료된 작업입니다.")
+            job = self.submit(project, **args, task_id=task_id)
+            if active and not active(task_id):
+                self.cancel_submission(project, task_id)
+                fail("이미 종료된 작업입니다.")
+            if job["finished"] is None:
                 self.wake()
             deadline = time.monotonic() + wait
             while job["state"] in ("queued", "starting") and time.monotonic() < deadline:
                 time.sleep(0.25)
+                if active and not active(task_id):
+                    self.cancel_submission(project, task_id)
+                    fail("이미 종료된 작업입니다.")
                 job = self.status(project, job["id"])
                 job.pop("log", None)
+            if "session_cleanup" not in job:
+                with self.db(write=False) as db:
+                    job["session_cleanup"] = job["finished"] is None and bool(
+                        self.setting(db, "agent:" + job["id"])
+                    )
             if job["state"] in ("queued", "starting"):
                 job["next_tool"] = "hub_workspace_status"
             return job
@@ -1053,6 +1274,8 @@ class Workspace:
 
     def wake(self):
         with self.db() as db:
+            if not db.execute("SELECT 1 FROM jobs WHERE finished IS NULL LIMIT 1").fetchone():
+                return
             if (
                 not self.setting(db, "policy", DEFAULTS)["auto_worker"]
                 and not db.execute(
@@ -1116,6 +1339,17 @@ def finish_lease(db, row):
         )
 
 
+def peer_identity(config):
+    return config.get("peer_registrations", {key: "legacy" for key in config.get("peers", {})})
+
+
+def shared_with(config, peer, identities):
+    return peer in identities and identities[peer] == (
+        config.get("peers", {}).get(peer),
+        peer_identity(config).get(peer),
+    )
+
+
 def original(row):
     config = json.loads(row["config"])
     config.pop("_env_ref", None)
@@ -1135,13 +1369,18 @@ def history(db, spec, config):
     for row in db.execute(
         (
             "SELECT id,state,config FROM jobs WHERE profile=? AND root=? AND "
-            "name=? AND created>=? ORDER BY created DESC LIMIT 16"
+            "name=? AND (finished IS NULL OR finished>=?) "
+            "ORDER BY finished IS NULL DESC, finished DESC LIMIT 16"
         ),
         (spec["profile"], spec["root"], spec["name"], time.time() - 604800),
     ):
         if original(row) == spec["config"]:
-            records.append((row["state"], Workspace.setting(db, "stats:" + row["id"], {})))
-    return workspace_metrics.summarize(records, resources(config))
+            values = Workspace.setting(db, "stats:" + row["id"], {})
+            values["memory_limit_mib"] = resources(effective(json.loads(row["config"])))[
+                "memory_mib"
+            ]
+            records.append((row["state"], values))
+    return workspace_metrics.summarize(records, resources(config), since=time.time() - 604800)
 
 
 def entry(row):
@@ -1181,7 +1420,7 @@ def project_disk_available(root, active, totals, reserve):
     return available
 
 
-def candidate(db, policy, sample, projects):
+def candidate(db, policy, sample, projects, *, defer_fixed=False):
     rows = db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY created,id").fetchall()
     active = db.execute(
         "SELECT * FROM jobs WHERE state IN ('starting','running','cleaning')"
@@ -1196,6 +1435,16 @@ def candidate(db, policy, sample, projects):
     }
     active_ports.update(
         port for preset in active_presets for port in preset.get("_ports", {}).values()
+    )
+    unknown_ports = any(
+        u.get("host_port") == "auto"
+        and (
+            name not in p.get("_ports", {})
+            or r["note"]
+            or time.time() - Workspace.setting(db, "check:" + r["id"], 0) > 45
+        )
+        for r, p in zip(active, active_presets, strict=True)
+        for name, u in p["components"].items()
     )
     # Let projects with fewer running jobs go first without blocking small jobs behind a large one.
     rows = sorted(rows, key=lambda row: sum(a["profile"] == row["profile"] for a in active))
@@ -1235,6 +1484,13 @@ def candidate(db, policy, sample, projects):
             or sum(a["profile"] == row["profile"] for a in active) >= policy["per_project"]
         ):
             reason = "concurrency_limit"
+        if not reason and any(
+            isinstance(u.get("host_port"), int) for u in preset["components"].values()
+        ):
+            if defer_fixed:
+                continue
+            if unknown_ports:
+                reason = "host_port_reserved"
         if not reason and any(
             unit.get("host_port") in active_ports for unit in preset["components"].values()
         ):
@@ -1292,6 +1548,21 @@ def reconcile(workspace, runtime, row):
     identity = job["id"]
     target = job["target"]
     try:
+        config = json.loads(row["config"])
+        if (
+            not target
+            and not config.get("keep_running")
+            and job["started"] is not None
+            and (time.time() - job["started"] >= config["seconds"])
+        ):
+            with workspace.db() as db:
+                target = "stopped" if config["kind"] == "service" else "failed"
+                db.execute(
+                    "UPDATE jobs SET state='cleaning',target=COALESCE(target,?),"
+                    "note='lease_expired_or_runtime_missing' WHERE id=?",
+                    (target, identity),
+                )
+                target = db.execute("SELECT target FROM jobs WHERE id=?", (identity,)).fetchone()[0]
         if target:
             runtime.stop(job)
             with workspace.db() as db:
@@ -1312,25 +1583,25 @@ def reconcile(workspace, runtime, row):
                 ref = None
             if ref != job["preset"]["_env_ref"]:
                 with workspace.db() as db:
-                    db.execute("UPDATE jobs SET target='stopped' WHERE id=?", (identity,))
+                    db.execute(
+                        "UPDATE jobs SET state='cleaning',target='stopped',"
+                        "note='credentials_changed' WHERE id=?",
+                        (identity,),
+                    )
                 return
         current = runtime.state(job)
-        config = json.loads(row["config"])
         if current == "running" and config["backend"] == "compose":
-            if "_ports" not in config and any(
-                u.get("host_port") == "auto" for u in config["components"].values()
-            ):
-                config["_ports"] = runtime.ports(job)
-                with workspace.db() as db:
-                    db.execute(
-                        "UPDATE jobs SET config=? WHERE id=?", (json.dumps(config), identity)
-                    )
+            if any(u.get("host_port") == "auto" for u in config["components"].values()):
+                ports = runtime.ports(job)
+                if ports != config.get("_ports"):
+                    config["_ports"] = ports
+                    with workspace.db() as db:
+                        db.execute(
+                            "UPDATE jobs SET config=? WHERE id=?", (json.dumps(config), identity)
+                        )
             with suppress(*RUNTIME_ERRORS):
                 workspace_metrics.capture(workspace, runtime, job)
-        if current == "missing" or (
-            not config.get("keep_running")
-            and time.time() - job["started"] >= job["preset"]["seconds"]
-        ):
+        if current == "missing":
             current = (
                 "stopped"
                 if job["preset"]["kind"] == "service" and job["state"] == "running"
@@ -1352,16 +1623,17 @@ def reconcile(workspace, runtime, row):
                 )
         else:
             with workspace.db() as db:
+                workspace.save(db, "check:" + identity, time.time())
                 db.execute(
                     "UPDATE jobs SET state=?,note=? WHERE id=? AND target IS NULL",
                     (current, "waiting_for_readiness" if current == "starting" else "", identity),
                 )
-    except RUNTIME_ERRORS:
+    except RUNTIME_ERRORS as exc:
+        note = "cleanup_retry" if target else "runtime_unavailable"
+        if isinstance(exc, KubeConfigChanged):
+            note = "kubeconfig_changed"
         with workspace.db() as db:
-            db.execute(
-                "UPDATE jobs SET note=? WHERE id=?",
-                ("cleanup_retry" if target else "runtime_unavailable", identity),
-            )
+            db.execute("UPDATE jobs SET note=? WHERE id=?", (note, identity))
 
 
 def tick(workspace, runtime, sample):
@@ -1379,21 +1651,29 @@ def tick(workspace, runtime, sample):
         )
         db.execute(
             "DELETE FROM setting WHERE (key LIKE 'stats:%' OR key LIKE "
-            "'lease:%' OR key LIKE 'agent:%') AND substr(key,7) NOT IN (SELECT id FROM jobs)"
+            "'lease:%' OR key LIKE 'agent:%' OR key LIKE 'check:%' OR key LIKE 'owner:%') "
+            "AND substr(key,7) NOT IN (SELECT id FROM jobs)"
         )
-        registered = {p["id"]: p["root"] for p in Projects(workspace.directory.parent).list()}
+        identities = Projects(workspace.directory.parent).registrations()
+        registered = {k: v[0] for k, v in identities.items()}
         for row in db.execute("SELECT * FROM jobs WHERE finished IS NULL").fetchall():
             workspace_sessions.reap(workspace, db, row, registered)
             leases = workspace.setting(db, "lease:" + row["id"])
             if leases is None:
                 continue
-            peers = json.loads(row["config"]).get("peers", {})
+            approved = db.execute(
+                "SELECT config FROM presets WHERE profile=? AND root=? AND name=?",
+                (row["profile"], row["root"], row["name"]),
+            ).fetchone()
+            shared_config = (
+                json.loads(row["config"])
+                if approved and original(row) == approved["config"]
+                else {}
+            )
             valid = {
                 k: v
                 for k, v in leases.items()
-                if (peer := k.split(":")[0]) in registered
-                and registered[peer] == peers.get(peer)
-                and v > time.time()
+                if shared_with(shared_config, k.split(":")[0], identities) and v > time.time()
             }
             if valid != leases:
                 workspace.save(db, "lease:" + row["id"], valid)
@@ -1416,7 +1696,13 @@ def tick(workspace, runtime, sample):
         ThreadPoolExecutor(max_workers=2) as launches,
     ):
         checks = [health.submit(reconcile, workspace, runtime, row) for row in rows]
-        work = reserve_launches(workspace, sample, projects, 2)
+        # Refresh Compose port assignments before starting fixed-port jobs.
+        dynamic_ports = any(
+            u.get("host_port") == "auto"
+            for row in rows
+            for u in json.loads(row["config"])["components"].values()
+        )
+        work = reserve_launches(workspace, sample, projects, 2, defer_fixed=dynamic_ports)
         running = [launches.submit(launch, workspace, runtime, job) for job in work]
         for check in checks:
             check.result()
@@ -1427,12 +1713,12 @@ def tick(workspace, runtime, sample):
             start.result()
 
 
-def reserve_launches(workspace, sample, projects, limit):
+def reserve_launches(workspace, sample, projects, limit, *, defer_fixed=False):
     ready = []
     with workspace.db() as db:
         policy = workspace.setting(db, "policy", DEFAULTS)
         for _ in range(limit):
-            job = candidate(db, policy, sample, projects)
+            job = candidate(db, policy, sample, projects, defer_fixed=defer_fixed)
             if not job:
                 break
             ready.append(job)
@@ -1451,6 +1737,16 @@ def launch(workspace, runtime, work):
             )
         else:
             runtime.start(work)
+    except HostPortInUse:
+        # Preflight failed before creating resources. A concurrent stop still takes precedence.
+        with workspace.db() as db:
+            db.execute(
+                "UPDATE jobs SET state=COALESCE(target,'failed'),finished=?,"
+                "note=CASE WHEN target IS NULL THEN 'host_port_in_use' "
+                "WHEN note='stop_requested' THEN '' ELSE note END "
+                "WHERE id=? AND finished IS NULL AND state IN ('starting','cleaning')",
+                (time.time(), work["id"]),
+            )
     except (RpcError, *RUNTIME_ERRORS):
         with workspace.db() as db:
             db.execute(
@@ -1465,33 +1761,42 @@ def worker(workspace, once=False, idle_exit=False):
         fail("로컬 작업 관리자는 Linux 또는 WSL에서 실행하세요.")
     runtime = Runtime()
     with CredentialLock(workspace.directory / "worker.lock"):
-        while True:
+        try:
+            _run_worker(workspace, runtime, once, idle_exit)
+        except BaseException:
             with workspace.db() as db:
-                policy = workspace.setting(db, "policy", DEFAULTS)
-                has_jobs = bool(
-                    db.execute("SELECT 1 FROM jobs WHERE finished IS NULL LIMIT 1").fetchone()
-                )
-                last = workspace.setting(db, "maintenance", {}).get("checked_at", 0)
-                maintenance = policy["maintenance"] and time.time() - last > 3600
-                if idle_exit and not has_jobs and not maintenance:
-                    workspace.save(db, "worker_seen", 0)
-                    return
-                workspace.save(db, "worker_seen", time.time())
-            if has_jobs or once:
-                try:
-                    sample = host_sample(workspace.directory, policy)
-                except RUNTIME_ERRORS:
-                    sample = {
-                        "sampled_at": time.time(),
-                        "error": "capacity_unknown",
-                        "gpu": "unknown",
-                    }
-                tick(workspace, runtime, sample)
-            if maintenance:
-                maintain(workspace, runtime, policy["maintenance"])
-            if once:
+                workspace.save(db, "worker_seen", 0)
+            raise
+
+
+def _run_worker(workspace, runtime, once, idle_exit):
+    while True:
+        with workspace.db() as db:
+            policy = workspace.setting(db, "policy", DEFAULTS)
+            has_jobs = bool(
+                db.execute("SELECT 1 FROM jobs WHERE finished IS NULL LIMIT 1").fetchone()
+            )
+            last = workspace.setting(db, "maintenance", {}).get("checked_at", 0)
+            maintenance = policy["maintenance"] and time.time() - last > 3600
+            if idle_exit and not has_jobs and not maintenance:
+                workspace.save(db, "worker_seen", 0)
                 return
-            time.sleep(5 if has_jobs else 10)
+            workspace.save(db, "worker_seen", 0 if once else time.time())
+        if has_jobs or once:
+            try:
+                sample = host_sample(workspace.directory, policy)
+            except RUNTIME_ERRORS:
+                sample = {
+                    "sampled_at": time.time(),
+                    "error": "capacity_unknown",
+                    "gpu": "unknown",
+                }
+            tick(workspace, runtime, sample)
+        if maintenance:
+            maintain(workspace, runtime, policy["maintenance"])
+        if once:
+            return
+        time.sleep(5 if has_jobs else 10)
 
 
 def maintain(workspace, runtime, configuration):
