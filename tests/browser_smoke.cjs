@@ -231,6 +231,7 @@ async function main() {
         'style.css': 'text/css',
         'install.js': 'application/javascript',
         'screens/search.png': 'image/png',
+        'screens/project-setup.png': 'image/png',
         'screens/budget.png': 'image/png',
       };
       if (!Object.hasOwn(allowed, name)) return route.fulfill({ status: 404, body: '' });
