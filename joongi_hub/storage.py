@@ -137,13 +137,30 @@ class TaskStore:
         finally:
             database.close()
 
+    @staticmethod
+    def expired(task):
+        if task["status"] not in {"completed", "failed", "cancelled"}:
+            return False
+        updated = datetime.fromisoformat(task["lastUpdatedAt"].replace("Z", "+00:00"))
+        age = (datetime.now(timezone.utc) - updated).total_seconds()
+        return age * 1000 >= task.get("ttlMs", 86400000)
+
     def list(self, owner=None):
         with self.lock, self.connection() as db:
             tasks = [
                 json.loads(row[0])
                 for row in db.execute("SELECT body FROM tasks ORDER BY rowid DESC")
             ]
-        return [task for task in tasks if owner is None or task.get("owner") == owner]
+            expired = {task["taskId"] for task in tasks if self.expired(task)}
+            if expired:
+                db.executemany(
+                    "DELETE FROM tasks WHERE id=?", ((identity,) for identity in expired)
+                )
+        return [
+            task
+            for task in tasks
+            if task["taskId"] not in expired and (owner is None or task.get("owner") == owner)
+        ]
 
     def get(self, task_id, owner=None):
         with self.lock, self.connection() as db:
@@ -151,7 +168,7 @@ class TaskStore:
         if not row:
             raise RpcError(-32602, "Unknown task")
         task = json.loads(row[0])
-        if owner is not None and task.get("owner") != owner:
+        if self.expired(task) or (owner is not None and task.get("owner") != owner):
             raise RpcError(-32602, "Unknown task")
         return task
 
@@ -173,12 +190,19 @@ class TaskStore:
         return task
 
     def update(self, task_id, **changes):
-        with self.lock:
-            task = self.get(task_id)
-            # Completion must never resurrect a cancelled job.
+        with self.lock, self.connection() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT body FROM tasks WHERE id=?", (task_id,)).fetchone()
+            if not row:
+                raise RpcError(-32602, "Unknown task")
+            task = json.loads(row[0])
             if task["status"] in {"completed", "failed", "cancelled"}:
                 return task
             task.update(changes, lastUpdatedAt=timestamp())
-            with self.connection() as db:
-                db.execute("UPDATE tasks SET body = ? WHERE id = ?", (json.dumps(task), task_id))
+            if task["status"] in {"completed", "failed", "cancelled"}:
+                if "statusMessage" not in changes:
+                    task.pop("statusMessage", None)
+                task.pop("inputRequests", None)
+                task.pop("_meta", None)
+            db.execute("UPDATE tasks SET body = ? WHERE id = ?", (json.dumps(task), task_id))
         return task

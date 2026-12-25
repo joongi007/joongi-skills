@@ -75,6 +75,44 @@ hub.register(
         "policy": {"allowed_tools": ["echo"]},
     }
 )
+if sys.argv[2:] == ["setup"]:
+    from unittest.mock import patch
+
+    project = root / "project" / "aurora"
+    project.mkdir()
+    (project / ".env.example").write_text("BILLING_API_KEY=\nSESSION_SECRET=\n", encoding="utf-8")
+    (project / "main.py").write_text(
+        "import os\nfrom pathlib import Path\n"
+        "assert os.environ['BILLING_API_KEY']=='sample-only'\n"
+        "assert len(os.environ['SESSION_SECRET'])>=32\n"
+        "with Path('ran').open('a') as out: out.write('started\\n')\n",
+        encoding="utf-8",
+    )
+    hub.secret_manager.manage(dict(action="enable", profile="global"))
+    hub.secret_manager.manage(
+        dict(
+            action="save",
+            profile="global",
+            kind="api_key",
+            alias="billing",
+            mode="store",
+            values={"key": "sample-only"},
+        )
+    )
+    hub.project_setup.wait_seconds = 0
+    with patch("joongi_hub.agent_panel.open_browser", return_value=True) as opened:
+        hub.project_setup.call(
+            {
+                "action": "propose",
+                "root": str(project),
+                "intent": "run",
+                "estimate": {"currency": "KRW", "per_call": 2.5, "calls": 60},
+            },
+            "stdio-fixture",
+            True,
+        )
+        workspace["setup_url"] = opened.call_args.args[0]
+    workspace["mcp_token"] = local_token(hub.state_dir, "global")
 panel = HubServer(("127.0.0.1", 0), hub)
 print(
     json.dumps(

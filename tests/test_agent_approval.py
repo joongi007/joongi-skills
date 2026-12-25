@@ -198,6 +198,29 @@ class AgentApproval(unittest.TestCase):
         self.call("hub_approval_request", {"approval_id": identity})
         self.assertEqual(self.browser.call_count, 1)
 
+    def test_deferred_retry_cannot_switch_to_unprotected_server(self):
+        identity, url, _ = self.start()
+        self.assertEqual(self.request(url, action="approve")[0], 200)
+        retry = {"joongi-hub/retryApproval": identity}
+        self.hub.register({"id": "protected", "transport": "stdio", "command": "new-local-command"})
+        with patch.object(self.hub.client("protected"), "connect") as connect:
+            for name, args in (
+                ("protected__echo", self.args),
+                ("hub_call", {"name": "protected__echo", "arguments": self.args}),
+            ):
+                self.assertEqual(self.call(name, args, meta=retry)["error"]["code"], -32043)
+            connect.assert_not_called()
+
+    def test_retry_approval_is_bound_to_the_exact_call_and_consumed_once(self):
+        identity, url, _ = self.start()
+        self.assertEqual(self.request(url, action="approve")[0], 200)
+        retry = {"joongi-hub/retryApproval": identity}
+        self.assertEqual(
+            self.call(arguments={"message": "different"}, meta=retry)["error"]["code"], -32043
+        )
+        self.assertIn("result", self.call(meta=retry))
+        self.assertEqual(self.call(meta=retry)["error"]["code"], -32043)
+
     def test_changed_arguments_settings_definition_and_project_do_not_inherit_approval(self):
         identity, url, _ = self.start()
         self.assertEqual(self.request(url, action="approve")[0], 200)
@@ -391,6 +414,29 @@ class AgentApproval(unittest.TestCase):
         self.assertEqual(result["error"]["message"], "actual upstream failure")
         self.browser.assert_not_called()
 
+    def test_other_hub_cancelling_waiting_task_withdraws_only_its_approval(self):
+        other = Hub(ROOT / "skills", self.root / "state", credential_store_factory=test_store)
+        self.addCleanup(other.close)
+        task = self.hub.start_task("protected__echo", self.args, "legacy")
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            status = self.hub.tasks.get(task["taskId"])
+            if status["status"] == "input_required":
+                break
+            time.sleep(0.03)
+        self.assertEqual(status["status"], "input_required")
+        waiting = status["_meta"]["joongi-hub/approval-wait"]["approval_id"]
+        other.cancel_task(task["taskId"])
+        with self.assertRaises(RpcError):
+            self.hub.tool_policy.decide(waiting, True)
+        self.assertEqual(self.hub.tasks.get(task["taskId"])["status"], "cancelled")
+        with self.assertRaises(RpcError) as fresh:
+            self.hub.invoke("protected__echo", self.args)
+        self.assertNotEqual(fresh.exception.data["approval_id"], waiting)
+        self.assertFalse(
+            any(c.args[0].get("method") == "tools/call" for c in self.calls.call_args_list)
+        )
+
     def test_legacy_task_waits_for_human_approval_and_resumes_without_failure(self):
         context = {"owner": "legacy-task", "local_owner": True}
 
@@ -421,6 +467,8 @@ class AgentApproval(unittest.TestCase):
         self.assertNotIn("error", result)
         waiting = result["result"]["_meta"]["joongi-hub/approval-wait"]
         self.assertTrue(waiting["browser_opened"])
+        self.assertEqual(waiting["next_method"], "tasks/get")
+        self.assertEqual(waiting["arguments"], {"taskId": task["taskId"]})
         self.assertEqual(self.request(self.browser.call_args.args[0], action="approve")[0], 200)
         result = rpc(4, "tasks/result", {"taskId": task["taskId"]})
         self.assertNotIn("error", result)

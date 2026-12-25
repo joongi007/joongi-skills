@@ -80,11 +80,13 @@ if 분기 고정, boolean 반전·정수 경계 변경을 자동 열거한다. �
 독립 실행되며 원본 파일을 수정하지 않는다. 기본 캠페인은 소유권과 지속성 경계인
 `storage.py` 전체를 `tests.test_storage_contracts`로 검증한다.
 
-```bash
-python3 scripts/mutation_check.py --report dist/mutation-report.json
-python3 scripts/mutation_check.py --fail-on-survivor
-python3 scripts/mutation_check.py --target joongi_hub/storage.py --tests tests.test_storage_contracts --operators comparison,boolean,branch
-```
+기본 캠페인도 여러 번 실행하면 시간이 오래 걸린다. 용도에 맞는 명령 하나를 고른다.
+
+| 목적 | 명령 |
+|---|---|
+| 보고서 생성 | `python3 scripts/mutation_check.py --report dist/mutation-report.json` |
+| 살아남은 변이가 있으면 실패 처리 | `python3 scripts/mutation_check.py --fail-on-survivor` |
+| 대상·테스트·변이 연산자 지정 | `python3 scripts/mutation_check.py --target joongi_hub/storage.py --tests tests.test_storage_contracts --operators comparison,boolean,branch` |
 
 baseline 통과를 먼저 확인하고 killed·survived·timeout·invalid를 별도 기록한다.
 구문 오류를 테스트가 잡아낸 결함으로 세지 않는다. 기본 명령은 살아남은 변이도 모두 보고하며,

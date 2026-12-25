@@ -26,9 +26,15 @@ class AgentPanels:
         self.base_callback = None
         self.last_callback = None
 
-    def open(self, profile="global", mode="temporary", view="settings"):
-        if mode not in {"temporary", "persistent"}:
-            raise RpcError(-32602, "설정 화면 모드를 확인하세요.")
+    def open(self, profile="global", mode="temporary", view="settings", *, setup_request=None):
+        if mode not in ("temporary", "persistent") or view not in (
+            "settings",
+            "secrets",
+            "projects",
+        ):
+            raise RpcError(-32602, "설정 화면과 모드를 확인하세요.")
+        if view != "settings" and mode != "temporary":
+            raise RpcError(-32602, "대기 중인 입력 요청은 같은 연결의 임시 화면에서 확인하세요.")
         with self.lock:
             if self.closed:
                 raise RpcError(-32043, "Hub가 종료 중입니다.")
@@ -73,6 +79,7 @@ class AgentPanels:
             url = (
                 f"http://127.0.0.1:{server.server_port}/#session={server.token}"
                 f"&panel_page={page}&profile={quote(profile, safe='')}&view={view}"
+                + (f"&setup_request={quote(setup_request, safe='')}" if setup_request else "")
             )
         try:
             opened = open_browser(url)

@@ -152,6 +152,16 @@ class TaskExtensions(unittest.TestCase):
         self.assertEqual(self.hub.tasks.get(task_id)["status"], "input_required")
         with self.assertRaises(RpcError):
             self.hub.respond_task(task_id, {}, "wrong-owner")
+        legacy = self.hub.rpc(
+            {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tasks/update",
+                "params": {"taskId": task_id, "inputResponses": {"answer": {}}},
+            },
+            {"version": "2025-11-25", "ready": True, "owner": "test"},
+        )
+        self.assertEqual(legacy["error"]["code"], -32601)
         self.assertEqual(self.hub.respond_task(task_id, {"never-issued": {}}, "test"), {})
         self.assertEqual(self.hub.tasks.get(task_id)["status"], "input_required")
         ack = fixtures.HubTest.call(
@@ -226,6 +236,30 @@ class AppExtensions(unittest.TestCase):
         fixtures.HubTest.setUp(self)
         fixtures.HubTest.register(self)
         self.apps = AppSessions(self.hub)
+
+    def test_views_discarded_on_close_and_credential_or_registry_change(self):
+        for change in ("close", "account", "endpoint"):
+            view = self.apps.prepare("fixture", "app")["token"]
+            config = self.hub.client("fixture").config
+            if change == "close":
+                self.apps.close(view)
+            elif change == "account":
+                self.hub.auth.reset_consent(config)
+            else:
+                self.hub.register({**config, "args": ["-B", *config["args"]]})
+            with self.assertRaises(RpcError):
+                self.apps.request(view, "prompts/list", {})
+            self.assertNotIn(view, self.apps.sessions)
+
+    def test_app_cannot_change_protocol_mid_view(self):
+        view = self.apps.prepare("fixture", "app")["token"]
+        with self.assertRaises(RpcError):
+            self.apps.request(
+                view,
+                "tools/call",
+                {"name": "ask", "_meta": {"io.modelcontextprotocol/protocolVersion": MODERN}},
+            )
+        self.assertEqual(self.hub.tasks.list(), [])
 
     def test_app_task_lifecycle_and_view_ownership(self):
         view = self.apps.prepare("fixture", "app")["token"]

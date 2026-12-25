@@ -27,9 +27,13 @@ PowerShell에서 실행합니다. WSL에 설치하려면 WSL 터미널에서 Bas
 & ([scriptblock]::Create((Invoke-RestMethod 'https://joongi007.github.io/joongi-skills/install.ps1'))) install
 ```
 
+`LocalApplicationData is unavailable`이 뜨면 Windows 사용자 프로필에서 `AppData\Local` 폴더에 접근할 수 있는지 확인한 뒤 다시 실행하세요.
+
 ## 보안 설치
 
-간편 설치도 내려받는 번들의 서명을 확인합니다. 처음 받은 스크립트까지 실행 전에 검증하려면 설치 페이지에서 운영체제를 선택하고 **보안 설치**를 펼치세요. [보안 설치 명령 열기](../index.html#install)
+간편 설치는 스크립트가 실행된 다음 설치 번들의 서명을 확인합니다. 스크립트도 실행 전에 검증하려면 [설치 페이지](../index.html#install)에서 **보안 설치**를 펼치세요. JavaScript를 끈 브라우저에서는 두 운영체제의 명령이 모두 표시됩니다.
+
+명령은 공식 저장소와 현재 `main` 커밋, 서명한 워크플로를 확인합니다. 검증에 실패하면 설치하지 않습니다. 배포 직후라면 새 버전의 배포가 끝난 뒤 다시 시도하세요.
 
 ## 스킬만 설치하기
 
@@ -43,7 +47,14 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 & ([scriptblock]::Create((Invoke-RestMethod 'https://joongi007.github.io/joongi-skills/install.ps1'))) install --skills-only --agent codex --skill usual-korean
 ```
 
-`--skill`을 생략하면 기본 제공 스킬 전체를 선택합니다. 스킬을 더 선택하려면 `--skill`을 반복합니다. 스킬만 설치한 환경에서도 아래의 `joongi-skills status`, `update`, `uninstall` 명령을 그대로 씁니다. 이미 Hub가 있다면 스킬만 제거할 때 `uninstall --skills-only`를 사용하세요.
+처음 설치할 때 `--skill`을 생략하면 기본 스킬 전체가 대상입니다. 여러 개를 고르려면 `--skill`을 반복하세요. 그다음부터는 이전 선택을 기억합니다.
+
+- 이름을 골라 설치했다면 `--skill engineering-playbook`으로 기존 목록에 하나를 더할 수 있습니다. 전체를 설치한 뒤 처음으로 `--skill`을 쓰면 그때 지정한 이름만 기본 업데이트 대상이 됩니다. 나머지 사본은 남습니다.
+- 디자인 묶음을 제외하려면 `--exclude-category design`을 붙이세요. 이 경우 설치기가 관리하는 미수정 사본은 제거 대상입니다.
+- `--reset-skill-selection`은 이름 선택, 제외 목록, 에이전트별 선택을 지웁니다. 다른 옵션을 주지 않으면 다시 전체를 선택합니다. `--reset-skill-selection --skill usual-korean`은 이후 갱신할 스킬을 하나로 줄이고 다른 사본은 남겨 둡니다. 먼저 `--dry-run`으로 파일 변경 계획을 확인하세요.
+- 나중에 Hub도 쓰려면 위의 운영체제별 설치 명령을 다시 실행하면서 `install --with-hub`를 사용하세요. 스킬 전용 설치에서 만든 관리 명령만으로는 Hub를 추가할 수 없습니다.
+
+스킬만 설치한 환경에서도 아래의 `joongi-skills status`, `update`, `uninstall` 명령을 그대로 씁니다. 이미 Hub가 있다면 스킬만 갱신하거나 제거할 때 `update --skills-only` 또는 `uninstall --skills-only`를 사용하세요.
 
 ## 클론에서 설치
 
@@ -86,7 +97,7 @@ Hub를 연결해 두었다면 에이전트에게 이렇게 말해 보세요.
 
 - **적용 범위**는 Hub와 관리 중인 공용 스킬입니다. 프로젝트에 직접 작성한 스킬은 그대로 둡니다. 에이전트 한 곳에 수정했거나 고정한 스킬이 있어 충돌하면 그 에이전트를 건너뛰고 나머지를 진행합니다.
 - **Windows와 WSL**을 함께 쓰면 WSL에서 시작하세요. 같은 배포판과 Hub 실행 경로를 사용하는 Windows 설치 기록이 있을 때만 Windows 사용자 계정의 설치본도 갱신합니다. 외부로 연결된 폴더에는 WSL이 직접 쓰지 않습니다. Windows 쪽에 지원하는 Python이 없거나 연결이 다르면 해당 환경에서 별도로 업데이트하세요.
-- **버전 표시**에는 배포 커밋 앞자리를 씁니다. 이전 설치에 기록이 없으면 ‘기록 없음’으로 표시됩니다. GitHub CLI로 서명을 검증할 수 없거나 검토한 커밋이 바뀌면 설치하지 않습니다. 설치 중 실행 점검이 실패하면 해당 운영체제에서 이번 변경을 되돌립니다.
+- **버전 표시**에는 배포 커밋 앞자리를 씁니다. 이전 설치에 기록이 없으면 ‘기록 없음’으로 표시됩니다. GitHub CLI로 서명을 검증할 수 없거나 검토한 커밋이 바뀌면 설치하지 않습니다. 실행 점검 실패 시 변경을 되돌립니다. 자동 복구에 실패하면 업데이트 방식이 **수동 확인**으로 바뀝니다. 다시 설치하기 전에 현재 파일과 같은 폴더의 `.joongi-backup-*/original`을 대조하세요. **Windows** 항목에서 실패했다면 Windows의 해당 폴더를 확인하세요. 백업에는 비밀이 포함될 수 있습니다.
 - **새 기능**은 MCP를 다시 연결하면 쓸 수 있습니다. 기존 세션은 강제로 종료하지 않습니다. 상시 HTTP 서버는 필요할 때 `joongi-hub restart`로 다시 시작하세요.
 
 Hub 자체를 업데이트하면 이후 업데이트 출처로 공식 배포 주소를 사용합니다. 로컬에서 수정한 소스를 계속 쓰려면 **수동 확인**을 선택하고 아래 CLI에서 `--source`로 클론 경로를 지정하세요. 스킬만 설치했거나 이전 버전에 `hub_update` 도구가 없다면 먼저 아래 명령으로 업데이트하세요.
@@ -95,12 +106,15 @@ Hub 자체를 업데이트하면 이후 업데이트 출처로 공식 배포 주
 
 | 하려는 일 | macOS·Linux·WSL | Windows PowerShell |
 |---|---|---|
-| 설치 상태 | `~/.local/bin/joongi-skills status` | `& "$HOME/.local/bin/joongi-skills.cmd" status` |
+| 설치 상태 확인 | `~/.local/bin/joongi-skills status` | `& "$HOME/.local/bin/joongi-skills.cmd" status` |
 | 업데이트 | `~/.local/bin/joongi-skills update` | `& "$HOME/.local/bin/joongi-skills.cmd" update` |
 | 관리 화면 열기 | `~/.local/bin/joongi-hub open` | `& "$HOME/.local/bin/joongi-hub.cmd" open` |
 | 관리 웹 종료 | `~/.local/bin/joongi-hub stop` | `& "$HOME/.local/bin/joongi-hub.cmd" stop` |
+| 제거 대상 미리 보기 | `~/.local/bin/joongi-skills uninstall --dry-run` | `& "$HOME/.local/bin/joongi-skills.cmd" uninstall --dry-run` |
 | 설치 파일 제거 | `~/.local/bin/joongi-skills uninstall` | `& "$HOME/.local/bin/joongi-skills.cmd" uninstall` |
 
-클론에서 설치했다면 업데이트 전에 저장소에서 `git pull --ff-only`를 실행합니다. 업데이트할 때 새 에이전트도 감지합니다. 직접 수정한 파일과 Hub의 등록·인증 상태는 제거 후에도 보존됩니다.
+업데이트하면 기존 에이전트의 연결 설정은 유지하고 새 에이전트도 찾아 등록합니다. 클론에서 설치했다면 먼저 저장소에서 `git pull --ff-only`를 실행하세요. 제거해도 직접 수정한 파일과 Hub의 등록·인증 상태는 남습니다.
+
+**이전 버전에서 처음 업데이트할 때** 에이전트마다 다른 스킬이나 연결 경로를 선택했다면 최신 설치 스크립트를 사용하세요. [간편 설치](../index.html#install) 명령 끝의 `install`을 `update --dry-run`으로 바꿔 계획을 확인하고 `update`로 적용합니다. 클론에서는 Bash로 `bash install.sh update`를 실행하세요. Windows PowerShell에서는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 update`를 실행하세요. 이전 관리 명령으로 갱신하면 일부 선택이 초기화될 수 있습니다.
 
 스킬만 설치했다면 에이전트의 새 세션에서 스킬 이름을 요청하세요. Hub도 설치했다면 [첫 연결을 확인하세요](start.md#설치하고-첫-연결-확인하기).

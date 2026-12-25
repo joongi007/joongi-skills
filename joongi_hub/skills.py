@@ -4,16 +4,17 @@ import base64
 import hashlib
 import math
 import mimetypes
+import os
 import re
 from pathlib import Path
 from urllib.parse import quote, unquote, urlparse
 
 from joongi_hub._vendor import yaml
 from joongi_hub.errors import RpcError
+from scripts.install_manager import public_file
 
 NAME_PATTERN = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 MAX_FILE_BYTES = 1024 * 1024
-IGNORED = {".git", "__pycache__", ".DS_Store"}
 
 
 class MetadataLoader(yaml.SafeLoader):
@@ -93,38 +94,87 @@ class Skills:
     def __init__(self, directory: Path):
         self.directory = directory.resolve()
 
-    def list(self):
-        if not self.directory.exists():
-            return []
+    def _metadata(self, name):
+        try:
+            fields = frontmatter(self.read_bytes(name).decode("utf-8"))
+        except UnicodeDecodeError as exc:
+            raise RpcError(-32602, "SKILL.md must be UTF-8") from exc
+        metadata = fields.get("metadata")
+        if metadata is not None and (
+            not isinstance(metadata, dict)
+            or not all(isinstance(value, str) for value in metadata.values())
+        ):
+            raise RpcError(-32602, "Agent Skills metadata must map names to strings")
+        if fields.get("name") != name or not fields.get("description"):
+            raise RpcError(-32602, "Invalid skill metadata")
+        return fields
+
+    def _files(self, name):
+        folder = self.directory / name
+        files = []
+        size = 0
+
+        def fail(error):
+            raise error
+
+        for parent, dirs, names in os.walk(folder, onerror=fail):
+            directory = Path(parent)
+            dirs[:] = [
+                d
+                for d in dirs
+                if public_file((directory / d).relative_to(folder), directory=True)
+                and not (directory / d).is_symlink()
+            ]
+            for filename in names:
+                path = directory / filename
+                if not public_file(path.relative_to(folder)):
+                    continue
+                if path.is_symlink() or not path.is_file():
+                    raise RpcError(-32602, "Skill manifests need regular files")
+                length = path.stat().st_size
+                size += length
+                if length > MAX_FILE_BYTES or len(files) >= 512 or size > 16 * 1024 * 1024:
+                    raise RpcError(-32602, "Skill file or manifest exceeds size limits")
+                files.append(path.relative_to(folder).as_posix())
+        if "SKILL.md" not in files:
+            raise RpcError(-32602, "Missing SKILL.md")
+        return sorted(files)
+
+    def list(self, warnings=None):
         result = []
-        for folder in sorted(self.directory.iterdir()):
-            entry = folder / "SKILL.md"
-            if not NAME_PATTERN.fullmatch(folder.name) or not entry.is_file():
-                continue
-            if folder.is_symlink() or entry.is_symlink():
+        try:
+            folders = sorted(self.directory.iterdir()) if self.directory.exists() else []
+        except OSError:
+            if warnings is not None:
+                warnings.append("스킬 폴더를 열 수 없습니다. 경로와 읽기 권한을 확인하세요.")
+            return result
+        for folder in folders:
+            if not NAME_PATTERN.fullmatch(folder.name):
                 continue
             try:
-                fields = frontmatter(self.read(folder.name)["content"])
-            except RpcError:
+                if folder.is_symlink() or not (folder / "SKILL.md").is_file():
+                    continue
+                fields = self._metadata(folder.name)
+                files = self._files(folder.name)
+            except (RpcError, OSError, ValueError, RuntimeError):
+                if warnings is not None:
+                    warnings.append(
+                        f"{folder.name} 스킬을 제외했습니다. "
+                        "SKILL.md의 UTF-8 인코딩과 이름, 메타데이터, 파일 형식·크기를 확인하세요."
+                    )
                 continue
-            description = fields["description"]
-            files = [
-                path.relative_to(folder).as_posix()
-                for path in sorted(folder.rglob("*"))
-                if path.is_file()
-                and not path.is_symlink()
-                and not any(part in IGNORED for part in path.relative_to(folder).parts)
-                and path.resolve().is_relative_to(folder.resolve())
-            ]
             result.append(
                 {
                     "name": folder.name,
-                    "description": description,
+                    "description": fields["description"],
                     "files": files,
                     "uri": self.uri(folder.name),
                 }
             )
         return result
+
+    def source_items(self, warnings=None):
+        return {item["name"]: (self, item["name"], "builtin", item) for item in self.list(warnings)}
 
     @staticmethod
     def uri(name, path="SKILL.md"):
@@ -133,7 +183,14 @@ class Skills:
     def read_bytes(self, name, path="SKILL.md"):
         if not isinstance(name, str) or not NAME_PATTERN.fullmatch(name):
             raise RpcError(-32602, "Invalid skill name")
-        if not isinstance(path, str) or not path or "\\" in path:
+        if (
+            not isinstance(path, str)
+            or not path
+            or "\\" in path
+            or "\x00" in path
+            or Path(path).is_absolute()
+            or ".." in path.split("/")
+        ):
             raise RpcError(-32602, "Invalid skill path")
         folder = self.directory / name
         target = folder / path
@@ -143,7 +200,7 @@ class Skills:
             or not resolved.is_relative_to(folder.resolve())
             or not folder.resolve().is_relative_to(self.directory)
             or not resolved.is_file()
-            or any(part in IGNORED for part in target.parts)
+            or not public_file(target.relative_to(folder))
         ):
             raise RpcError(-32602, "Skill file not found")
         if any(
@@ -183,7 +240,7 @@ class Skills:
             or parsed.fragment
             or "\\" in relative
             or ".." in relative.split("/")
-            or any(part in IGNORED for part in relative.split("/"))
+            or not public_file(Path(relative), directory=True)
         ):
             raise RpcError(-32602, "Invalid skill directory URI")
         folder = self.directory / name
@@ -202,7 +259,9 @@ class Skills:
             raise RpcError(-32602, "Skill directory not found")
         result = []
         for child in sorted(target.iterdir()):
-            if child.is_symlink() or child.name in IGNORED:
+            if child.is_symlink() or not public_file(
+                child.relative_to(folder), directory=child.is_dir()
+            ):
                 continue
             result.append(
                 {
@@ -217,29 +276,9 @@ class Skills:
 
     def entry(self, name):
         """Native skill entry with safe YAML and byte-exact supporting-file manifests."""
-        skill = next((item for item in self.list() if item["name"] == name), None)
-        if skill is None:
-            raise RpcError(-32602, "Unknown skill")
-        text = self.read(name)["content"]
-        fields = frontmatter(text)
-        metadata = fields.get("metadata")
-        if metadata is not None and (
-            not isinstance(metadata, dict)
-            or not all(isinstance(value, str) for value in metadata.values())
-        ):
-            raise RpcError(-32602, "Agent Skills metadata must map names to strings")
-        if fields.get("name") != name or not fields.get("description"):
-            raise RpcError(-32602, "Invalid skill metadata")
+        fields = self._metadata(name)
         resources = []
-        folder = self.directory / name
-        for path in sorted(folder.rglob("*")):
-            if not path.is_file():
-                continue
-            if path.is_symlink() or not path.resolve().is_relative_to(folder.resolve()):
-                raise RpcError(-32602, "Skill manifests cannot include symlinks")
-            relative = path.relative_to(folder).as_posix()
-            if any(part in IGNORED for part in path.relative_to(folder).parts):
-                continue
+        for relative in self._files(name):
             content = self.read_bytes(name, relative)
             resources.append(
                 {
@@ -257,6 +296,6 @@ class Skills:
         for skill in self.list():
             try:
                 entries.append(self.entry(skill["name"]))
-            except RpcError:
+            except (RpcError, OSError, ValueError, RuntimeError):
                 continue
         return entries

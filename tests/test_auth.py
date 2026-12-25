@@ -120,6 +120,63 @@ class Authentication(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.hub.auth.complete(urlencode({"state": begin["login_id"], "code": "x"}) + "&code=y")
 
+    def test_completed_login_clears_challenge_from_another_session(self):
+        observer = AuthManager(Path(self.temp.name), store=test_store(self.hub.auth.path))
+        observer.challenge(self.config, "")
+        self.authorize()
+        self.assertFalse(observer.status(self.config)["login_required"])
+
+    def test_other_process_logout_invalidates_open_logins(self):
+        auth = self.hub.auth
+        other = AuthManager(Path(self.temp.name), store=test_store(auth.path))
+        with patch.object(auth, "complete"):
+            _, callback = self.authorize()
+        self.assertTrue(auth.status(self.config)["pending"])
+        other.logout(self.config)
+        self.assertFalse(auth.status(self.config)["pending"])
+        with self.assertRaises(RpcError):
+            auth.complete(callback.query)
+        self.assertFalse(other.status(self.config)["configured"])
+        device = {**self.config, "auth": {**self.config["auth"], "type": "device_code"}}
+        pending = auth.begin(device)
+        other.logout(device)
+        with self.assertRaises(RpcError):
+            auth.poll(device, pending["login_id"])
+        self.assertFalse(other.status(device)["configured"])
+
+    def test_transient_refresh_failure_does_not_discard_credentials(self):
+        self.authorize()
+        auth = self.hub.auth
+        row = auth._record(self.config)
+        row["token"]["expires_at"] = time.time() - 10
+        auth._save(self.config, row)
+        with patch.object(auth, "_token_request", side_effect=RpcError(-32040, "timeout")):
+            with self.assertRaises(RpcError):
+                auth.headers(self.config)
+            auth.challenge(self.config, "")
+            with self.assertRaisesRegex(RpcError, "잠시 후"):
+                auth.refresh_rejected(self.config, "Bearer " + row["token"]["access_token"])
+            self.assertFalse(auth.status(self.config)["login_required"])
+        self.assertEqual(row, auth._record(self.config))
+        self.assertIn("Authorization", auth.headers(self.config))
+
+    def test_unavailable_keyring_preserves_registration_and_expiry_uses_same_margin(self):
+        self.authorize()
+        auth = self.hub.auth
+        row = auth._record(self.config)
+        row["token"].pop("refresh_token", None)
+        row["token"]["expires_at"] = int(time.time()) + 15
+        auth._save(self.config, row)
+        self.assertTrue(auth.status(self.config)["login_required"])
+        with self.assertRaises(RpcError):
+            auth.headers(self.config)
+        with (
+            patch.object(auth.store, "load", side_effect=RpcError(-32045, "locked")),
+            self.assertRaises(RpcError),
+        ):
+            self.hub.remove(self.config["id"])
+        self.assertEqual(self.hub.registry.list()[0]["id"], self.config["id"])
+
     def test_expiry_refresh_rotation_and_server_rejection_retry(self):
         self.authorize()
         epoch = self.hub.auth.consent_epoch(self.config)
@@ -213,11 +270,19 @@ class Authentication(unittest.TestCase):
         self.hub.register(config)
         path = "/api/v1/auth/protected/credentials"
         self.assertEqual(self.panel_request("POST", path, {"token": "SECRET"})[0], 403)
-        status, body = self.panel_request(
-            "POST", path, {"token": "SECRET"}, {"X-Hub-Token": self.panel.token}
-        )
+        token = {"X-Hub-Token": self.panel.token}
+        self.assertEqual(self.panel_request("POST", path, {"token": "SECRET"}, token)[0], 400)
+        server = self.hub.state()["servers"][0]
+        headers = {**token, "X-Hub-Revision": server["connection_revision"]}
+        status, body = self.panel_request("POST", path, {"token": "SECRET"}, headers)
         self.assertEqual(status, 200, body)
         self.assertNotIn(b"SECRET", body)
+        self.assertEqual(self.panel_request("POST", path, {"token": "OTHER"}, headers)[0], 400)
+        headers["X-Hub-Revision"] = self.hub.state()["servers"][0]["connection_revision"]
+        self.hub.remove("protected")
+        self.hub.register({**config, "url": config["url"] + "/new"})
+        self.assertEqual(self.panel_request("POST", path, {"token": "OLD"}, headers)[0], 400)
+        self.assertFalse(self.hub.state()["servers"][0]["auth_status"]["configured"])
 
     def test_pkce_support_and_callback_issuer_are_required(self):
         original = self.hub.auth._metadata

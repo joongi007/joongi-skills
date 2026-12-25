@@ -1,6 +1,7 @@
 """Bounded lexical catalog retrieval; optional ripgrep uses Rust's default engine."""
 
 import hashlib
+import itertools
 import json
 import math
 import re
@@ -27,7 +28,8 @@ def clean(value):
 
 def tokens(value):
     # Only these constant patterns run in Python re, never a user's pattern.
-    value = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", value)
+    # Split getVersion/v2Preview, but preserve dimension and acronym tokens like 2D/3D.
+    value = re.sub(r"([a-z]|[0-9](?=[A-Z][a-z]))([A-Z])", r"\1 \2", value)
     return re.findall(r"[^\W_]+", value.casefold(), re.UNICODE)
 
 
@@ -65,6 +67,7 @@ def parameter_text(schema):
 class Document:
     value: dict
     fields: dict
+    aliases: tuple[str, ...] = ()
 
 
 def validate(query, mode, match, limit, detail, kind, server):
@@ -166,7 +169,7 @@ def rank(
         size += sum(len(text.encode("utf-8", errors="replace")) for text in fields.values())
         if size > MAX_INDEX_BYTES or len(selected) >= 10000:
             raise RpcError(-32602, "Catalog metadata is too large; use kind/server filters")
-        selected.append(Document(value, fields))
+        selected.append(Document(value, fields, document.aliases))
     if not selected:
         return []
     normalized = clean(query).casefold()
@@ -181,8 +184,11 @@ def rank(
     ranked = []
     for index, doc in enumerate(selected):
         names = [doc.fields.get(key, "").casefold() for key in ("name", "aliases")]
-        exact = normalized and normalized in names
-        score = 1000.0 if exact else 0.0
+        exact = bool(normalized) and (
+            normalized in names or any(normalized == clean(a).casefold() for a in doc.aliases)
+        )
+        priority = 2 if exact else 0
+        score = 0.0
         if not query:
             matched = True
         elif mode == "regex":
@@ -204,6 +210,26 @@ def rank(
             matched = (all(hits) if match == "all" else any(hits)) or exact or prefix
             if prefix:
                 score += 10.0
+            elif matched and not exact and len(term_list) > 1:
+                # Several matching name/alias terms outweigh one generic word in a short name.
+                identifiers = counts[index].get("name", {})
+                aliases = counts[index].get("aliases", {})
+                matched_names = sum(t in identifiers or t in aliases for t in term_list)
+                if matched_names >= 2:
+                    score += 10.0 * min(matched_names, 4)
+            if matched and not exact and len(term_list) > 1:
+                # An exact argument identifier is stronger than its fragments in other tools.
+                schema = doc.value.get("inputSchema")
+                properties = schema.get("properties") if isinstance(schema, dict) else None
+                if (
+                    isinstance(properties, dict)
+                    and normalized in doc.fields.get("parameters", "").casefold()
+                    and any(
+                        isinstance(key, str) and clean(key).casefold() == normalized
+                        for key in itertools.islice(properties, 1000)
+                    )
+                ):
+                    priority = 1
             score += 0.2 * len(partial)
             for term in term_list:
                 inverse = math.log(
@@ -213,10 +239,18 @@ def rank(
                     count = field[term]
                     if not count:
                         continue
+                    # An alias is a lookup label. More labels must not dilute its weight.
+                    if key == "aliases":
+                        score += WEIGHTS[key] * inverse
+                        continue
                     length = sum(field.values())
                     norm = 1.2 * (0.25 + 0.75 * length / max(averages[key], 1))
                     score += WEIGHTS[key] * inverse * count * 2.2 / (count + norm)
+            if not exact:
+                score *= sum(hits) / len(hits)
         if matched:
+            # Keep the lexical order inside each tier, even when the catalog grows.
+            score = priority + score / (1.0 + score)
             value = {**doc.value, "score": round(score, 6)}
             if detail == "summary":
                 value = {

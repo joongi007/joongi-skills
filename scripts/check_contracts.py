@@ -46,6 +46,11 @@ def literals(module):
 def route_patterns(module):
     """Read path dispatch guards, preserving variable tails as {value}."""
     result = set()
+    predicates = {
+        f.name: f
+        for f in ast.walk(module)
+        if isinstance(f, ast.FunctionDef) and f.name == "mcp_path"
+    }
     for function in ast.walk(module):
         if not isinstance(function, ast.FunctionDef) or not function.name.startswith("do_"):
             continue
@@ -54,7 +59,17 @@ def route_patterns(module):
             if not isinstance(node, ast.If):
                 continue
             prefixes, suffixes, exact = [], [], []
-            for condition in ast.walk(node.test):
+            tests = list(ast.walk(node.test))
+            for call in tests.copy():
+                if (
+                    isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Attribute)
+                    and call.func.attr in predicates
+                ):
+                    for statement in predicates[call.func.attr].body:
+                        if isinstance(statement, ast.Return):
+                            tests.extend(ast.walk(statement.value))
+            for condition in tests:
                 if isinstance(condition, ast.Compare) and isinstance(
                     condition.left, (ast.Name, ast.Attribute)
                 ):

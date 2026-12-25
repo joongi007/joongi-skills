@@ -38,7 +38,7 @@ ObjectSculptSpec과 호환된다고 주장하지 않는다. 원본의 전체 for
 
 `target_stage` 이전 단계가 없거나 순서가 다르면 blocked다. components의 고유 id에 모든
 detail.component_id가 연결되어야 한다. confidence는 0~1이며 bool을 수치로 받지 않는다.
-components는 1~256개, details는 1~1024개, 전체 report는 128 KB 이하다.
+components는 1~256개, details는 1~1024개, 전체 report는 공백을 뺀 JSON을 UTF-8로 인코딩했을 때 128,000바이트 이하다. 문자열 안의 공백도 크기에 포함한다.
 마지막 단계에서는 `budget`과 `measurements` 모두에 양수 예산과 측정값을 기록한다.
 
 ```json

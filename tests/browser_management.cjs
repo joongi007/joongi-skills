@@ -62,6 +62,7 @@ async function main() {
       ['id', 'name', 'transport', 'url', 'auth', 'protocol_version', 'enabled'].includes(key),
     ),
   );
+  headers['X-Hub-Revision'] = servers.servers[0].connection_revision;
   config.policy = { allowed_tools: [], denied_tools: [] };
   assert(
     (
@@ -73,6 +74,14 @@ async function main() {
     ).ok,
   );
   const call = { name: 'protected__echo', arguments: { message: 'one-time-browser-approval' } };
+  const stale = await fetch(fixture.url + '/api/v1/call', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify(call),
+  });
+  assert.equal(stale.status, 400);
+  const fresh = await (await fetch(fixture.url + '/api/v1/state', { headers })).json();
+  headers['X-Hub-Revision'] = fresh.servers[0].connection_revision;
   const blocked = await fetch(fixture.url + '/api/v1/call', {
     method: 'POST',
     headers,
@@ -86,7 +95,12 @@ async function main() {
   }
   await page.getByRole('button', { name: '승인 요청 새로고침', exact: true }).click();
   await page.getByRole('button', { name: '이 호출 한 번 승인', exact: true }).click();
-  await page.getByText('승인됨 · 동일한 요청을 다시 실행하세요.', { exact: true }).waitFor();
+  await page
+    .getByText(
+      '승인됨 · 직접 실행했다면 같은 인수로 한 번만 다시 실행하세요. 에이전트가 요청했다면 원래 대화에서 확인하세요.',
+      { exact: true },
+    )
+    .waitFor();
   const retry = await fetch(fixture.url + '/api/v1/call', {
     method: 'POST',
     headers,
@@ -114,9 +128,21 @@ async function main() {
   assert(existsSync(join(directory, 'home/.agents/skills/usual-korean/SKILL.md')));
   await page.getByRole('button', { name: '프로젝트 범위', exact: true }).click();
   await page.getByRole('button', { name: '+ 프로젝트', exact: true }).click();
+  await page.getByLabel('ID', { exact: true }).fill('draft');
+  const original = await page.locator('#registered-projects').elementHandle();
+  await page.locator('#refresh').click();
+  await page.waitForFunction((node) => !node.isConnected, original);
+  assert.equal(await page.getByLabel('ID', { exact: true }).inputValue(), 'draft');
+  await page.locator('#project-form').getByRole('button', { name: '닫기', exact: true }).click();
+  await page.getByRole('button', { name: '+ 프로젝트', exact: true }).click();
   await page.getByLabel('ID', { exact: true }).fill('browser-project');
   await page.getByLabel('이름', { exact: true }).fill('브라우저 프로젝트');
   await page.getByLabel('프로젝트 경로', { exact: true }).fill(fixture.project);
+  const scope = page.getByLabel('이 프로젝트에서 쓸 공용 항목');
+  assert.equal(await scope.inputValue(), 'all');
+  assert(await page.getByLabel('usual-korean', { exact: true }).isChecked());
+  await scope.selectOption('none');
+  await page.locator('#project-form .setup-pick summary').click();
   await page.getByLabel('usual-korean', { exact: true }).check();
   await page.getByRole('button', { name: '범위 저장', exact: true }).click();
   await page.getByText('프로젝트 범위를 저장했습니다.', { exact: false }).waitFor();

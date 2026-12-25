@@ -6,11 +6,11 @@ import os
 import subprocess
 import sys
 import time
-import webbrowser
 from pathlib import Path
 from urllib.parse import urlsplit
 
 from joongi_hub.connections import ConnectionSettings, running
+from joongi_hub.credential_lock import CredentialLock
 from joongi_hub.errors import RpcError
 from joongi_hub.local_auth import local_token, ui_url
 from joongi_hub.runtime import process_alive
@@ -75,12 +75,11 @@ def start(directory, skills_dir, port=None, source_root=None):
     if record:
         return status(directory)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-    lock = directory / "start.lock"
-    try:
-        descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError as exc:
-        raise RpcError(-32000, "다른 시작 요청이 진행 중입니다. 상태를 확인하세요.") from exc
-    os.close(descriptor)
+    with CredentialLock(directory / "start.lock", timeout=10):
+        return _start(directory, skills_dir, port, source_root)
+
+
+def _start(directory, skills_dir, port, source_root):
     child = None
     try:
         if running(directory):
@@ -146,8 +145,6 @@ def start(directory, skills_dir, port=None, source_root=None):
             except subprocess.TimeoutExpired:
                 child.kill()
         raise
-    finally:
-        lock.unlink(missing_ok=True)
 
 
 def manage(action, directory, skills_dir, port=None):
@@ -158,9 +155,16 @@ def manage(action, directory, skills_dir, port=None):
     if action == "restart":
         current = running(directory)
         if current and port is None:
-            port = urlsplit(current["url"]).port
+            configured = ConnectionSettings(directory).get()["url"]
+            port = urlsplit(
+                current["url"]
+                if configured == current.get("configured_url", configured)
+                else configured
+            ).port
         stop(directory)
     result = start(directory, skills_dir, port)
     if action == "open":
-        result["browser_opened"] = bool(webbrowser.open(ui_url(result["url"], directory)))
+        from joongi_hub.agent_approval import open_browser
+
+        result["browser_opened"] = open_browser(ui_url(result["url"], directory))
     return result

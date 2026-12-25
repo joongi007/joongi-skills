@@ -51,7 +51,7 @@ class Session:
                             if release or until <= now:
                                 del holders[who]
                             else:
-                                holders[who] = now + TTL
+                                holders[who] = expires(row, now + TTL)
                             changed = True
                             active = True
                     if changed:
@@ -73,27 +73,58 @@ class Session:
             self.refresh(True)
 
 
-def holder(policy, project):
+def expires(row, until):
+    if row["started"] is not None:
+        return min(until, row["started"] + json.loads(row["config"])["seconds"])
+    return until
+
+
+def identity(policy, project, holders=None):
     session = current.get()
-    if session and policy.get("agent_sessions"):
-        return project["id"] + ":" + session.activate()
+    if session:
+        name = project["id"] + ":" + session.id
+        if policy.get("agent_sessions") or name in (holders or {}):
+            return name
     return project["id"]
 
 
-def attach(workspace, db, row, project, policy, new=False):
+def holder(policy, project, holders=None, *, activate=True):
+    who = identity(policy, project, holders)
+    if activate and ":" in who:
+        current.get().activate()
+    return who
+
+
+def attach(workspace, db, row, project, policy, new=False, task_id=None):
     from joongi_hub.workspace import fail
 
     key = "agent:" + row["id"]
     holders = workspace.setting(db, key)
     spec = json.loads(row["config"])
-    if row["finished"] or spec.get("keep_running") or (holders is None and not new):
+    if row["finished"]:
         return
-    who = holder(policy, project)
+    who = project["id"]
+    if not spec.get("keep_running") and (new or holders is not None):
+        who = holder(policy, project, holders)
+    tasks_key = "owner:" + row["id"]
     if ":" not in who:
         if holders is not None:
             fail("세션이 사용 중인 환경입니다. 세션 종료 후 다시 실행하세요.")
+        if new and task_id:
+            workspace.save(db, tasks_key, {"@single": task_id})
+        elif not new:
+            db.execute("DELETE FROM setting WHERE key=?", (tasks_key,))
         return
-    workspace.save(db, key, {**(holders or {}), who: time.time() + TTL})
+    # A task can release only a holder it acquired, never another caller's lease.
+    owners = {
+        k: v
+        for k, v in workspace.setting(db, tasks_key, {}).items()
+        if k in (holders or {}) and k != who
+    }
+    if task_id and who not in (holders or {}):
+        owners[who] = task_id
+    workspace.save(db, tasks_key, owners)
+    workspace.save(db, key, {**(holders or {}), who: expires(row, time.time() + TTL)})
 
 
 def reap(workspace, db, row, projects):

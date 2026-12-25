@@ -259,7 +259,9 @@ class AgentApprovals:
             "실패로 보고하거나 원래 호출을 반복하지 마세요. "
             "같은 범위의 기존 승인함에 MCP별 도구 요청을 모읍니다. "
             "서로 독립적인 요청은 계속 등록해 한 번에 검토할 수 있습니다. "
-            "hub_approval_status(wait_seconds=20)로 기다리고 approved일 때만 재시도하세요. "
+            "작업 ID가 있으면 승인 후 자동으로 이어집니다. tasks/get으로 진행 상황을 확인하세요. "
+            "동기 호출은 hub_approval_status(wait_seconds=20)로 기다리고 "
+            "approved일 때만 재시도하세요. "
             "사용자가 거절하거나 창을 닫으면 자동으로 다시 열지 마세요.",
         }
 

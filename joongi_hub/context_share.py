@@ -81,13 +81,14 @@ class ContextShare:
     def projects_for(self, source, target):
         if source == target:
             fail("서로 다른 출처와 대상 프로젝트를 지정하세요.")
-        left, right = self.projects.get(source), self.projects.get(target)
+        left, left_id = self.projects.registration(source)
+        right, right_id = self.projects.registration(target)
         if left["root"] == right["root"]:
             fail("공유 대상은 서로 다른 프로젝트 폴더여야 합니다.")
-        return left, right
+        return left, right, left_id, right_id
 
     def preview(self, source, target, relative):
-        left, right = self.projects_for(source, target)
+        left, right, left_id, right_id = self.projects_for(source, target)
         relative = Path(relative)
         if (
             len(relative.parts) != 3
@@ -114,9 +115,11 @@ class ContextShare:
         if metadata.get("status", "").casefold() == "superseded":
             fail("대체된 위키 문서는 공유할 수 없습니다.")
         sha256 = digest(body)
-        identity = digest(json.dumps([left["id"], left["root"], right["id"], right["root"], path]))[
-            :24
-        ]
+        identity = digest(
+            json.dumps(
+                [left["id"], left["root"], left_id, right["id"], right["root"], right_id, path]
+            )
+        )[:24]
         return {
             "id": identity,
             "source": source,
@@ -147,12 +150,16 @@ class ContextShare:
             result["content"] = record["content"]
         return result
 
-    def publish(self, source, target, relative, approved_digest):
+    def publish(self, source, target, relative, approved_digest, preview_id):
         with self.lock:
             record = self.preview(source, target, relative)
-            if approved_digest != record["sha256"]:
-                fail("미리 본 파일과 현재 내용이 다릅니다. 다시 검토한 뒤 공유하세요.")
-            records = [row for row in self.rows() if row["id"] != record["id"]]
+            if preview_id != record["id"] or approved_digest != record["sha256"]:
+                fail("출처, 대상 또는 문서가 바뀌었습니다. 다시 미리 본 뒤 공유하세요.")
+            records = [
+                row
+                for row in self.rows()
+                if (row["source"], row["target"], row["path"]) != (source, target, record["path"])
+            ]
             if len(records) >= 128 or sum(row["target"] == target for row in records) >= 32:
                 fail("공유 문서 한도에 도달했습니다. 사용하지 않는 공유를 먼저 철회하세요.")
             record["published_at"] = time.time()
@@ -164,6 +171,13 @@ class ContextShare:
                 fail("프로젝트 공유 저장소의 용량 한도에 도달했습니다.")
             atomic_json(self.path, result)
             return self.exposed(record)
+
+    def detach(self, project):
+        with self.lock:
+            records = self.rows()
+            rows = [r for r in records if project not in {r["source"], r["target"]}]
+            if len(records) != len(rows):
+                atomic_json(self.path, rows)
 
     def revoke(self, identity):
         with self.lock:
@@ -238,6 +252,7 @@ def register(subparsers, state_dir):
         command.add_argument("document")
         if name == "publish":
             command.add_argument("--sha256", required=True)
+            command.add_argument("--preview-id", required=True)
     commands.add_parser("revoke").add_argument("id")
     commands.add_parser("list")
 
@@ -251,7 +266,9 @@ def cli(args):
                 shares.preview(args.source, args.target, args.document), content=True
             )
         elif args.operation == "publish":
-            result = shares.publish(args.source, args.target, args.document, args.sha256)
+            result = shares.publish(
+                args.source, args.target, args.document, args.sha256, args.preview_id
+            )
         elif args.operation == "revoke":
             shares.revoke(args.id)
             result = {"revoked": args.id}

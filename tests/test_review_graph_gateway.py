@@ -70,6 +70,58 @@ class ReviewGraphGatewayTests(unittest.TestCase):
             time.sleep(0.03)
         self.fail("Build did not finish")
 
+    def test_registration_rejects_empty_python_before_overwriting_working_server(self):
+        state = self.root / "state"
+
+        def register(interpreter):
+            return subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    str(ROOT / "scripts/check_review_graph.py"),
+                    "--register",
+                    "--replace",
+                    "--python",
+                    str(interpreter),
+                    "--process-backend",
+                    "landlock",
+                    "--read-root",
+                    str(self.a),
+                    "--data-dir",
+                    str(self.root / "index"),
+                    "--state-dir",
+                    str(state),
+                ],
+                text=True,
+                capture_output=True,
+                timeout=30,
+            )
+
+        result = register(self.interpreter)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        hub = Hub(ROOT / "skills", state)
+        self.addCleanup(hub.close)
+        before = hub.registry.list()
+        self.assertEqual(before[0]["sandbox"]["graph_python"], str(self.interpreter))
+        empty = self.root / "empty"
+        venv.EnvBuilder(with_pip=False, symlinks=True).create(empty)
+        result = register(empty / "bin/python")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("code-review-graph installed", result.stderr)
+        self.assertEqual(hub.registry.list(), before)
+
+    def test_replacing_checkout_at_same_path_does_not_reuse_the_old_database(self):
+        before = self.build(self.a)
+        self.a.rename(self.root / "previous")
+        self.b.rename(self.a)
+        state = self.gateway.query("graph_project_status", {"repo_root": str(self.a)})[
+            "structuredContent"
+        ]
+        self.assertEqual(state["status"], "not_indexed")
+        self.assertNotEqual(before["data_dir"], state["data_dir"])
+        with self.assertRaises(RpcError):
+            self.gateway.query("list_graph_stats_tool", {"repo_root": str(self.a)})
+
     def test_two_repositories_keep_separate_graphs_when_calls_alternate(self):
         a, b = self.build(self.a), self.build(self.b)
         self.assertNotEqual(a["data_dir"], b["data_dir"])

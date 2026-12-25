@@ -101,6 +101,7 @@ def health(url, directory, instance=None):
         result = json.loads(body)
         if (
             not isinstance(result, dict)
+            or result.get("temporary")
             or result.get("state_id") != state_id(directory)
             or not result.get("instance")
             or (instance and result["instance"] != instance)
@@ -166,8 +167,9 @@ def agent_value(agent, connection):
     return value
 
 
-def configuration(hub, profile="global", mode=None, wsl_distribution=None):
-    settings = hub.scoped(profile).connection_settings.get()
+def configuration(hub, profile="global", mode=None, wsl_distribution=None, *, direct_http=False):
+    scope = hub.scoped(profile)
+    settings = scope.connection_settings.get()
     if mode is not None:
         if mode not in MODES:
             raise RpcError(-32602, "연결 방식을 확인하세요.")
@@ -179,6 +181,7 @@ def configuration(hub, profile="global", mode=None, wsl_distribution=None):
     )
     args = [
         "-I",
+        "-B",
         "-c",
         bootstrap,
         "stdio",
@@ -191,12 +194,14 @@ def configuration(hub, profile="global", mode=None, wsl_distribution=None):
         "--mode",
         settings["mode"],
     ]
+    if profile != "global":
+        args += ["--registration", scope.registration]
     if settings["mode"] == "hybrid":
         args += ["--fallback", settings["fallback"]]
     if settings["mode"] == "http":
         args.extend(["--url", settings["url"]])
     connection = {"command": sys.executable, "args": args}
-    if wsl_distribution:
+    if wsl_distribution is not None:
         if (
             not isinstance(wsl_distribution, str)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", wsl_distribution)
@@ -207,7 +212,7 @@ def configuration(hub, profile="global", mode=None, wsl_distribution=None):
             "command": "wsl.exe",
             "args": ["-d", wsl_distribution, "--exec", connection["command"], *args],
         }
-    if settings["mode"] == "http":
+    if settings["mode"] == "http" and direct_http:
         from joongi_hub.local_auth import token_status
 
         return {

@@ -1,6 +1,7 @@
 """Profile-local discovery choices; these preferences are not an authorization boundary."""
 
 import copy
+import hashlib
 import json
 import re
 from pathlib import Path
@@ -13,7 +14,9 @@ from joongi_hub.storage import atomic_json
 
 SOURCE_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 SERVER_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,47}$")
-SKILL_ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,199}$")
+SKILL_ID = re.compile(
+    r"^(?:[a-z0-9][a-z0-9_-]{0,199}|[a-z0-9][a-z0-9-]{0,47}__[A-Za-z0-9][A-Za-z0-9._-]{0,127})$"
+)
 RESERVED_SOURCES = {"builtin", "project"}
 MAX_SETTINGS_BYTES = 256 * 1024
 DEFAULTS = {
@@ -94,10 +97,12 @@ def _json_object(pairs):
     return result
 
 
-def _categories(value, kind, name, source):
+def _categories(value, kind, name, source, inherited=None):
     override = value["category_overrides"].get(f"{kind}:{name}")
     if override is not None:
         return list(override)
+    if inherited is not None:
+        return list(inherited)
     if kind in ("server", "tool"):
         return ["tools"]
     if source:
@@ -184,13 +189,49 @@ class CatalogPreferences:
         with self.lock:
             return self._read()
 
-    def update(self, patch):
-        if not isinstance(patch, dict) or set(patch) - set(DEFAULTS):
+    @staticmethod
+    def revision(value):
+        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+    def _check_revision(self, value, revision):
+        if revision is not None and revision != self.revision(value):
+            _bad("검색 설정이 바뀌었습니다. 변경 취소·다시 읽기로 최신 설정을 확인하세요.")
+
+    @staticmethod
+    def _merge_sources(current, patch):
+        # MCP status omits local paths, so an agent cannot safely replace the entire list.
+        updates = patch.pop("sources", [])
+        remove = _items(patch.pop("remove_sources", []), pattern=SOURCE_ID, maximum=32)
+        if not isinstance(updates, list) or len(updates) > 32:
+            _bad("출처는 최대 32개까지 등록할 수 있습니다.")
+        sources = {s["id"]: s for s in current}
+        if not set(remove).issubset(sources):
+            _bad("제거할 출처 ID를 확인하세요.")
+        seen = set(remove)
+        for change in updates:
+            if not isinstance(change, dict) or not isinstance(change.get("id"), str):
+                _bad("출처 ID를 확인하세요.")
+            identity = change["id"]
+            if identity in seen:
+                _bad("같은 출처 ID를 한 번에 여러 번 변경할 수 없습니다.")
+            seen.add(identity)
+            updated = {**sources.get(identity, {}), **change}
+            if "category" in change and change["category"] is None:
+                updated.pop("category")
+            sources[identity] = updated
+        patch["sources"] = [item for key, item in sources.items() if key not in remove]
+
+    def update(self, patch, *, revision=None, merge_sources=False):
+        allowed = set(DEFAULTS) | ({"remove_sources"} if merge_sources else set())
+        if not isinstance(patch, dict) or set(patch) - allowed:
             _bad()
         safe_path(self.path)
         with self.lock:
             value = self._read()
+            self._check_revision(value, revision)
             patch = copy.deepcopy(patch)
+            if merge_sources and ("sources" in patch or "remove_sources" in patch):
+                self._merge_sources(value["sources"], patch)
             if "disabled" in patch:
                 disabled = patch.pop("disabled")
                 if not isinstance(disabled, dict) or set(disabled) - set(DEFAULTS["disabled"]):
@@ -201,22 +242,40 @@ class CatalogPreferences:
             atomic_json(self.path, value)
             return copy.deepcopy(value)
 
-    def reset(self):
+    def reset(self, *, revision=None):
         """Explicit recovery also replaces a corrupt regular file, never a symlink."""
         safe_path(self.path)
         with self.lock:
+            if revision is not None:
+                self._check_revision(self._read(), revision)
             value = copy.deepcopy(DEFAULTS)
             atomic_json(self.path, value)
             return value
+
+    def snapshot(self):
+        return Selection(self.get())
 
     def sources(self):
         return copy.deepcopy(self.get()["sources"])
 
     def categories(self, kind, name, source=None):
-        return _categories(self.get(), kind, name, source)
+        return self.snapshot().categories(kind, name, source)
 
-    def allows(self, kind, name, server=None, source=None, categories=()):
-        value = self.get()
+    def allows(self, kind, name, server=None, source=None, categories=None):
+        return self.snapshot().allows(kind, name, server, source, categories)
+
+
+class Selection:
+    """Resolve each inventory against one consistent preference file."""
+
+    def __init__(self, value):
+        self.value = value
+
+    def categories(self, kind, name, source=None, *, inherited=None):
+        return _categories(self.value, kind, name, source, inherited)
+
+    def allows(self, kind, name, server=None, source=None, categories=None):
+        value = self.value
         disabled = value["disabled"]
         if source in disabled["source"]:
             return False
@@ -233,5 +292,5 @@ class CatalogPreferences:
             return False
         if kind == "skill" and name in disabled["skill"]:
             return False
-        selected = categories or _categories(value, kind, name, source)
+        selected = _categories(value, kind, name, source) if categories is None else categories
         return not set(selected).intersection(disabled["category"])

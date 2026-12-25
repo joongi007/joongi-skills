@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
 from joongi_hub.errors import RpcError
+from joongi_hub.runtime import process_alive
 
 
 def validate_policy(value):
@@ -31,7 +32,8 @@ def validate_policy(value):
 
 
 class ToolPolicy:
-    def __init__(self, directory):
+    def __init__(self, directory, tasks=None):
+        self.tasks = tasks
         self.review_key = secrets.token_bytes(32)
         self.path = Path(directory) / "approvals.sqlite3"
         self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -52,12 +54,33 @@ class ToolPolicy:
                 "(id INTEGER PRIMARY KEY CHECK(id=1), owner TEXT, expires REAL)"
             )
         os.chmod(self.path, 0o600)
+        if tasks is not None:
+            with self.db() as db:
+                self.prune_inactive(db)
 
     @contextlib.contextmanager
     def db(self):
         with contextlib.closing(sqlite3.connect(self.path, timeout=10)) as db:
             with db:
                 yield db
+
+    def active(self, entry):
+        if not self.tasks or "task_id" not in entry:
+            return True
+        try:
+            task = self.tasks.get(entry["task_id"])
+        except RpcError:
+            return False
+        return task["status"] in {"working", "input_required"} and process_alive(
+            task.get("executorPid")
+        )
+
+    def prune_inactive(self, db):
+        for identity, payload in db.execute(
+            "SELECT id,payload FROM approvals WHERE status!='denied'"
+        ).fetchall():
+            if not self.active(json.loads(payload)):
+                db.execute("DELETE FROM approvals WHERE id=?", (identity,))
 
     @staticmethod
     def binding(config, tool, auth_epoch=""):
@@ -101,7 +124,8 @@ class ToolPolicy:
                 r"(?:^|[-_.])(get|read|search|list|fetch|lookup)(?:$|[-_.])", name, re.I
             )
             or re.search(
-                r"delete|write|send|update|execute|shell|admin|password|credential|secret|token|payment|export",
+                r"delete|write|send|update|execute|shell|admin|password|credential|secret|token|payment|export"
+                r"|(?:^|[-_.])(?:create|set|replace|publish|remove|insert|edit|add|move|patch|upload|grant|revoke|post|run|invoke|modify|reset|drop|save|apply|share|deploy|approve|import)(?:$|[-_.])",
                 name,
                 re.I,
             )
@@ -133,7 +157,7 @@ class ToolPolicy:
                     raise RpcError(-32602, "자동 허용 대상이 변경됐거나 읽기 전용이 아닙니다.")
                 tool = candidates[0]
                 db.execute(
-                    "INSERT OR IGNORE INTO grants VALUES (?,?,?,?,?,?,?)",
+                    "INSERT OR REPLACE INTO grants VALUES (?,?,?,?,?,?,?)",
                     (
                         secrets.token_hex(20),
                         config["id"],
@@ -146,17 +170,29 @@ class ToolPolicy:
                 )
         return {"ok": True}
 
-    def authorize(self, config, tool, arguments, continuation=None, auth_epoch=""):
+    def authorize(
+        self,
+        config,
+        tool,
+        arguments,
+        continuation=None,
+        auth_epoch="",
+        task_id=None,
+        expected_approval=None,
+    ):
         policy = config.get("policy", {})
         name = tool["name"]
         if name in policy.get("denied_tools", []) or "*" in policy.get("denied_tools", []):
             raise RpcError(-32043, "이 도구는 로컬 정책으로 차단되어 있습니다.")
-        if name in policy.get("allowed_tools", []) or "*" in policy.get("allowed_tools", []):
+        if expected_approval is None and (
+            name in policy.get("allowed_tools", []) or "*" in policy.get("allowed_tools", [])
+        ):
             return
         # A local command without credentials already executes as this OS user.
         # Remote services and credentialed commands require explicit local consent.
         if (
-            config.get("auth", {}).get("type", "none") == "none"
+            expected_approval is None
+            and config.get("auth", {}).get("type", "none") == "none"
             and not config.get("env")
             and not config.get("headers")
             and "policy" not in config
@@ -170,6 +206,8 @@ class ToolPolicy:
             "arguments": arguments,
             "continuation": continuation or {},
         }
+        if task_id:
+            payload["task_id"] = task_id
         if len(json.dumps(payload, ensure_ascii=False).encode()) > 16384:
             raise RpcError(
                 -32043,
@@ -186,7 +224,30 @@ class ToolPolicy:
         now = time.time()
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("DELETE FROM approvals WHERE expires < ?", (now,))
+            # Refusals apply to the same arguments across sync and task calls.
+            for (encoded,) in db.execute(
+                "SELECT payload FROM approvals WHERE status='denied' AND expires>?", (now,)
+            ):
+                rejected = json.loads(encoded)
+                if all(
+                    rejected.get(key) == payload.get(key)
+                    for key in ("server", "binding", "tool", "arguments", "continuation")
+                ):
+                    raise RpcError(-32043, "사용자가 이 호출을 거절했습니다.", {"status": "denied"})
+            if expected_approval is not None:
+                consumed = db.execute(
+                    "DELETE FROM approvals WHERE id=? AND identity=? "
+                    "AND status='approved' AND expires>?",
+                    (expected_approval, identity, time.time()),
+                )
+                if consumed.rowcount != 1:
+                    raise RpcError(
+                        -32043,
+                        "승인 대상이 변경됐거나 승인이 더 이상 유효하지 않습니다. "
+                        "요청을 다시 확인하세요.",
+                    )
+                return
+            db.execute("DELETE FROM approvals WHERE expires <= ?", (now,))
             db.execute("DELETE FROM grants WHERE expires IS NOT NULL AND expires<=?", (now,))
             obsolete = {
                 row[0]
@@ -205,11 +266,6 @@ class ToolPolicy:
                 "DELETE FROM grants WHERE server=? AND tool=? AND binding!=?",
                 (config["id"], name, binding),
             )
-            denied = db.execute(
-                "SELECT id FROM approvals WHERE identity=? AND status='denied'", (identity,)
-            ).fetchone()
-            if denied:
-                raise RpcError(-32043, "사용자가 이 호출을 거절했습니다.", {"status": "denied"})
             grant = db.execute(
                 "SELECT scope FROM grants WHERE server=? AND tool=? AND binding=?",
                 (config["id"], name, binding),
@@ -246,7 +302,12 @@ class ToolPolicy:
                         (json.dumps(stored, ensure_ascii=False), request_id),
                     )
             else:
-                if db.execute("SELECT count(*) FROM approvals").fetchone()[0] >= 32:
+                if (
+                    db.execute("SELECT count(*) FROM approvals WHERE status='pending'").fetchone()[
+                        0
+                    ]
+                    >= 32
+                ):
                     raise RpcError(
                         -32043, "보류 중인 승인이 너무 많습니다. 관리 화면에서 정리하세요."
                     )
@@ -280,6 +341,7 @@ class ToolPolicy:
     def list(self):
         with self.db() as db:
             db.execute("DELETE FROM approvals WHERE expires < ?", (time.time(),))
+            self.prune_inactive(db)
             return [
                 {"id": row[0], **json.loads(row[1]), "status": row[2], "expires_at": row[3]}
                 for row in db.execute(
@@ -302,7 +364,12 @@ class ToolPolicy:
             row = db.execute(
                 "SELECT status,expires,payload FROM approvals WHERE id=?", (identity,)
             ).fetchone()
-            if not row or row[0] != "pending" or row[1] < time.time():
+            if (
+                not row
+                or row[0] != "pending"
+                or row[1] <= time.time()
+                or not self.active(json.loads(row[2]))
+            ):
                 raise RpcError(-32043, "승인 요청이 만료되었거나 이미 처리됐습니다.")
             if approve and scope != "once":
                 payload = json.loads(row[2])
@@ -343,7 +410,11 @@ class ToolPolicy:
             row = db.execute(
                 "SELECT payload,status,expires FROM approvals WHERE id=?", (request_id,)
             ).fetchone()
-        if not row or row[2] <= time.time():
+        if (
+            not row
+            or row[2] <= time.time()
+            or (row[1] != "denied" and not self.active(json.loads(row[0])))
+        ):
             return {"approval_id": request_id, "status": "unavailable"}
         return {
             **json.loads(row[0]),
@@ -385,6 +456,15 @@ class ToolPolicy:
                 db.execute("DELETE FROM grants WHERE id=?", (identity,))
         return {"revoked": bool(row)}
 
+    def withdraw_task(self, task_id):
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for request_id, encoded in db.execute(
+                "SELECT id,payload FROM approvals WHERE status!='denied'"
+            ).fetchall():
+                if json.loads(encoded).get("task_id") == task_id:
+                    db.execute("DELETE FROM approvals WHERE id=?", (request_id,))
+
     def revoke_server(self, server):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -406,9 +486,14 @@ class ToolPolicy:
             db.execute("BEGIN IMMEDIATE")
             for identity in identities:
                 row = db.execute(
-                    "SELECT status,expires FROM approvals WHERE id=?", (identity,)
+                    "SELECT status,expires,payload FROM approvals WHERE id=?", (identity,)
                 ).fetchone()
-                if not row or row[0] != "pending" or row[1] <= time.time():
+                if (
+                    not row
+                    or row[0] != "pending"
+                    or row[1] <= time.time()
+                    or not self.active(json.loads(row[2]))
+                ):
                     raise RpcError(-32043, "요청 상태가 바뀌었습니다. 새 목록을 확인하세요.")
             for identity in identities:
                 db.execute(

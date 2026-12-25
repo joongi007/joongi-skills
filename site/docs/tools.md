@@ -1,6 +1,6 @@
 # MCP 목록
 
-**Joongi Hub를 설치하면 `joongi-hub` MCP와 기본 도구 29개를 쓸 수 있습니다.** 코드 그래프와 브라우저는 필요할 때 준비하고, Notion 같은 외부 서비스는 직접 등록합니다.
+**Joongi Hub를 설치하면 `joongi-hub` MCP와 기본 도구 30개를 쓸 수 있습니다.** 코드 그래프와 브라우저는 필요할 때 준비하고, Notion 같은 외부 서비스는 직접 등록합니다.
 
 - [분야별 도구 검색과 추천 예시](toolkits.md)
 - [기본 Hub 도구](#설치하면-바로-쓰는-hub-도구)
@@ -39,23 +39,37 @@
 | [격리 Playwright](browser.md#격리-playwright) | Linux 또는 WSL에서 Docker와 허용 사이트를 설정합니다. 개인 프로필과 분리된 Chromium에서 웹을 조작합니다. |
 | [개인 Windows Edge](browser.md#개인-windows-edge) | Windows Python과 Playwright 확장을 준비합니다. 기존 Edge 프로필의 로그인 권한으로 승인한 탭에서 작업합니다. |
 
+### 코드 그래프를 쓰기 전에
+
+아래 두 등록 명령은 Linux·WSL에서 실행합니다. `--register`는 임시 Hub에서 연결을 확인한 뒤 공용 범위에 저장합니다. 프로젝트도 쓰게 하려면 **프로젝트 범위 → 설정 → 가져올 공용 MCP**에서 그래프를 선택해 저장하세요.
+
 ### Python 코드 그래프 등록
 
-클론한 Joongi Skills 저장소에서 아래 명령을 실행하면 관리 화면에 입력할 설정이 나옵니다. `/path/to/project`에는 분석할 Python 프로젝트의 경로를 넣습니다.
+클론한 Joongi Skills 저장소에서 아래 명령을 실행합니다. `/path/to/project`에는 분석할 Python 프로젝트의 경로를 넣으세요. 실행 전 설정만 보려면 `--register` 대신 `--print-config`를 사용합니다. 일반 사용자로 실행할 때 Landlock ABI 6 이상과 libseccomp가 있으면 Docker 없이 사용할 수 있습니다. 이 조건을 충족하지 않거나 클론이나 분석 대상이 WSL의 Windows 드라이브(`/mnt/c/` 등)에 있으면 Docker가 필요합니다. 먼저 `joongi-hub sandbox --prepare`를 실행하세요.
 
 ```bash
-python3 scripts/check_code_graph.py --target /path/to/project --print-config
+python3 scripts/check_code_graph.py --target /path/to/project --register
 ```
 
 등록하고 연결하면 `graph_status`, `graph_index`, `graph_symbols`, `graph_context`, `graph_callers`, `graph_callees`, `graph_impact`를 검색할 수 있습니다.
 
 ### Code Review Graph
 
-[Code Review Graph](https://github.com/tirth8205/code-review-graph)의 설치 안내를 따르고, 분석할 저장소마다 시작 경로와 인덱스를 정해 Hub에 등록합니다.
+[Code Review Graph](https://github.com/tirth8205/code-review-graph)를 별도 Python 환경에 설치한 뒤 아래와 같이 등록합니다. 기본 격리 방식은 Docker입니다. `--python`은 패키지를 설치한 환경을 가리켜야 합니다.
+
+```bash
+joongi-hub sandbox --prepare
+python3 scripts/check_review_graph.py --python /path/to/venv/bin/python \
+  --read-root /path/to/project --register
+```
+
+다른 저장소도 허용하려면 `--read-root`를 반복하세요. 연결하면 분석 도구 7개와 프로젝트별 상태·색인 도구 2개가 표시됩니다. 에이전트가 호출할 때마다 `repo_root`로 분석할 저장소를 지정합니다. [등록과 색인 관리](https://github.com/joongi007/joongi-skills/blob/main/docs/operations/04-code-review-graph.md#공용-연결-설치)
 
 ## Hub 도구 상세
 
-도구 설명을 줄이려면 **검색 설정 → 클라이언트 도구 노출 → 간소화**를 저장하고 에이전트를 다시 연결하세요. 기본 목록에는 검색·상세·스킬 조회·호출·서버 목록·연결·자원 확인 7개를 표시합니다. 프로젝트 실행 도구와 외부 Apps·Tasks는 조건에 따라 추가됩니다. 다른 기능은 검색해서 호출할 수 있습니다.
+도구 설명을 줄이려면 **검색 설정 → 클라이언트 도구 목록 → 노출 방식 → 간소화**를 고르고 **검색 설정 저장**을 누른 뒤 에이전트를 다시 연결하세요. 기본 목록에는 검색·상세·스킬 조회·호출·서버 목록·연결·자원 확인 7개를 표시합니다. 프로젝트 실행 도구와 외부 Apps·Tasks는 조건에 따라 추가됩니다. 다른 기능은 검색해서 호출할 수 있습니다.
+
+에이전트에게 “다른 출처는 그대로 두고 회사 스킬 폴더를 추가해 줘”라고 요청할 수도 있습니다. 에이전트가 설정을 바꾼 사이에 웹에서 저장하면 이전 설정으로 덮어쓰지 않도록 중단됩니다. **변경 취소·다시 읽기**를 누르고 최신 상태에서 다시 선택하세요.
 
 - **검색과 호출**\
   스킬·서버·도구를 찾고, 상세 설명과 입력을 확인한 뒤 호출합니다. 검색어를 비우면 결과 한도 안에서 종류별로 먼저 한 개씩 보여 줍니다.\
@@ -69,6 +83,9 @@ python3 scripts/check_code_graph.py --target /path/to/project --print-config
 - **개발용 키 관리**\
   [비밀 관리](secrets.md)에서 프로젝트별 입력을 요청하고, 승인된 검사를 실행하거나 권한을 반납합니다.\
   `hub_secret`
+- **프로젝트 등록과 첫 실행**\
+  [한 번에 등록하고 실행하기](start.md#프로젝트를-한-번에-등록하고-실행하기)에서 실행 명령, 키 출처와 비용을 검토합니다. 미리보기나 등록만 요청할 수도 있습니다.\
+  `hub_project_setup`
 - **프로젝트 환경**\
   [개발 서버 실행](secrets.md)에서 필요한 변수 이름을 확인하고 일괄 입력을 요청하거나 승인된 구성을 시작하고 중지합니다.\
   `hub_environment`

@@ -523,16 +523,17 @@ body {
   }
   .document-body :is(th, td) {
     min-width: 0;
-    padding: 10px 6px;
-    font-size: 0.86rem;
+    padding: 10px;
+    font-size: 0.9rem;
     word-break: keep-all;
     overflow-wrap: anywhere;
   }
-  .document-body th:first-child:not(:has(+ th:last-child)) {
-    width: 29%;
-  }
-  .document-body table {
+  .document-body table:not(:has(th:nth-child(3))) {
+    table-layout: fixed;
     width: 100%;
+  }
+  .document-body table:not(:has(th:nth-child(3))) th:first-child {
+    width: 38%;
   }
 }
 .docs-header,
@@ -548,6 +549,10 @@ body {
 }
 .document-body :is(p, li, td) {
   text-wrap: pretty;
+}
+.document-sections :is(p, li) > code {
+  display: inline-block;
+  max-width: 100%;
 }
 .document-body td {
   overflow-wrap: anywhere;
@@ -664,6 +669,49 @@ body {
 .document-body .table-scroll {
   border: 1px solid var(--line);
   border-radius: 12px;
+}
+@media (max-width: 540px) {
+  .document-body table:has(th:nth-child(3)) {
+    display: block;
+  }
+  .document-body table:has(th:nth-child(3)) thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .document-body table:has(th:nth-child(3)) :is(tbody, tr, td) {
+    display: block;
+  }
+  .document-body table:has(th:nth-child(3)) tbody tr {
+    padding: 14px;
+    border-top: 1px solid var(--line);
+  }
+  .document-body table:has(th:nth-child(3)) tbody tr:first-child {
+    border-top: 0;
+  }
+  .document-body table:has(th:nth-child(3)) td {
+    border: 0;
+    padding: 0;
+    line-height: 1.6;
+  }
+  .document-body table:has(th:nth-child(3)) td + td {
+    margin-top: 10px;
+  }
+  .document-body table:has(th:nth-child(3)) td:first-child {
+    font-size: 1rem;
+    font-weight: 650;
+  }
+  .document-body table:has(th:nth-child(3)) td::before {
+    content: attr(data-column);
+    content: attr(data-column) / '';
+    display: block;
+    color: var(--quiet);
+    font-size: 0.8125rem;
+    font-weight: 500;
+    margin-bottom: 2px;
+  }
 }
 .document-body tr:last-child td {
   border-bottom: 0;

@@ -88,6 +88,60 @@ def modern(method, params):
 class CatalogBoundaries(unittest.TestCase):
     setUp = hub_fixtures.HubTest.setUp
 
+    def test_app_only_actions_are_not_model_search_results(self):
+        client = seed(self.hub)
+        client.tools = [
+            *client.tools,
+            {
+                "name": "private_form",
+                "inputSchema": {"type": "object"},
+                "_meta": {"ui": {"visibility": ["app"]}},
+            },
+        ]
+        self.assertEqual(self.hub.search("private_form", kind="tool", match="all"), [])
+        with self.assertRaises(RpcError):
+            self.hub.catalog_item("tool", "fixture__private_form")
+        with self.assertRaises(RpcError):
+            self.hub.invoke("hub_call", {"name": "fixture__private_form", "arguments": {}})
+        result = self.hub.rpc(
+            modern("tools/call", {"name": "fixture__private_form", "arguments": {}}), {}
+        )
+        self.assertIn("result", result)
+        self.assertEqual(client.request.call_count, 1)
+
+    def test_task_augmentation_checks_actual_definition_in_search_and_compact(self):
+        client = seed(self.hub)
+        client.tools = [
+            {**t, "execution": {"taskSupport": "forbidden"}} if t["name"] == "ordinary" else t
+            for t in client.tools
+        ]
+        for exposure in ("search-first", "compact"):
+            self.hub.configure_catalog({"exposure": exposure})
+            for direct in (True, False):
+                for short, task in (("ordinary", True), ("work", False)):
+                    name = "fixture__" + short
+                    params = (
+                        {"name": name, "arguments": {}}
+                        if direct
+                        else {"name": "hub_call", "arguments": {"name": name, "arguments": {}}}
+                    )
+                    if task:
+                        params["task"] = {}
+                    answer = self.hub.rpc(
+                        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params},
+                        {"ready": True, "version": "2025-11-25"},
+                    )
+                    self.assertEqual(answer["error"]["code"], -32602)
+        client.request.assert_not_called()
+
+    def test_live_connection_drops_changed_or_removed_cached_tools(self):
+        client = seed(self.hub)
+        self.assertTrue(self.hub.search("ordinary"))
+        self.hub.registry.put({**client.config, "enabled": False})
+        self.assertFalse(self.hub.search("ordinary"))
+        self.assertNotIn("fixture__app", [t["name"] for t in self.hub.tools()])
+        self.assertNotIn("fixture", self.hub.clients)
+
     def test_compact_preserves_app_task_and_hidden_schema(self):
         seed(self.hub)
         self.hub.configure_catalog({"exposure": "compact"})
@@ -181,6 +235,92 @@ class CatalogBoundaries(unittest.TestCase):
         with self.assertRaises(RpcError):
             child.skills.read("company__same-guide")
 
+    def test_compact_search_can_route_settings_and_usage_in_korean(self):
+        self.hub.configure_catalog({"exposure": "compact"})
+        for query, tool in [
+            ("검색 설정", "hub_catalog_status"),
+            ("검색 설정 변경", "hub_catalog_configure"),
+            ("Hub 설정 화면 열기", "hub_open_settings"),
+            ("MCP 등록", "hub_open_settings"),
+            ("허브 업데이트", "hub_update"),
+            ("키 등록 여부", "hub_secret"),
+            ("도구 추천", "development-workflows"),
+            ("Hub 업데이트", "hub_update"),
+            ("스킬 업데이트", "hub_skills_plan"),
+            ("통계", "hub_catalog_usage"),
+            ("사용 통계", "hub_catalog_usage"),
+            ("사용 통계 삭제", "hub_catalog_usage_reset"),
+            ("검색 설정 초기화", "hub_catalog_reset"),
+        ]:
+            with self.subTest(query=query):
+                self.assertEqual(self.hub.search(query)[0]["name"], tool)
+        self.assertEqual(self.hub.search("unknown__environment"), [])
+
+    def test_valid_extended_source_identifiers_work_for_projects(self):
+        folder = skill_root(self.directory / "company")
+        ids = ["company-", "corp--new"]
+        self.hub.configure_catalog({"sources": [{"id": i, "path": str(folder)} for i in ids]})
+        names = [i + "__same-guide" for i in ids]
+        self.hub.projects.put({"id": "one", "root": str(self.directory), "common_skills": names})
+        self.assertEqual([s["name"] for s in self.hub.scoped("one").skills.list()], names)
+
+    def test_inherited_categories_follow_common_source_and_local_overrides(self):
+        folder = skill_root(self.directory / "company")
+        name = "company__same-guide"
+        self.hub.configure_catalog(
+            {"sources": [{"id": "company", "path": str(folder), "category": "design"}]}
+        )
+        self.hub.projects.put({"id": "one", "root": str(self.directory), "common_skills": [name]})
+        child = self.hub.scoped("one")
+        (item,) = child.skills.list()
+        self.assertEqual(item["categories"], ["design"])
+        self.assertTrue(child.search(name))
+        child.configure_catalog({"disabled": {"category": ["design"]}})
+        self.assertFalse(child.search(name))
+        self.assertFalse(child.skills.inventory()[0]["search_enabled"])
+        self.assertFalse(child.skills.entries())
+        with self.assertRaises(RpcError):
+            child.read_resource(item["uri"])
+        with self.assertRaises(RpcError):
+            child.read_skill(name)
+        self.hub.configure_catalog({"category_overrides": {"skill:" + name: ["documentation"]}})
+        self.assertTrue(child.search(name))
+        child.configure_catalog({"category_overrides": {"skill:" + name: ["design"]}})
+        self.assertFalse(child.search(name))
+        child.configure_catalog(reset=True)
+        self.assertTrue(child.read_skill(name))
+        self.hub.configure_catalog({"disabled": {"category": ["documentation"]}})
+        self.assertFalse(child.search(name))
+
+    def test_common_server_and_remote_skill_keep_categories_in_project(self):
+        client = seed(self.hub)
+        name = "fixture__example"
+        self.hub.configure_catalog(
+            {"category_overrides": {"server:fixture": ["development"], "skill:" + name: ["design"]}}
+        )
+        self.hub.projects.put(
+            {"id": "one", "root": str(self.directory), "common_servers": ["fixture"]}
+        )
+        child = self.hub.scoped("one")
+        client.config = child.registry.list()[0]
+        child.clients["fixture"] = client
+        entry = {"uri": "skill://example/SKILL.md", "frontmatter": {"name": "example"}}
+        client.skill_entries = [entry]
+        child.configure_catalog({"disabled": {"category": ["tools", "design"]}})
+        inventory = child.catalog_settings()["inventory"]
+        self.assertEqual(inventory["servers"][0]["categories"], ["development"])
+        self.assertTrue(inventory["servers"][0]["search_enabled"])
+        self.assertEqual(inventory["skills"][0]["categories"], ["design"])
+        self.assertFalse(child.remote_skill_enabled("fixture", entry))
+        child.configure_catalog({"disabled": {"category": ["tools"]}})
+        self.assertTrue(child.remote_skill_enabled("fixture", entry))
+        child.configure_catalog({"disabled": {"category": ["development"]}})
+        self.assertFalse(child.catalog_server_enabled(client.config))
+        self.assertFalse(child.remote_skill_enabled("fixture", entry))
+        self.hub.configure_catalog({"disabled": {"server": ["fixture"]}})
+        child.configure_catalog(reset=True)
+        self.assertFalse(child.catalog_server_enabled(client.config))
+
     def test_disabling_skill_or_category_hides_all_local_read_paths_and_reset_restores(self):
         identity = "applying-design-systems"
         self.hub.configure_catalog({"disabled": {"category": ["design"]}})
@@ -197,6 +337,72 @@ class CatalogBoundaries(unittest.TestCase):
                 operation()
         self.hub.configure_catalog(reset=True)
         self.assertTrue(self.hub.search(identity))
+
+    def test_builtin_names_resolve_in_every_exposure_without_remote_calls(self):
+        client = seed(self.hub)
+        client.tools = [
+            *client.tools,
+            {"name": "hub_list_servers", "inputSchema": {"type": "object"}},
+        ]
+        for mode in ("compact", "search-first", "all-native"):
+            self.hub.configure_catalog({"exposure": mode})
+            for query, expected in (
+                ("MCP 등록 여부", "hub_list_servers"),
+                ("MCP 등록", "hub_open_settings"),
+                ("키 등록 여부", "hub_secret"),
+            ):
+                with self.subTest(mode=mode, query=query):
+                    self.assertEqual(self.hub.search(query, kind="tool")[0]["name"], expected)
+            for spelling in (" HUB_LIST_SERVERS ", "ｈｕｂ＿ｌｉｓｔ＿ｓｅｒｖｅｒｓ"):
+                for match_mode in ("keyword", "literal"):
+                    self.assertEqual(
+                        self.hub.search(spelling, mode=match_mode)[0]["name"], "hub_list_servers"
+                    )
+            self.assertEqual(
+                self.hub.search("hub_list_servers", server="fixture")[0]["name"],
+                "fixture__hub_list_servers",
+            )
+            for name in (
+                "hub_list_servers",
+                "hub_search",
+                "hub_3d_review",
+                "hub_catalog_configure",
+            ):
+                self.assertEqual([item["name"] for item in self.hub.search(name)], [name])
+                self.assertIn("inputSchema", self.hub.catalog_item("tool", name))
+            self.assertEqual(self.hub.search("hub_not_a_real_action"), [])
+        client.request.assert_not_called()
+
+    def test_remote_skill_only_reads_listed_paths_and_verifies_content(self):
+        client = seed(self.hub)
+        name = "fixture__example"
+        uri = "skill://example/references/a%20b.md"
+        raw = "참조 문서".encode()
+        client.skill_entries = [
+            {
+                "uri": "skill://example/SKILL.md",
+                "frontmatter": {"name": "example"},
+                "resources": [
+                    {
+                        "uri": uri,
+                        "size": len(raw),
+                        "digest": "sha256:" + hashlib.sha256(raw).hexdigest(),
+                    }
+                ],
+            }
+        ]
+        client.request.return_value = {"contents": [{"uri": uri, "text": raw.decode()}]}
+        self.assertEqual(
+            self.hub.catalog_item("skill", name)["files"], ["SKILL.md", "references/a b.md"]
+        )
+        self.assertEqual(self.hub.read_skill(name, "references/a b.md")["content"], raw.decode())
+        self.assertEqual(client.request.call_count, 1)
+        with self.assertRaises(RpcError):
+            self.hub.read_skill(name, "../other/SKILL.md")
+        self.hub.configure_catalog({"disabled": {"skill": [name]}})
+        with self.assertRaises(RpcError):
+            self.hub.read_skill(name, "references/a b.md")
+        self.assertEqual(client.request.call_count, 1)
 
     def test_remote_disabled_skill_cannot_be_read_by_saved_resource_or_native_uri(self):
         client = seed(self.hub)
@@ -227,6 +433,45 @@ class CatalogBoundaries(unittest.TestCase):
                 self.assertIn("error", response)
         self.assertEqual(client.request.call_count, 0)
 
+    def test_common_skill_source_and_project_mcp_cannot_shadow_each_other(self):
+        pack = skill_root(self.directory / "pack")
+        self.hub.configure_catalog({"sources": [{"id": "fixture", "path": str(pack)}]})
+        project = {"id": "project", "root": str(self.directory)}
+        self.hub.projects.put(project)
+        child = self.hub.scoped("project")
+        server = seed(child)
+        server.skill_entries = [
+            {"frontmatter": {"name": "same-guide"}, "uri": "skill://same-guide/SKILL.md"}
+        ]
+        name = "fixture__same-guide"
+        self.hub.projects.put({**project, "common_skills": [name]})
+        child = self.hub.scoped("project")
+        self.assertEqual(len(child.search(name, kind="skill")), 1)
+        self.assertIn("Company guidance", child.read_skill(name)["content"])
+        self.assertTrue(child.catalog_settings()["inventory"]["warnings"])
+        server.request.assert_not_called()
+        child.remove("fixture")
+        with self.assertRaises(RpcError):
+            seed(child)
+
+    def test_remote_read_stops_if_selection_changes_before_response(self):
+        client = seed(self.hub)
+        name = "fixture__Legal.Docs"
+        uri = "skill://Legal.Docs/SKILL.md"
+        client.skill_entries = [{"frontmatter": {"name": "Legal.Docs"}, "uri": uri}]
+
+        def change(*_args):
+            self.hub.configure_catalog({"disabled": {"skill": [name]}})
+            return {"contents": [{"uri": uri, "text": "old"}]}
+
+        client.request.side_effect = change
+        self.assertEqual(self.hub.search(name)[0]["name"], name)
+        with self.assertRaises(RpcError):
+            self.hub.read_skill(name)
+        with self.assertRaises(RpcError):
+            self.hub.catalog_item("skill", name)
+        self.assertEqual(client.request.call_count, 1)
+
     def test_namespace_collisions_rejected_in_both_registration_orders(self):
         seed(self.hub)
         root = skill_root(self.directory / "external")
@@ -235,6 +480,35 @@ class CatalogBoundaries(unittest.TestCase):
         self.hub.configure_catalog({"sources": [{"id": "company", "path": str(root)}]})
         with self.assertRaises(RpcError):
             self.hub.register({"id": "company", "transport": "stdio", "command": sys.executable})
+
+    def test_stdio_updates_redacted_sources_by_id_without_losing_other_settings(self):
+        folders = [skill_root(self.directory / name) for name in ("one", "two")]
+
+        def save(patch, revision):
+            return self.hub.invoke(
+                "hub_catalog_configure", {"patch": patch, "revision": revision}, local_owner=True
+            )
+
+        old = self.hub.catalog_settings(owner=False)["revision"]
+        save({"sources": [{"id": "one", "path": str(folders[0])}]}, old)
+        with self.assertRaises(RpcError):
+            save({"usage_enabled": True}, old)
+        with self.assertRaises(RpcError):
+            self.hub.invoke("hub_catalog_reset", {"revision": old}, local_owner=True)
+        now = self.hub.catalog_settings(owner=False)
+        self.assertNotIn("path", now["settings"]["sources"][0])
+        result = save({"sources": [{"id": "two", "path": str(folders[1])}]}, now["revision"])
+        self.assertNotIn(str(self.directory), str(result))
+        now = self.hub.catalog_settings(owner=False)
+        self.assertEqual([s["id"] for s in now["settings"]["sources"]], ["one", "two"])
+        save(
+            {"sources": [{"id": "two", "category": "design"}], "remove_sources": ["one"]},
+            now["revision"],
+        )
+        (remaining,) = self.hub.catalog_preferences.sources()
+        self.assertEqual(remaining["path"], str(folders[1]))
+        self.assertEqual(remaining["category"], "design")
+        self.assertTrue(folders[0].exists())
 
     def test_readonly_mcp_cannot_change_owner_preferences_even_through_hub_call(self):
         for name, arguments in [
@@ -443,10 +717,13 @@ class CatalogTransport(unittest.TestCase):
         self.assertEqual(json.loads(body)["inputSchema"], TOOLS[0]["inputSchema"])
         status, _, _ = self.request("POST", "/api/v1/catalog/settings", {"usage_enabled": True})
         self.assertEqual(status, 403)
-        status, _, _ = self.request(
-            "POST",
-            "/api/v1/catalog/settings",
-            {"usage_enabled": True},
-            headers={"X-Hub-Token": self.server.token},
-        )
-        self.assertEqual(status, 200)
+        headers = {"X-Hub-Token": self.server.token}
+        current = self.hub.catalog_settings()["revision"]
+        path = "/api/v1/catalog/settings"
+        update = {"usage_enabled": True}
+        self.assertEqual(self.request("POST", path, update, headers=headers)[0], 400)
+        headers["X-Hub-Revision"] = current
+        self.assertEqual(self.request("POST", path, update, headers=headers)[0], 200)
+        for url, payload in ((path, {"usage_enabled": False}), ("/api/v1/catalog/reset", {})):
+            self.assertEqual(self.request("POST", url, payload, headers=headers)[0], 400)
+        self.assertTrue(self.hub.catalog_preferences.get()["usage_enabled"])

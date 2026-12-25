@@ -5,37 +5,17 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import subprocess
 import tarfile
 from pathlib import Path
 
-EXCLUDED = {
-    "__pycache__",
-    "node_modules",
-    ".git",
-    ".venv",
-    "venv",
-    ".DS_Store",
-    ".local",
-    ".aws",
-    ".codex",
-    ".agents",
-    ".claude",
-    ".cursor",
-    ".copilot",
-    ".gemini",
-    ".ruff_cache",
-    ".pytest_cache",
-    ".mypy_cache",
-}
-
-
-def public_file(path: Path) -> bool:
-    return not (
-        any(part in EXCLUDED for part in path.parts)
-        or (path.name.startswith(".env") and path.name != ".env.example")
-        or path.suffix.lower() in {".pyc", ".pyo", ".pem", ".key", ".p12", ".pfx"}
-    )
+# The signing job runs with -I. Load only this adjacent standard-library helper.
+if __package__:
+    from scripts.install_manager import public_file, public_files
+else:
+    helpers = runpy.run_path(str(Path(__file__).with_name("install_manager.py")))
+    public_file, public_files = helpers["public_file"], helpers["public_files"]
 
 
 def public_header(info: tarfile.TarInfo) -> tarfile.TarInfo:
@@ -48,16 +28,15 @@ def public_header(info: tarfile.TarInfo) -> tarfile.TarInfo:
 
 
 def bootstrap_text(root, name, base_url):
-    template = (root / name).read_text(encoding="utf-8")
+    if (root / name).is_symlink() or (root / "scripts/verify_release.py").is_symlink():
+        raise ValueError("Linked bootstrap sources cannot be published")
+    template = (root / name).read_text(encoding="utf-8").replace("@INSTALL_SOURCE@", "release")
     if "# @ATTESTATION_VERIFIER@" not in template:
         return template.replace("@DOWNLOAD_BASE@", base_url.rstrip("/"))
     verifier = (root / "scripts/verify_release.py").read_text(encoding="utf-8")
     verifier = verifier[: verifier.index('if __name__ == "__main__":')]
-    return (
-        (root / name)
-        .read_text(encoding="utf-8")
-        .replace("@DOWNLOAD_BASE@", base_url.rstrip("/"))
-        .replace("# @ATTESTATION_VERIFIER@", verifier)
+    return template.replace("@DOWNLOAD_BASE@", base_url.rstrip("/")).replace(
+        "# @ATTESTATION_VERIFIER@", verifier
     )
 
 
@@ -101,16 +80,23 @@ def build_release(root, output, base_url):
             "install.ps1",
             "VERSION",
             "README.md",
+            "CONTRIBUTING.md",
             "docs",
             "LICENSE",
         ):
             path = root / name
+            if path.is_symlink():
+                raise ValueError(f"Release source cannot be a symlink: {name}")
             if not path.exists():
                 continue
-            files = sorted(path.rglob("*")) if path.is_dir() else [path]
+            files = [path / rel for rel in sorted(public_files(path))] if path.is_dir() else [path]
             for file in files:
                 relative = file.relative_to(root)
-                if not file.is_file() or file.is_symlink() or not public_file(relative):
+                if (
+                    not file.is_file()
+                    or file.is_symlink()
+                    or not public_file(relative, repository=True)
+                ):
                     continue
                 archive.add(
                     file,

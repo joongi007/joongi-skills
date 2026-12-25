@@ -1,11 +1,13 @@
 """Loopback HTTP control panel, same-origin API, and MCP transport."""
 
+import hashlib
 import json
 import mimetypes
 import os
 import secrets
 import threading
 import time
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
@@ -13,7 +15,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 from joongi_hub import workspace_modules, workspace_settings
 from joongi_hub.apps import AppSessions
 from joongi_hub.connection_transfer import export_connections, import_connections
-from joongi_hub.connections import agent_value, configuration, state_id
+from joongi_hub.connections import agent_value, configuration, running, state_id
 from joongi_hub.errors import RpcError
 from joongi_hub.local_auth import authenticate_local, local_token
 from joongi_hub.search import DEFAULT_DETAIL, DEFAULT_LIMIT
@@ -22,6 +24,7 @@ from joongi_hub.upstream import MAX_MESSAGE, MODERN, VERSIONS, validate_server
 from joongi_hub.workflow import storage_usage
 
 STATIC = Path(__file__).parent / "static"
+SESSION_IDLE = 8 * 3600
 
 
 class HubServer(ThreadingHTTPServer):
@@ -39,6 +42,8 @@ class HubServer(ThreadingHTTPServer):
         self.instance_id = secrets.token_urlsafe(24)
         self.sessions = {}
         self.session_lock = threading.RLock()
+        self.next_reap = 0
+        self.reaper = None
         self.slots = threading.BoundedSemaphore(32)
         self.auth_failures = {}
         super().__init__(address, Handler)
@@ -55,6 +60,43 @@ class HubServer(ThreadingHTTPServer):
             session = AppSessions(hub)
             self.profile_apps[hub.profile_id] = session
         return session
+
+    def close_session(self, context):
+        hub = (
+            self.hub
+            if context["profile"] == "global"
+            else self.hub.profile_hubs.get(context["profile"])
+        )
+        if hub:
+            hub.project_setup.close(context["owner"])
+            hub.environments.close(context["owner"])
+            hub.secret_manager.close(context["owner"])
+
+    def service_actions(self):
+        # Session cleanup can wait for child processes. Keep the listener responsive.
+        now = time.monotonic()
+        if now < self.next_reap or (self.reaper and self.reaper.is_alive()):
+            return
+        self.next_reap = now + 30
+        with self.session_lock:
+            if not any(
+                ctx["last_used"] <= now - SESSION_IDLE and not ctx.get("in_flight")
+                for ctx in self.sessions.values()
+            ):
+                return
+        self.reaper = threading.Thread(target=self.reap_sessions, daemon=True)
+        self.reaper.start()
+
+    def reap_sessions(self):
+        with self.session_lock:
+            cutoff = time.monotonic() - SESSION_IDLE
+            expired = [
+                self.sessions.pop(key)
+                for key, ctx in list(self.sessions.items())
+                if ctx["last_used"] <= cutoff and not ctx.get("in_flight")
+            ]
+        for context in expired:
+            self.close_session(context)
 
     def process_request(self, request, client_address):
         if not self.slots.acquire(blocking=False):
@@ -80,6 +122,12 @@ class Handler(BaseHTTPRequestHandler):
     def setup(self):
         super().setup()
         self.connection.settimeout(25)
+
+    def handle(self):
+        try:
+            super().handle()
+        except (ConnectionResetError, BrokenPipeError):
+            self.close_connection = True
 
     def log_message(self, format, *args):
         # Request bodies, resource paths, tokens and tool arguments are never logged.
@@ -228,13 +276,20 @@ class Handler(BaseHTTPRequestHandler):
             raise RpcError(-32700, "Invalid JSON") from exc
 
     def active_hub(self):
-        return self.server.hub.scoped(self.headers.get("X-Hub-Profile", "global"))
-
-    def server_config(self, hub, identity):
-        value = next((c for c in hub.registry.list() if c["id"] == identity), None)
-        if value is None:
-            raise RpcError(-32602, "등록되지 않은 MCP입니다.")
-        return value
+        profile = self.headers.get("X-Hub-Profile", "global")
+        if profile == "global" or not self.path.startswith("/api/v1/"):
+            return self.server.hub.scoped(profile)
+        try:
+            hub = self.server.hub.scoped(profile)
+        except RpcError:
+            hub = None
+        if not hub or self.headers.get("X-Hub-Registration") != hub.registration:
+            raise RpcError(
+                -32602,
+                "프로젝트 등록이 바뀌었습니다. 새로고침 후 범위를 다시 선택하세요.",
+                {"registration_changed": True},
+            )
+        return hub
 
     def do_HEAD(self):
         self.do_GET()
@@ -277,9 +332,13 @@ class Handler(BaseHTTPRequestHandler):
         path = unquote(parsed.path)
         query = parse_qs(parsed.query)
         try:
-            hub = self.active_hub()
+            hub = self.server.hub if path in ("/api/v1/panel", "/healthz") else self.active_hub()
             if path == "/api/v1/updates":
                 self.send_data(200, hub.updates.status())
+            elif path == "/api/v1/project-setup/catalog":
+                self.send_data(200, hub.project_setup.catalog())
+            elif path == "/api/v1/project-setup":
+                self.send_data(200, hub.project_setup.view())
             elif path == "/api/v1/environment":
                 manager = hub.environments
                 with manager.lock, manager.vault.lock:
@@ -300,22 +359,41 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/v1/approvals":
                 self.send_data(200, hub.tool_policy.list())
             elif path == "/api/v1/projects":
-                self.send_data(
-                    200,
-                    {
-                        "projects": [
-                            {**p, "connection": self.server.hub.profile_connection(p["id"])}
-                            for p in self.server.hub.projects.list()
-                        ],
-                        "active": hub.profile_id,
-                    },
-                )
+                with self.server.hub.projects.lock:
+                    records = [
+                        {
+                            **item,
+                            "connection": self.server.hub.profile_connection(
+                                item["id"], direct_http=False
+                            ),
+                        }
+                        for item in self.server.hub.projects.for_management()
+                    ]
+                self.send_data(200, {"projects": records, "active": hub.profile_id})
             elif path == "/api/v1/skill-management/status":
                 self.send_data(200, hub.skill_manager.status())
             elif path == "/api/v1/connection":
                 settings = hub.connection_settings.get()
+                if self.server.temporary:
+                    active = running(self.server.hub.state_dir) or {}
+                    runtime = {
+                        "running": bool(active),
+                        "url": active.get("url", settings["url"]),
+                        "instance": active.get("instance"),
+                    }
+                else:
+                    runtime = {
+                        "running": True,
+                        "url": f"http://127.0.0.1:{self.server.server_port}",
+                        "instance": self.server.instance_id,
+                    }
                 connection = configuration(
-                    self.server.hub, hub.profile_id, wsl_distribution=query.get("wsl", [None])[0]
+                    self.server.hub,
+                    hub.profile_id,
+                    wsl_distribution=parse_qs(parsed.query, keep_blank_values=True).get(
+                        "wsl", [None]
+                    )[0],
+                    direct_http=query.get("direct") == ["1"],
                 )
                 self.send_data(
                     200,
@@ -328,11 +406,7 @@ class Handler(BaseHTTPRequestHandler):
                             hub.connection_settings.local()
                             or self.server.hub.connection_settings.local()
                         ),
-                        "runtime": {
-                            "running": True,
-                            "url": f"http://127.0.0.1:{self.server.server_port}",
-                            "instance": self.server.instance_id,
-                        },
+                        "runtime": runtime,
                         "wsl_distribution": os.environ.get("WSL_DISTRO_NAME", ""),
                         "agents": {
                             name: agent_value(name, connection)
@@ -352,6 +426,7 @@ class Handler(BaseHTTPRequestHandler):
                     200,
                     {
                         "status": "ok",
+                        "temporary": bool(self.server.temporary),
                         "instance": self.server.instance_id,
                         "state_id": state_id(self.server.hub.state_dir),
                     },
@@ -447,7 +522,7 @@ class Handler(BaseHTTPRequestHandler):
                 name = path.removeprefix("/api/v1/skills/")
                 self.send_data(200, hub.read_skill(name, query.get("path", ["SKILL.md"])[0]))
             elif path == "/api/v1/tasks":
-                self.send_data(200, hub.tasks.list())
+                self.send_data(200, hub.management_tasks())
             elif path == "/mcp" or path.startswith("/mcp/projects/"):
                 self.send_data(
                     405,
@@ -465,7 +540,10 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self.send_data(404, {"error": "Not found"})
         except RpcError as exc:
-            self.send_data(400, {"error": str(exc), "code": exc.code})
+            error = {"error": str(exc), "code": exc.code}
+            if exc.data == {"registration_changed": True}:
+                error["data"] = exc.data
+            self.send_data(400, error)
         except Exception:
             self.send_data(500, {"error": "Local request failed"})
 
@@ -473,12 +551,29 @@ class Handler(BaseHTTPRequestHandler):
         if not self.guard():
             self.close_connection = True
             return
+        locks = ExitStack()
+        body = None
         try:
-            hub = self.active_hub()
             body = self.read_json()
-            if self.path == "/mcp" or self.path.startswith("/mcp/projects/"):
+            if self.mcp_path():
                 self.handle_mcp(body)
                 return
+            if self.headers.get("X-Hub-Profile", "global") != "global" and (
+                self.path
+                in {
+                    "/api/v1/workspace/submit",
+                    "/api/v1/workspace/lease",
+                    "/api/v1/workspace/settings",
+                    "/api/v1/workspace/stop",
+                    "/api/v1/secrets",
+                    "/api/v1/environment",
+                    "/api/v1/project-setup",
+                    "/api/v1/connection/apply",
+                    "/api/v1/skill-management/apply",
+                }
+            ):
+                locks.enter_context(self.server.hub.projects.lock)
+            hub = self.server.hub if self.path.startswith("/api/v1/panel/") else self.active_hub()
             if not isinstance(body, dict):
                 raise RpcError(-32602, "Request body must be an object")
             if self.path == "/api/v1/updates":
@@ -493,6 +588,8 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     raise RpcError(-32602, "업데이트 설정을 확인하세요.")
                 self.send_data(200, result)
+            elif self.path == "/api/v1/project-setup":
+                self.send_data(200, hub.project_setup.manage(body))
             elif self.path == "/api/v1/environment":
                 self.send_data(200, hub.environments.manage(body))
             elif self.path == "/api/v1/secrets":
@@ -536,7 +633,14 @@ class Handler(BaseHTTPRequestHandler):
                     ),
                 )
             elif self.path == "/api/v1/catalog/settings":
-                self.send_data(200, hub.configure_catalog(body))
+                self.send_data(
+                    200,
+                    hub.configure_catalog(body, revision=self.headers.get("X-Hub-Revision", "")),
+                )
+            elif self.path in ("/api/v1/workspace/lease", "/api/v1/workspace/submit") and not (
+                isinstance(body.get("revision"), str) and body["revision"]
+            ):
+                raise RpcError(-32602, "새로고침 후 실행 구성을 다시 확인하세요.")
             elif self.path == "/api/v1/workspace/lease":
                 self.send_data(
                     200,
@@ -566,7 +670,7 @@ class Handler(BaseHTTPRequestHandler):
                 fields = (
                     {"source", "target", "path"}
                     if preview
-                    else {"source", "target", "path", "sha256"}
+                    else {"source", "target", "path", "sha256", "preview_id"}
                 )
                 if (
                     hub.project
@@ -579,13 +683,18 @@ class Handler(BaseHTTPRequestHandler):
                 result = (
                     shares.exposed(shares.preview(*args), content=True)
                     if preview
-                    else shares.publish(*args, body["sha256"])
+                    else shares.publish(*args, body["sha256"], body["preview_id"])
                 )
                 self.send_data(200, result)
             elif self.path == "/api/v1/catalog/reset":
                 if body:
                     raise RpcError(-32602, "Reset takes no arguments")
-                self.send_data(200, hub.configure_catalog(reset=True))
+                self.send_data(
+                    200,
+                    hub.configure_catalog(
+                        reset=True, revision=self.headers.get("X-Hub-Revision", "")
+                    ),
+                )
             elif self.path == "/api/v1/catalog/usage/reset":
                 if body:
                     raise RpcError(-32602, "Usage reset takes no arguments")
@@ -602,36 +711,62 @@ class Handler(BaseHTTPRequestHandler):
                     raise RpcError(-32602, "연결 계획을 확인하세요.")
                 self.send_data(200, hub.agent_connections.apply(body["plan_id"]))
             elif self.path == "/api/v1/runtime/stop":
-                if body != {"instance": self.server.instance_id}:
+                if self.server.temporary or body != {"instance": self.server.instance_id}:
                     raise RpcError(-32602, "실행 중인 Hub를 다시 확인하세요.")
                 self.send_data(200, {"stopping": True})
                 threading.Thread(target=self.server.shutdown, daemon=True).start()
             elif self.path == "/api/v1/projects":
-                self.send_data(200, self.server.hub.projects.put(body))
+                if hub.project:
+                    raise RpcError(-32602, "공용 범위에서 프로젝트를 관리하세요.")
+                self.send_data(
+                    200,
+                    self.server.hub.projects.save_reviewed(
+                        body, self.headers.get("X-Hub-Project-Revision")
+                    ),
+                )
             elif self.path == "/api/v1/skill-management/plan":
                 if set(body) - {"operation", "names", "agents", "refresh"}:
                     raise RpcError(-32602, "계획 필드를 확인하세요.")
                 self.send_data(200, hub.skill_manager.plan(**body))
             elif self.path == "/api/v1/skill-management/apply":
                 self.send_data(200, hub.skill_manager.apply(body.get("plan_id")))
+            elif self.path == "/api/v1/auth/cleanup":
+                self.send_data(200, {"pending": hub.auth.cleanup(retry=True)})
             elif self.path.startswith("/api/v1/auth/"):
                 parts = self.path.split("/")
                 if len(parts) != 6:
                     raise RpcError(-32602, "인증 경로를 확인하세요.")
-                config = self.server_config(hub, parts[4])
-                action = parts[5]
-                if action == "login":
-                    self.send_data(200, hub.auth.begin(config))
-                elif action == "credentials":
-                    self.send_data(200, hub.auth.set_manual(config, body))
-                elif action == "poll":
-                    self.send_data(200, hub.auth.poll(config, body.get("login_id")))
-                elif action == "logout":
-                    self.send_data(200, hub.auth.logout(config))
-                else:
-                    raise RpcError(-32602, "지원하지 않는 인증 동작입니다.")
+                with hub.reviewed_server(parts[4], self.headers.get("X-Hub-Revision")) as config:
+                    action = parts[5]
+                    if action == "login":
+                        result = hub.auth.begin(
+                            config,
+                            redirect=f"http://127.0.0.1:{self.server.server_address[1]}/oauth/callback",
+                        )
+                    elif action == "credentials":
+                        result = hub.auth.set_manual(config, body)
+                    elif action == "poll":
+                        result = hub.auth.poll(config, body.get("login_id"))
+                    elif action == "logout":
+                        result = hub.auth.logout(config)
+                    else:
+                        raise RpcError(-32602, "지원하지 않는 인증 동작입니다.")
+                self.send_data(200, result)
             elif self.path == "/api/v1/servers":
-                self.send_data(200, hub.register(body))
+                config = validate_server(body)
+                with hub.registration_lock():
+                    if any(c["id"] == config["id"] for c in hub.registry.list()):
+                        with hub.reviewed_server(
+                            config["id"], self.headers.get("X-Hub-Revision")
+                        ) as previous:
+                            if previous.get("inherited"):
+                                raise RpcError(-32602, "공용 연결은 공용 범위에서 수정하세요.")
+                            result = hub.register(config)
+                    else:
+                        if self.headers.get("X-Hub-Revision"):
+                            raise RpcError(-32602, "연결이 제거됐습니다. 새로고침하세요.")
+                        result = hub.register(config)
+                self.send_data(200, result)
             elif self.path == "/api/v1/servers/new":
                 config = validate_server(body)
                 if not hub.add_registrations([config])["added"]:
@@ -643,9 +778,18 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path == "/api/v1/servers/import":
                 self.send_data(200, hub.add_registrations(import_connections(body)))
             elif self.path == "/api/v1/apps":
-                self.send_data(
-                    200, self.server.apps_for(hub).prepare(body.get("server"), body.get("tool"))
+                binding = hub.reviewed_connection(
+                    body.get("server"), self.headers.get("X-Hub-Revision")
                 )
+                self.send_data(
+                    200,
+                    self.server.apps_for(hub).prepare(
+                        body["server"], body.get("tool"), expected_connection=binding
+                    ),
+                )
+            elif self.path.startswith("/api/v1/apps/") and self.path.endswith("/close"):
+                self.server.apps_for(hub).close(self.path.split("/")[-2])
+                self.send_data(204)
             elif self.path.startswith("/api/v1/apps/") and self.path.endswith("/rpc"):
                 self.send_data(
                     200,
@@ -653,21 +797,42 @@ class Handler(BaseHTTPRequestHandler):
                         self.path.split("/")[-2], body.get("method"), body.get("params", {})
                     ),
                 )
+            elif self.path.startswith("/api/v1/servers/") and self.path.endswith("/settings"):
+                if len(self.path.split("/")) != 6:
+                    raise RpcError(-32602, "등록한 MCP를 선택하세요.")
+                self.send_data(200, hub.update_section(self.path.split("/")[-2], body))
             elif self.path.startswith("/api/v1/servers/") and self.path.endswith("/probe"):
-                self.send_data(200, hub.probe(self.path.split("/")[-2]))
+                identity = self.path.split("/")[-2]
+                binding = hub.reviewed_connection(
+                    identity, self.headers.get("X-Hub-Revision"), probe=True
+                )
+                self.send_data(200, hub.probe(identity, expected_connection=binding))
             elif self.path.startswith("/api/v1/servers/") and self.path.endswith("/enable"):
                 if body or len(self.path.split("/")) != 6:
                     raise RpcError(-32602, "활성화할 MCP를 확인하세요.")
-                hub.registry.enable(self.path.split("/")[-2])
+                with hub.reviewed_server(
+                    self.path.split("/")[-2], self.headers.get("X-Hub-Revision")
+                ) as config:
+                    if config.get("inherited"):
+                        raise RpcError(-32602, "공용 범위에서 연결을 켜세요.")
+                    hub.registry.enable(config["id"])
                 self.send_data(200, {"enabled": True})
             elif self.path == "/api/v1/call":
                 name, arguments = body.get("name"), body.get("arguments", {})
                 if not isinstance(name, str) or not isinstance(arguments, dict):
                     raise RpcError(-32602, "Tool name and arguments are required")
+                target = arguments.get("name") if name == "hub_call" else name
+                binding = None
+                if isinstance(target, str) and "__" in target:
+                    binding = hub.reviewed_connection(
+                        target.split("__", 1)[0], self.headers.get("X-Hub-Revision")
+                    )
+                elif not isinstance(target, str) or not target.startswith("hub_"):
+                    raise RpcError(-32602, "서버와 도구 이름을 함께 지정하세요.")
                 result = (
-                    hub.start_task(name, arguments, "ui")
+                    hub.start_task(name, arguments, "ui", expected_connection=binding)
                     if body.get("task")
-                    else hub.invoke(name, arguments)
+                    else hub.invoke(name, arguments, expected_connection=binding)
                 )
                 self.send_data(200, result)
             elif self.path.startswith("/api/v1/tasks/") and self.path.endswith("/cancel"):
@@ -681,13 +846,22 @@ class Handler(BaseHTTPRequestHandler):
         except RpcError as exc:
             self.close_connection = True
             status = 400 if exc.code in {-32600, -32602, -32700} else 502
-            if self.path == "/mcp":
-                self.send_data(status, {"jsonrpc": "2.0", "id": None, "error": exc.as_dict()})
+            if self.mcp_path():
+                self.send_data(
+                    status,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": body.get("id") if isinstance(body, dict) else None,
+                        "error": exc.as_dict(),
+                    },
+                )
             else:
                 self.send_data(status, {"error": str(exc), "code": exc.code, "data": exc.data})
         except Exception:
             self.close_connection = True
             self.send_data(500, {"error": "Local request failed"})
+        finally:
+            locks.close()
 
     def handle_mcp(self, body):
         if not isinstance(body, dict):
@@ -706,30 +880,47 @@ class Handler(BaseHTTPRequestHandler):
         if metadata_version and header_version and metadata_version != header_version:
             raise RpcError(-32600, "Protocol header and request metadata disagree")
         headers = {}
-        if body.get("method") == "initialize":
+        self.server.reap_sessions()
+        initializing = body.get("method") == "initialize"
+        legacy = initializing or (
+            metadata_version != MODERN and body.get("method") != "server/discover"
+        )
+        if initializing:
             session_id = secrets.token_urlsafe(24)
             context = {
                 "owner": session_id,
-                "profile": self.path_profile()
-                or self.headers.get("X-Hub-Profile")
-                or meta.get("joongi-hub/profile", "global"),
+                "profile": profile,
             }
             with self.server.session_lock:
                 if len(self.server.sessions) >= 256:
-                    raise RpcError(-32000, "Session limit reached; restart hub to clear sessions")
+                    raise RpcError(-32000, "Session limit reached. Close unused sessions.")
+                context.update(last_used=time.monotonic(), in_flight=1)
                 self.server.sessions[session_id] = context
             headers["Mcp-Session-Id"] = session_id
         elif metadata_version == MODERN or body.get("method") == "server/discover":
+            connection_id = self.headers.get("X-Joongi-Connection")
             context = {
                 "owner": "http-local",
+                "task_owner": "bridge-" + hashlib.sha256(connection_id.encode()).hexdigest()
+                if connection_id and len(connection_id) == 43
+                else "http-local",
                 "version": metadata_version or MODERN,
-                "profile": self.path_profile()
-                or self.headers.get("X-Hub-Profile")
-                or meta.get("joongi-hub/profile", "global"),
+                "profile": profile,
             }
         else:
             session_id = self.headers.get("Mcp-Session-Id", "")
-            context = self.server.sessions.get(session_id)
+            with self.server.session_lock:
+                context = self.server.sessions.get(session_id)
+                if context and profile != context["profile"]:
+                    raise RpcError(-32602, "MCP 세션과 요청의 프로젝트가 다릅니다.")
+                if context and header_version and header_version not in VERSIONS:
+                    raise RpcError(
+                        -32022,
+                        "Unsupported protocol version",
+                        {"supported": VERSIONS, "requested": header_version},
+                    )
+                if context:
+                    context["in_flight"] = context.get("in_flight", 0) + 1
             if context is None:
                 self.send_data(
                     404,
@@ -743,24 +934,25 @@ class Handler(BaseHTTPRequestHandler):
                     },
                 )
                 return
-            if header_version and header_version not in VERSIONS:
-                raise RpcError(
-                    -32022,
-                    "Unsupported protocol version",
-                    {"supported": VERSIONS, "requested": header_version},
-                )
-        path_profile = self.path_profile()
-        header_profile = self.headers.get("X-Hub-Profile")
-        metadata_profile = meta.get("joongi-hub/profile")
-        if path_profile and any(
-            p and p != path_profile for p in (header_profile, metadata_profile)
-        ):
-            raise RpcError(-32602, "프로젝트 URL과 요청 범위가 다릅니다.")
-        explicit_profile = path_profile or header_profile or metadata_profile
-        if explicit_profile and explicit_profile != context.get("profile", "global"):
-            raise RpcError(-32602, "MCP 세션과 요청의 프로젝트가 다릅니다.")
-        result = self.server.hub.rpc(body, context)
-        self.send_data(200 if result is not None else 202, result or {}, headers=headers)
+        result = None
+        try:
+            result = self.server.hub.rpc(body, context)
+        finally:
+            if legacy:
+                with self.server.session_lock:
+                    context["in_flight"] -= 1
+                    context["last_used"] = time.monotonic()
+                    if initializing and (not result or "error" in result):
+                        self.server.sessions.pop(session_id, None)
+                        headers.clear()
+                    closed = session_id not in self.server.sessions
+                if closed:
+                    self.server.close_session(context)
+        self.send_data(
+            200 if result is not None else 202,
+            result if result is not None else b"",
+            headers=headers,
+        )
 
     def do_DELETE(self):
         if not self.guard():
@@ -781,10 +973,11 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path.startswith("/api/v1/projects/"):
             identity = self.path.split("/")[-1]
             try:
-                self.server.hub.projects.delete(identity)
-                child = self.server.hub.profile_hubs.pop(identity, None)
-                if child:
-                    child.close()
+                if self.headers.get("X-Hub-Profile", "global") != "global":
+                    raise RpcError(-32602, "공용 범위에서 프로젝트를 관리하세요.")
+                self.server.hub.projects.delete_reviewed(
+                    identity, self.headers.get("X-Hub-Project-Revision")
+                )
                 self.send_data(204)
             except RpcError as exc:
                 self.send_data(400, {"error": str(exc)})
@@ -801,12 +994,15 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 self.server.sessions.pop(session_id, None)
             if context:
-                self.server.hub.scoped(profile).environments.close(session_id)
-                self.server.hub.scoped(profile).secret_manager.close(session_id)
+                self.server.close_session(context)
             self.send_data(204)
         elif self.path.startswith("/api/v1/servers/"):
             try:
-                self.active_hub().remove(self.path.removeprefix("/api/v1/servers/"))
+                hub = self.active_hub()
+                with hub.reviewed_server(
+                    self.path.removeprefix("/api/v1/servers/"), self.headers.get("X-Hub-Revision")
+                ) as config:
+                    hub.remove(config["id"])
                 self.send_data(204)
             except RpcError as exc:
                 self.send_data(400, {"error": str(exc)})

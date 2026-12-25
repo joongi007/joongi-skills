@@ -170,7 +170,14 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
                 ></div
               >
               <pre id="shell-verified-command" tabindex="0" aria-label="Bash 서명 확인 설치 명령">
-JavaScript가 꺼져 있으면 설치 문서에서 서명 확인 절차를 확인하세요.</pre>
+(set -eu
+install_dir=$(mktemp -d)
+trap 'rm -rf -- "$install_dir"' EXIT
+curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' -o "$install_dir/install.sh"
+curl -fsSL 'https://joongi007.github.io/joongi-skills/joongi-skills.sigstore.jsonl' -o "$install_dir/attestation.jsonl"
+revision=$(python3 -I -c 'import json,re,urllib.request;u='\''https://api.github.com/repos/joongi007/joongi-skills'\'';d=json.load(urllib.request.urlopen(u));assert d['\''id'\'']==1452939341 and d['\''owner'\'']['\''id'\'']==68692377;s=json.load(urllib.request.urlopen(u+'\''/branches/main'\''))['\''commit'\'']['\''sha'\''];assert re.fullmatch('\''[a-f0-9]{40}'\'',s);print(s)')
+gh attestation verify "$install_dir/install.sh" --bundle "$install_dir/attestation.jsonl" --repo joongi007/joongi-skills --signer-workflow joongi007/joongi-skills/.github/workflows/pages.yml --source-ref refs/heads/main --deny-self-hosted-runners --source-digest "$revision"
+bash "$install_dir/install.sh" install)</pre>
               <a href="docs/install.html#section-보안-설치">서명 확인 안내</a>
             </details>
           </div>
@@ -179,7 +186,6 @@ JavaScript가 꺼져 있으면 설치 문서에서 서명 확인 절차를 확�
             class="install-panel"
             role="tabpanel"
             aria-labelledby="tab-windows"
-            hidden
           >
             <div class="code-top"
               ><span>PowerShell</span
@@ -212,15 +218,30 @@ JavaScript가 꺼져 있으면 설치 문서에서 서명 확인 절차를 확�
                 tabindex="0"
                 aria-label="PowerShell 서명 확인 설치 명령"
               >
-JavaScript가 꺼져 있으면 설치 문서에서 서명 확인 절차를 확인하세요.</pre>
+$ErrorActionPreference='Stop'
+$localData = [Environment]::GetFolderPath('LocalApplicationData')
+if (-not $localData) { throw 'Windows LocalApplicationData is unavailable. Check your user profile.' }
+$installDir=Join-Path $localData ('joongi-install-'+[Guid]::NewGuid().ToString())
+New-Item -ItemType Directory -Path $installDir | Out-Null
+try {
+  Invoke-WebRequest 'https://joongi007.github.io/joongi-skills/install.ps1' -OutFile "$installDir\install.ps1"
+  Invoke-WebRequest 'https://joongi007.github.io/joongi-skills/joongi-skills.sigstore.jsonl' -OutFile "$installDir\attestation.jsonl"
+  $repository=Invoke-RestMethod 'https://api.github.com/repos/joongi007/joongi-skills'
+  if ($repository.id -ne 1452939341 -or $repository.owner.id -ne 68692377) { throw 'Repository identity mismatch' }
+  $revision=(Invoke-RestMethod 'https://api.github.com/repos/joongi007/joongi-skills/branches/main').commit.sha
+  if ($revision -notmatch '^[a-f0-9]{40}$') { throw 'Invalid revision' }
+  gh attestation verify "$installDir\install.ps1" --bundle "$installDir\attestation.jsonl" --repo joongi007/joongi-skills --signer-workflow joongi007/joongi-skills/.github/workflows/pages.yml --source-ref refs/heads/main --deny-self-hosted-runners --source-digest $revision
+  if ($LASTEXITCODE -ne 0) { throw 'Signature verification failed' }
+  powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$installDir\install.ps1" install
+  if ($LASTEXITCODE -ne 0) { throw 'Installation failed' }
+} finally { Remove-Item -LiteralPath $installDir -Recurse -Force }</pre>
               <a href="docs/install.html#section-보안-설치">서명 확인 안내</a>
             </details>
           </div>
           <noscript
             ><p class="install-noscript"
-              ><a href="docs/install.html#section-windows">Windows 명령</a>과
-              <a href="docs/install.html#section-보안-설치">보안 설치 안내</a>는 문서에서 볼 수
-              있습니다.</p
+              >Bash와 PowerShell 명령이 모두 표시됩니다. 운영체제에 맞는 명령만 선택해서
+              복사하세요.</p
             ></noscript
           >
           <div class="install-links">
@@ -229,6 +250,42 @@ JavaScript가 꺼져 있으면 설치 문서에서 서명 확인 절차를 확�
             <a id="manage" href="docs/install.html#section-관리-명령">업데이트·제거</a>
           </div>
         </div>
+      </section>
+
+      <section id="project-setup" class="section local-work" aria-labelledby="setup-title">
+        <div class="section-intro">
+          <span class="optional">로컬 프로젝트</span>
+          <h2 id="setup-title">첫 실행 전에 한 번만 확인하세요</h2>
+          <p
+            >“이 프로젝트를 Hub에 등록하고 공용 billing 키를 BILLING_API_KEY로 연결해 줘. 건당
+            2.5원으로 60회 호출할 예정이야. 승인하면 한 번 실행해 줘.”</p
+          >
+          <p
+            >에이전트가 현재 폴더를 제안하면 Hub가 실행 명령과 키를 연결할 환경변수를 찾습니다.
+            비용과 변경 내용을 확인한 뒤 <strong>승인하고 실행</strong>을 누르세요.</p
+          >
+          <p
+            >키는 채팅에 붙여 넣지 않아도 됩니다. 실행 없이 미리 보거나 폴더만 등록할 수도
+            있습니다.</p
+          >
+          <p
+            ><a href="docs/start.html#section-프로젝트를-한-번에-등록하고-실행하기"
+              >프로젝트 등록과 첫 실행 →</a
+            ></p
+          >
+        </div>
+        <figure class="usage-preview">
+          <a href="screens/project-setup.png">
+            <img
+              src="screens/project-setup.png"
+              width="1078"
+              height="788"
+              loading="lazy"
+              alt="실행 전 확인 화면에서 프로그램의 명령과 비용, 공용 billing 키를 연결할 환경변수, 공용 스킬과 MCP를 고릅니다."
+            />
+          </a>
+          <figcaption>승인 화면 예시 · 공용 키는 선택한 프로그램에 한 번만 전달합니다.</figcaption>
+        </figure>
       </section>
 
       <section id="workspace" class="section local-work" aria-labelledby="work-title">

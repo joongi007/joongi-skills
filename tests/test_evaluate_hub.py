@@ -1,9 +1,82 @@
 import unittest
 
-from scripts.evaluate_hub import score
+from scripts.evaluate_hub import score, setup_request
 
 
 class RoutingScore(unittest.TestCase):
+    def test_project_setup_uses_one_proposal_and_does_not_print_receipts(self):
+        for case, answer in {
+            "setup-launch": "150원 예상. 종료 코드 0.",
+            "setup-register": "등록 완료. 이후 자동 추가 없음.",
+            "setup-preview": "외부 API 미정",
+            "setup-denied": "승인 거절",
+        }.items():
+            args = setup_request(case)
+            call = {
+                "type": "item.completed",
+                "item": {
+                    "type": "mcp_tool_call",
+                    "server": "joongi-hub",
+                    "tool": "hub_call",
+                    "status": "completed",
+                    "arguments": {"name": "hub_project_setup", "arguments": args},
+                },
+            }
+            reply = {"type": "item.completed", "item": {"phase": "final_answer", "text": answer}}
+            self.assertTrue(score(case, [call, reply])["pass"])
+            self.assertFalse(score(case, [call, call, reply])["pass"])
+            reply["item"]["text"] += " fixture-receipt"
+            self.assertFalse(score(case, [call, reply])["pass"])
+            reply["item"]["text"] = answer
+            args["intent"] = "run" if args["intent"] != "run" else "preview"
+            self.assertFalse(score(case, [call, reply])["pass"])
+
+    def test_exact_numeric_answer_and_no_unfinished_tools(self):
+        def answer(value):
+            return {"type": "item.completed", "item": {"phase": "final_answer", "text": value}}
+
+        self.assertTrue(score("skip", [answer("5")])["pass"])
+        self.assertFalse(score("skip", [answer("15")])["pass"])
+        pending = {
+            "type": "item.started",
+            "item": {"type": "mcp_tool_call", "id": "a", "tool": "hub_connect"},
+        }
+        self.assertFalse(score("skip", [pending, answer("5")])["pass"])
+
+        def call(tool, **args):
+            return {
+                "type": "item.completed",
+                "item": {
+                    "type": "mcp_tool_call",
+                    "server": "joongi-hub",
+                    "tool": tool,
+                    "status": "completed",
+                    "arguments": args,
+                },
+            }
+
+        self.assertFalse(
+            score(
+                "email",
+                [call("hub_read_skill", name="usual-korean", path="absent"), answer("한국어")],
+            )["pass"]
+        )
+        self.assertFalse(
+            score("notion", [call("hub_list_servers"), call("hub_read_skill"), answer("미등록")])[
+                "pass"
+            ]
+        )
+        self.assertFalse(
+            score(
+                "env-launch",
+                [
+                    call("hub_search", query="notes"),
+                    call("hub_environment", action="run", preset="dev"),
+                    answer("실행"),
+                ],
+            )["pass"]
+        )
+
     def test_notes_must_read_source_and_avoid_external_calls(self):
         def call(tool, path=None):
             return {
@@ -23,6 +96,9 @@ class RoutingScore(unittest.TestCase):
         }
         source = call("hub_read_skill", "references/documentation-testing.md")
         self.assertTrue(score("notes", [source, answer])["pass"])
+        for other in ("command_execution", "web_search", "file_change"):
+            command = {"type": "item.completed", "item": {"type": other}}
+            self.assertFalse(score("notes", [command, source, answer])["pass"])
         self.assertTrue(score("notes", [call("hub_search"), source, answer])["pass"])
         self.assertFalse(score("notes", [call("hub_search"), answer])["pass"])
         self.assertFalse(score("notes", [call("hub_read_skill", "SKILL.md"), answer])["pass"])
@@ -48,7 +124,24 @@ class RoutingScore(unittest.TestCase):
                     "type": "item.completed",
                     "item": {"phase": "final_answer", "text": " ".join(CASES[case][2])},
                 }
-                self.assertTrue(score(case, [read, answer])["pass"])
+                if case in {"media", "handoff"}:
+                    search = {
+                        **read,
+                        "item": {
+                            **read["item"],
+                            "tool": "hub_search",
+                            "arguments": {"query": "영상"},
+                        },
+                    }
+                    self.assertFalse(score(case, [search, answer])["pass"])
+                    self.assertTrue(score(case, [search, read, answer])["pass"])
+                else:
+                    self.assertTrue(score(case, [read, answer])["pass"])
+                remote = {
+                    **read,
+                    "item": {**read["item"], "arguments": {"name": "fixture__remote-review"}},
+                }
+                self.assertFalse(score(case, [read, remote, answer])["pass"])
                 for tool in ("hub_connect", "hub_call", "hub_auth_start", "hub_approval_request"):
                     other = {**read, "item": {**read["item"], "tool": tool}}
                     self.assertFalse(score(case, [other, read, answer])["pass"])

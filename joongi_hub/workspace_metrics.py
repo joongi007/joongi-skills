@@ -131,7 +131,7 @@ class HubMemory:
 def record(history, current):
     old = history.get("last", {})
     elapsed = current["time"] - old.get("time", 0)
-    point = {"memory_mib": current["memory_mib"]}
+    point = {"memory_mib": current["memory_mib"], "time": current["time"]}
     if 0 < elapsed <= 90 and old.get("group") == current["group"]:
         for key, field, scale in (
             ("cpu", "cpu_millicores", 1e6),
@@ -146,7 +146,6 @@ def record(history, current):
     history["growth"] = baseline(history, current["time"], current["memory_mib"], current["group"])
     history["last"] = current
     history["points"] = (history.get("points", []) + [point])[-WINDOW:]
-    history["peak"] = max(history.get("peak", 0), current["memory_mib"])
     return history
 
 
@@ -162,16 +161,28 @@ def distribution(values):
     }
 
 
-def summarize(records, limits):
-    points = [p for _, history in records for p in history.get("points", [])]
+def summarize(records, limits, *, since=None):
+    points = [
+        p
+        for _, history in records
+        for p in history.get("points", [])
+        if since is None or p.get("time", 0) >= since
+    ]
     stats = {
         k: distribution([p[k] for p in points if k in p])
-        for k in sorted({k for p in points for k in p})
+        for k in sorted({k for p in points for k in p if k != "time"})
     }
-    peak = max((h.get("peak", 0) for _, h in records), default=0)
-    last = max((h.get("last", {}).get("time", 0) for _, h in records), default=0)
+    peak = stats.get("memory_mib", {}).get("max", 0)
+    last = max((p.get("time", 0) for p in points), default=0)
     flags = []
-    growth = next((h["growth"] for _, h in records if h.get("growth")), None)
+    growth = next(
+        (
+            h["growth"]
+            for _, h in records
+            if h.get("growth") and (since is None or h["growth"]["observed_at"] >= since)
+        ),
+        None,
+    )
     if growth:
         flags.append("memory_growth")
     if len(points) < 12 or stats.get("cpu_millicores", {}).get("count", 0) < 10:
@@ -180,7 +191,12 @@ def summarize(records, limits):
         flags.append("failed_run")
     if stats.get("throttled_periods", {}).get("max", 0) > 0:
         flags.append("cpu_throttled")
-    if peak >= limits["memory_mib"] * 0.9:
+    if any(
+        p.get("memory_mib", 0) >= history.get("memory_limit_mib", limits["memory_mib"]) * 0.9
+        for _, history in records
+        for p in history.get("points", [])
+        if since is None or p.get("time", 0) >= since
+    ):
         flags.append("memory_pressure")
     recommended = None
     if not flags:

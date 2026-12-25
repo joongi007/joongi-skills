@@ -5,6 +5,7 @@ import json
 import time
 import uuid
 
+from joongi_hub.profiles import Projects
 from joongi_hub.workspace import DEFAULTS, fail, get_policy, identifier, shape
 
 TOOL = "hub_workspace_configure"
@@ -53,6 +54,7 @@ def current(db, workspace, project):
         config = json.loads(row["config"])
         config.pop("kubeconfig_hash", None)
         config.pop("peers", None)
+        config.pop("peer_registrations", None)
         config["gpu"] = bool(config["gpu"])
         for component in config["components"].values():
             component.pop("data_scope", None)
@@ -61,7 +63,7 @@ def current(db, workspace, project):
 
 
 def validate_shape(project, change):
-    if len(json.dumps(change, allow_nan=False)) > 65536:
+    if len(json.dumps(change, ensure_ascii=False, allow_nan=False).encode("utf-8")) > 65536:
         fail("설정 변경은 64 KiB까지 가능합니다.")
     if project:
         items = shape(change, ("presets",), ("presets",))["presets"]
@@ -82,7 +84,11 @@ def state(workspace, db, project):
     scope = [project["id"], project["root"]] if project else []
     key = "workspace-review:" + (project["id"] if project else "@global")
     config = current(db, workspace, project)
-    revision = hashlib.sha256(json.dumps([scope, config], sort_keys=True).encode()).hexdigest()
+    # An existing form can add any registered peer, including one not in the old preset.
+    identities = Projects(workspace.directory.parent).registrations() if project else {}
+    revision = hashlib.sha256(
+        json.dumps([scope, config, identities], sort_keys=True).encode()
+    ).hexdigest()
     proposal = workspace.setting(db, key)
     if proposal and proposal["scope"] != scope:
         proposal = None
@@ -166,7 +172,8 @@ def owner(workspace, project, body=None):
         if project:
             workspace.save_config(db, project, change, merge=True)
         else:
-            workspace.save(db, "policy", get_policy({**config["policy"], **change["policy"]}))
-    if not project and change["policy"].get("pause_new") is False:
+            policy = get_policy({**config["policy"], **change["policy"]})
+            workspace.save(db, "policy", policy)
+    if not project and policy["auto_worker"]:
         workspace.wake()
     return {"saved": True}

@@ -403,7 +403,7 @@ class CodeGraph:
             seen = {symbol["id"]}
             affected = []
             by_id = {item["id"]: item for item in self.symbols}
-            while queue and len(affected) < limit:
+            while queue and len(affected) <= limit:
                 current, distance = queue.popleft()
                 if distance >= depth:
                     continue
@@ -411,11 +411,13 @@ class CodeGraph:
                     if caller not in seen:
                         seen.add(caller)
                         affected.append({"symbol": by_id[caller], "distance": distance + 1})
+                        if len(affected) > limit:
+                            break
                         queue.append((caller, distance + 1))
             return {
                 "symbol": symbol,
-                "affected": affected,
-                "truncated": bool(queue),
+                "affected": affected[:limit],
+                "truncated": len(affected) > limit,
                 "depth": depth,
                 "fingerprint": self.fingerprint,
             }

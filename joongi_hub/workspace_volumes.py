@@ -15,6 +15,8 @@ def volume_path(root, profile, preset, component):
     for name in (profile, preset, component):
         if not isinstance(name, str) or not NAME.fullmatch(name):
             raise ValueError("볼륨 구성 이름을 확인하세요.")
+    if component == "db-access":
+        raise ValueError("db-access는 관리형 DB 전용 경로입니다.")
     return Path(root) / VOLUMES / profile / preset / component
 
 
@@ -76,22 +78,34 @@ def checked_directory(root, directory, *, create=False):
     return directory
 
 
+class VolumeScanLimit(Exception):
+    """The directory contains more entries than one inspection may enumerate."""
+
+
 def existing_volumes(root, profile):
     base = checked_directory(root, Path(root) / VOLUMES / profile)
     if not base.is_dir():
         return
+    limited = False
     with os.scandir(base) as presets:
         for index, preset in enumerate(presets):
             if index >= 128:
-                break
+                raise VolumeScanLimit
             if not NAME.fullmatch(preset.name) or not preset.is_dir(follow_symlinks=False):
                 continue
             with os.scandir(preset.path) as components:
                 for position, component in enumerate(components):
                     if position >= 8:
+                        limited = True
                         break
-                    if NAME.fullmatch(component.name) and component.is_dir(follow_symlinks=False):
+                    if (
+                        component.name != "db-access"
+                        and NAME.fullmatch(component.name)
+                        and component.is_dir(follow_symlinks=False)
+                    ):
                         yield preset.name, component.name
+    if limited:
+        raise VolumeScanLimit
 
 
 def open_directory(start, parts):

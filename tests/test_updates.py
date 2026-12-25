@@ -9,7 +9,7 @@ from joongi_hub import updates
 from joongi_hub.errors import RpcError
 from joongi_hub.service import Hub
 from joongi_hub.upstream import MODERN
-from scripts.install_manager import Installer, InstallError
+from scripts.install_manager import Installer, InstallError, RollbackError
 
 REV = "a" * 40
 
@@ -79,6 +79,27 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.u.call({"action": "request"})["status"], "pinned")
         self.latest.assert_not_called()
 
+    def test_missing_registration_is_a_local_conflict_and_is_not_reinstalled(self):
+        path = self.home / ".codex/config.toml"
+        path.write_text('model="manual"\n')
+        self.u.mode("auto")
+        self.assertEqual(self.u.status()["agents"]["codex"], "local_conflict")
+        self.assertEqual(self.u.check(daily=True)["status"], "partial")
+        self.assertEqual(path.read_text(), 'model="manual"\n')
+        self.assertEqual(self.u.status()["agents"]["codex"], "local_conflict")
+
+    def test_replacing_a_release_or_reinstalling_clears_old_check_results(self):
+        self.u.mode("auto")
+        self.assertEqual(self.u.check(daily=True)["status"], "updated")
+        manager = Installer(self.home, self.source)
+        manager.manifest.pop("release_revision")
+        manager.install(["codex"])
+        self.assertEqual(self.u.status()["status"], "unchecked")
+        self.assertNotIn("latest", self.u.status())
+        Installer(self.home, self.source).uninstall()
+        Installer(self.home, self.source).install(["codex"])
+        self.assertEqual(self.u.status()["mode"], "notify")
+
     def test_automatic_cannot_register_agent(self):
         (self.home / ".claude").mkdir()
         self.u.mode("auto")
@@ -118,12 +139,38 @@ class UpdateTests(unittest.TestCase):
         self.assertFalse(list(external.iterdir()))
         self.assertFalse((self.home / ".claude.json").exists())
 
+    def test_windows_recovery_is_not_reported_as_a_normal_partial_update(self):
+        self.peer.return_value = {"host": "recovery_required"}
+        self.u.mode("auto")
+        result = self.u.check(daily=True)
+        self.assertEqual(result["status"], "recovery_required")
+        self.assertEqual(result["mode"], "manual")
+        self.assertEqual(result["result"]["windows"], self.peer.return_value)
+        self.assertEqual(result["result"]["local"]["codex"], "updated")
+        self.u.check(daily=True)
+        self.peer.assert_called_once()
+
+    def test_native_recovery_reports_only_a_status(self):
+        argv = ["native", "", str(self.home), "null", str(self.source), REV, "0", "0"]
+        with (
+            patch.object(updates.sys, "argv", argv),
+            patch.object(updates, "os") as fake_os,
+            patch.object(Path, "home", return_value=self.home),
+            patch.object(updates, "_update_peer", side_effect=RollbackError("private path")),
+            patch("builtins.print") as output,
+        ):
+            fake_os.name = "nt"
+            updates.native_peer()
+        output.assert_called_once_with(json.dumps({"host": "recovery_required"}))
+
     def test_local_changes_survive(self):
         self.dest.write_text("my edit")
         self.u.check()
         outcome = self.u.check(approval=REV)
         self.assertEqual(outcome["result"]["local"]["codex"], "local_conflict")
         self.assertEqual(self.dest.read_text(), "my edit")
+        self.assertEqual(self.u.check()["agents"]["codex"], "local_conflict")
+        self.assertEqual(self.u.status()["status"], "partial")
 
     def test_stdio_and_wrapped(self):
         hub = Hub(self.source / "skills", self.home / "hub-state")

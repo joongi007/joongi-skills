@@ -30,14 +30,18 @@ Windows 경로를 WSL 연결에 전달하면 `D:\Project\game`을 `/mnt/d/Projec
 uv venv "$HOME/.local/share/joongi-hub/tools/code-review-graph" --python 3.14
 uv pip install --python "$HOME/.local/share/joongi-hub/tools/code-review-graph/bin/python" 'code-review-graph==2.3.9'
 
-# 기본은 프로젝트 선택 방식. 공용 영구 저장소에 등록한다.
+# 기본 Docker 격리 환경을 준비한다. 허용할 프로젝트 경로는 실제 경로로 바꾼다.
+joongi-hub sandbox --prepare
 python3 scripts/check_review_graph.py \
   --python "$HOME/.local/share/joongi-hub/tools/code-review-graph/bin/python" \
-  --register
+  --read-root /path/to/project --register
 ```
 
 이미 같은 ID가 등록돼 있으면 설정을 검토하고 `--replace`로 명시적으로 교체한다.
-`--print-config`는 UI에 넣을 JSON을 만든다. 외부 Python 환경은 자동 설치하지 않는다.
+등록할 때 실제로 존재하는 프로젝트 경로를 `--read-root`로 지정한다. 여러 경로는 옵션을 반복한다.
+교체할 때는 계속 허용할 경로를 모두 지정한다. 지원되는 Linux 파일시스템은 `--process-backend landlock`도 사용할 수 있다.
+`--print-config`는 설정 미리보기만 한다. 외부 Python 환경은 자동 설치하지 않는다. 등록 전에 격리 환경에서 실행 모듈과 어댑터의 도구 목록을 확인한다.
+같은 경로를 새 저장소로 교체하면 새 색인이 필요하다.
 프로젝트에 고정한 연결이 필요한 경우에만 `--fixed-project --target /절대/프로젝트경로`를 쓴다.
 이 경우의 `--data-dir`은 원래 단일 프로젝트의 상태 폴더다. 공용 기본값으로 쓰지 않는다.
 

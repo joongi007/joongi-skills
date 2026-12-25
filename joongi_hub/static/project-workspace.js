@@ -44,6 +44,8 @@ window.createProjectViews = ({
       paused_by_owner: '사용자가 새 작업 실행을 일시 중지했습니다.',
       windows_capacity_unknown: 'Windows 드라이브 또는 호스트 상태를 확인할 수 없습니다.',
       concurrency_limit: '동시 실행 한도에 도달했습니다.',
+      host_port_in_use:
+        '고정 포트가 이미 사용 중입니다. 포트를 비우거나 자동 배정으로 바꾼 뒤 다시 실행하세요.',
       host_port_reserved: '다른 Hub 작업이 같은 로컬 포트를 사용 중입니다.',
       cpu_millicores_budget: 'CPU 여유를 기다리고 있습니다.',
       memory_mib_budget: '메모리 여유를 기다리고 있습니다.',
@@ -57,6 +59,9 @@ window.createProjectViews = ({
       queue_expired: '대기 한도를 넘어 요청을 종료했습니다.',
       registration_changed: '대기 중 프로젝트나 실행 구성이 변경됐습니다.',
       launch_failed: '실행에 실패했습니다. 로컬 런타임과 이미지를 확인하세요.',
+      kubeconfig_changed:
+        '전용 kubeconfig가 변경됐습니다. 원래 클러스터와 파일을 확인해야 작업을 정리할 수 있습니다.',
+      credentials_changed: '연결한 키가 변경되었거나 사용 권한이 회수되어 중지합니다.',
       cleanup_retry: '정리하지 못한 리소스가 있어 다시 확인합니다.',
       runtime_unavailable: '실행 환경의 상태를 확인할 수 없습니다.',
       lease_expired_or_runtime_missing: '보관 기한이 끝났거나 실행 환경이 사라졌습니다.',
@@ -86,6 +91,7 @@ window.createProjectViews = ({
           details.append(el('pre', {}, result.log || '저장된 로그가 없습니다.'));
         });
       });
+      details.dataset.liveControl = 'record:' + job.id;
       const stoppable = ['queued', 'starting', 'running'].includes(job.state);
       const stop = button(
         job.kind === 'service' && job.state !== 'queued' ? '환경 중지' : '작업 취소',
@@ -100,6 +106,7 @@ window.createProjectViews = ({
           }, stop),
         'small',
       );
+      stop.dataset.liveControl = 'stop:' + job.id;
       return el(
         'section',
         { class: 'connection', 'data-job': job.id },
@@ -153,6 +160,7 @@ window.createProjectViews = ({
         }, pause),
       'small',
     );
+    pause.dataset.liveControl = work.policy.pause_new ? 'resume' : 'pause';
     return [
       summary,
       el(
@@ -184,6 +192,32 @@ window.createProjectViews = ({
           )
         : null,
     ].filter(Boolean);
+  }
+
+  function refreshWorkspaceLive(live, work) {
+    const next = live.cloneNode(false);
+    next.append(...workspaceLive(work));
+    if (live.isEqualNode(next)) return;
+    const focused = document.activeElement;
+    // Keep log contents and in-flight controls only for the same job and action.
+    const controls = new Map(
+      [...next.querySelectorAll('[data-live-control]')].map((node) => [
+        node.dataset.liveControl,
+        node,
+      ]),
+    );
+    for (const old of live.querySelectorAll('[data-live-control]')) {
+      const fresh = controls.get(old.dataset.liveControl);
+      if (!fresh || !(old.open || old.disabled || old.contains(focused))) continue;
+      if (old.tagName === 'BUTTON' && old.textContent !== fresh.textContent) {
+        if (!old.disabled) continue;
+        old.textContent = fresh.textContent;
+      }
+      fresh.replaceWith(old);
+    }
+    live.replaceChildren(...next.children);
+    if (live.contains(focused) && focused !== document.activeElement)
+      focused.focus({ preventScroll: true });
   }
 
   function monitorPanel() {
@@ -220,7 +254,9 @@ window.createProjectViews = ({
         el(
           'p',
           { class: 'hint' },
-          '설정과 제안에서 공용 모듈을 켜세요. 현재 Hub 프로세스와 실행 중인 Compose 작업을 측정합니다. JVM 힙과 컨테이너 메모리는 다릅니다.',
+          data.modules.observability?.enabled
+            ? '현재 Hub 프로세스와 실행 중인 Compose 작업을 측정합니다. JVM 힙과 컨테이너 전체 메모리는 다릅니다.'
+            : '공용 범위의 설정과 제안에서 자원 실측을 켜면 CPU와 메모리 사용량을 확인할 수 있습니다.',
         ),
       );
       const growthNote = (growth) =>
@@ -259,7 +295,7 @@ window.createProjectViews = ({
           if (scope !== getProfile()) return;
           await api('/api/v1/workspace/lease', {
             method: 'POST',
-            body: JSON.stringify({ service: service.service, action }),
+            body: JSON.stringify({ service: service.service, revision: service.revision, action }),
           });
           await refresh();
         };
@@ -268,12 +304,15 @@ window.createProjectViews = ({
             'section',
             { class: 'connection' },
             el('h3', {}, service.service + ' · ' + service.state),
+            service.other_sessions
+              ? el('p', {}, '다른 세션에서 사용 중입니다. 각 세션이 사용 권한을 따로 관리합니다.')
+              : null,
             (service.endpoints || []).map((value) => el('code', {}, value)),
             service.expires
               ? el('p', {}, '사용 기한 ' + new Date(service.expires * 1000).toLocaleString())
               : null,
             button(
-              service.expires ? '30분 연장' : '30분 사용',
+              service.expires ? '사용 연장' : '최대 30분 사용',
               () => run(() => lease('acquire')),
               'small',
             ),
@@ -362,6 +401,11 @@ window.createProjectViews = ({
     const body = el('div', { class: 'workspace-editor' });
     const panel = el('details', { class: 'task-details' }, el('summary', {}, '설정과 제안'), body);
     const endpoint = '/api/v1/workspace/settings';
+    let loadedRevision;
+    let dirty = false;
+    body.addEventListener('input', (event) => {
+      if (!event.target.closest('.workspace-review')) dirty = true;
+    });
     const pretty = (value) => JSON.stringify(value, null, 2);
     let generation = 0;
     async function read() {
@@ -369,21 +413,39 @@ window.createProjectViews = ({
       const { revision, current, pending } = await api(endpoint);
       if (id !== generation || scope !== getProfile()) return;
       const apply = async (decision, change) => {
-        if (scope !== getProfile()) return;
-        await api(endpoint, {
-          method: 'POST',
-          body: JSON.stringify({
-            revision,
-            decision,
-            ...(decision === 'save' ? { change } : { id: pending.id }),
-          }),
-        });
-        if (scope !== getProfile()) return;
-        await load();
-        panel.open = false;
-        body.replaceChildren();
-        showNotice(decision === 'reject' ? '제안을 거절했습니다.' : '설정을 저장했습니다.');
+        if (scope !== getProfile() || body.hasAttribute('aria-busy')) return;
+        const controls = body.querySelectorAll(':enabled:is(input, select, textarea, button)');
+        for (const control of controls) control.disabled = true;
+        body.setAttribute('aria-busy', 'true');
+        try {
+          await api(endpoint, {
+            method: 'POST',
+            body: JSON.stringify({
+              revision,
+              decision,
+              ...(decision === 'save' ? { change } : { id: pending.id }),
+            }),
+          });
+          if (scope !== getProfile()) return;
+          await load();
+          panel.open = false;
+          body.replaceChildren();
+          showNotice(decision === 'reject' ? '제안을 거절했습니다.' : '설정을 저장했습니다.');
+        } finally {
+          for (const control of controls) control.disabled = false;
+          body.removeAttribute('aria-busy');
+        }
       };
+      body.querySelector('.workspace-review')?.remove();
+      if (pending) {
+        const reviewPanel = proposal(pending, current, apply);
+        body.prepend(reviewPanel);
+      }
+      if (loadedRevision === revision && body.querySelector('textarea')) return;
+      const draft = dirty ? body.querySelector('textarea')?.value : null;
+      dirty = false;
+      loadedRevision = revision;
+      const reviewPanel = body.querySelector('.workspace-review');
       body.replaceChildren(
         el(
           'p',
@@ -393,7 +455,17 @@ window.createProjectViews = ({
             : '이 프로젝트에서 사용할 실행 구성을 등록합니다. 같은 이름을 저장하면 해당 구성만 교체됩니다.',
         ),
       );
-      if (pending) {
+      if (reviewPanel) body.prepend(reviewPanel);
+      if (draft)
+        body.append(
+          el(
+            'details',
+            {},
+            el('summary', {}, '설정이 바뀌었습니다. 이전 입력 내용 보기'),
+            el('pre', {}, draft),
+          ),
+        );
+      function proposal(pending, current, apply) {
         const accept = button(
           '제안 승인 및 저장',
           () => run(() => apply('accept'), accept),
@@ -409,34 +481,32 @@ window.createProjectViews = ({
         const before = Object.fromEntries(
           Object.keys(changed).map((k) => [k, Object.hasOwn(original, k) ? original[k] : null]),
         );
-        body.append(
+        return el(
+          'section',
+          { class: 'workspace-review' },
+          el('h3', {}, 'MCP 설정 제안 · ' + scope),
           el(
-            'section',
-            { class: 'workspace-review' },
-            el('h3', {}, 'MCP 설정 제안 · ' + scope),
-            el(
-              'p',
-              {},
-              '승인 후에는 에이전트가 등록된 구성을 실행할 수 있습니다. 이미지, 명령, 네트워크, 파일 접근과 공용 정책을 확인하세요.',
+            'p',
+            {},
+            '승인 후에는 에이전트가 등록된 구성을 실행할 수 있습니다. 이미지, 명령, 네트워크, 파일 접근과 공용 정책을 확인하세요.',
+          ),
+          el('strong', {}, '변경 전'),
+          el('pre', {}, pretty(before)),
+          el('strong', {}, '제안 내용'),
+          el(
+            'pre',
+            {},
+            pretty(changed).replace(
+              /[\u202a-\u202e\u2066-\u2069]/gu,
+              (c) => '\\u' + c.charCodeAt(0).toString(16),
             ),
-            el('strong', {}, '변경 전'),
-            el('pre', {}, pretty(before)),
-            el('strong', {}, '제안 내용'),
-            el(
-              'pre',
-              {},
-              pretty(changed).replace(
-                /[\u202a-\u202e\u2066-\u2069]/gu,
-                (c) => '\\u' + c.charCodeAt(0).toString(16),
-              ),
-            ),
-            el('label', {}, review, ' 변경 범위와 실행 권한을 확인했습니다.'),
-            el(
-              'div',
-              { class: 'form-actions' },
-              accept,
-              button('제안 거절', () => run(() => apply('reject'))),
-            ),
+          ),
+          el('label', {}, review, ' 변경 범위와 실행 권한을 확인했습니다.'),
+          el(
+            'div',
+            { class: 'form-actions' },
+            accept,
+            button('제안 거절', () => run(() => apply('reject'))),
           ),
         );
       }
@@ -654,18 +724,20 @@ window.createProjectViews = ({
       );
     }
     panel.addEventListener('toggle', () => {
-      if (panel.open) run(read);
-      else {
-        generation++;
-        body.replaceChildren();
-      }
+      if (panel.open && !body.hasAttribute('aria-busy')) run(read);
     });
     return panel;
   }
 
-  function workspaceRuns(work = {}) {
-    const scope = getProfile();
+  function workspaceLaunch(work = {}) {
     const names = work.presets || [];
+    const props = { class: 'workspace-launch', 'data-presets': JSON.stringify(names) };
+    if (!names.length)
+      return el(
+        'div',
+        props,
+        el('p', {}, '등록한 실행 구성이 없습니다. 아래 설정과 제안에서 추가하세요.'),
+      );
     const preset = el(
       'select',
       { 'aria-label': '실행 구성' },
@@ -694,6 +766,7 @@ window.createProjectViews = ({
             method: 'POST',
             body: JSON.stringify({
               preset: preset.value,
+              revision: names.find((item) => item.name === preset.value)?.revision,
               reason: reason.hidden ? '' : reason.value,
             }),
           });
@@ -707,6 +780,11 @@ window.createProjectViews = ({
         }, submit),
       'primary',
     );
+    return el('div', props, el('label', {}, '실행 구성', preset), reason, submit, allocation);
+  }
+
+  function workspaceRuns(work = {}) {
+    const scope = getProfile();
     const storage = el('details', { class: 'task-details' }, el('summary', {}, '프로젝트 볼륨'));
     storage.addEventListener('toggle', () => {
       if (!storage.open) return;
@@ -728,7 +806,14 @@ window.createProjectViews = ({
         const volumes = el(
           'div',
           { class: 'workspace-volumes' },
-          rows.length ? el('ul', {}, rows) : el('p', {}, '아직 프로젝트 볼륨이 없습니다.'),
+          rows.length
+            ? el('ul', {}, rows)
+            : !result.error && !result.partial
+              ? el('p', {}, '아직 프로젝트 볼륨이 없습니다.')
+              : null,
+          result.partial
+            ? el('p', {}, '목록이나 용량을 일부만 확인했습니다. 실제 사용량이 더 클 수 있습니다.')
+            : null,
           result.error ? el('p', {}, '일부 프로젝트 폴더를 읽지 못했습니다.') : null,
         );
         storage.querySelector('.workspace-volumes')?.remove();
@@ -746,24 +831,7 @@ window.createProjectViews = ({
             '수동 실행 모드입니다. 작업 관리자가 꺼져 있다면 공용 설정에서 자동 시작을 켜세요.',
           )
         : null,
-      scope !== 'global' && names.length
-        ? el(
-            'div',
-            { class: 'workspace-launch' },
-            el('label', {}, '실행 구성', preset),
-            reason,
-            submit,
-            allocation,
-          )
-        : null,
-
-      !work.enabled
-        ? el(
-            'p',
-            {},
-            '등록한 실행 구성이 없습니다. 프로젝트를 선택하고 아래 설정과 제안에서 추가하세요.',
-          )
-        : null,
+      scope !== 'global' ? workspaceLaunch(work) : null,
       el('div', { id: 'workspace-live' }, workspaceLive(work)),
       settingsPanel(),
       monitorPanel(),
@@ -867,6 +935,7 @@ window.createProjectViews = ({
                   target: doc.target,
                   path: doc.path,
                   sha256: doc.sha256,
+                  preview_id: doc.id,
                 });
                 preview.replaceChildren();
                 await refresh();
@@ -958,5 +1027,5 @@ window.createProjectViews = ({
     refresh();
   }
 
-  return { workspaceRuns, workspaceLive, renderProjectContext };
+  return { workspaceRuns, workspaceLaunch, refreshWorkspaceLive, renderProjectContext };
 };

@@ -69,6 +69,11 @@ async function main() {
   await search.getByRole('button', { name: '상세', exact: true }).first().click();
   await search.getByRole('button', { name: '지침 읽기 →' }).waitFor();
   assert(!/^null$/m.test(await search.innerText()));
+  await find('hub_list_servers');
+  await search.getByRole('button', { name: '상세', exact: true }).click();
+  await search.getByRole('button', { name: 'MCP 연결 열기 →' }).click();
+  await page.locator('[data-connection=sleeping]').waitFor();
+  await page.locator('#search-toggle').click();
   await find('sleeping');
   await search.getByRole('button', { name: '상세', exact: true }).click();
   await search.getByRole('button', { name: '연결 관리 →' }).click();

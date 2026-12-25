@@ -108,6 +108,32 @@ class AgentPanel(unittest.TestCase):
         self.assertEqual(self.request(url, "/api/v1/panel/close", {"page": page})[0], 200)
         self.wait_closed()
 
+    def test_reopen_pending_input_uses_its_own_session_even_with_a_running_panel(self):
+        self.browser.return_value = False
+        request = {"action": "request", "kind": "api_key", "alias": "demo"}
+        first = self.hub.secret_manager.call(request, "test", True)
+        self.assertFalse(first["browser_opened"])
+        second = self.hub.secret_manager.call(request, "test", True)
+        self.assertEqual(first["request_id"], second["request_id"])
+        self.assertIn("hub_open_settings", second["instructions"])
+        self.browser.assert_called_once()
+        self.browser.return_value = True
+        with patch(
+            "joongi_hub.agent_panel.running", return_value={"url": "http://127.0.0.1:12345"}
+        ):
+            result = self.call(args={"view": "secrets"})
+        self.assertNotIn("error", result)
+        url = self.browser.call_args.args[0]
+        self.assertIn("view=secrets", url)
+        self.assertNotIn("session=", json.dumps(result))
+        self.assertNotIn(first["request_id"], json.dumps(result))
+        status, data = self.request(url, "/api/v1/secrets")
+        self.assertEqual(status, 200)
+        self.assertEqual([r["alias"] for r in data["pending"]], ["demo"])
+        self.assertIn("error", self.call(False, args={"view": "secrets"}))
+        self.assertIn("error", self.call(args={"view": "secrets", "mode": "persistent"}))
+        self.assertIn("error", self.call(args={"view": "unknown"}))
+
     def test_remote_mcp_cannot_open_settings_even_with_forged_owner_metadata(self):
         self.assertIn("error", self.call(False, {"local_owner": True, "owner": "stdio-owner"}))
         self.browser.assert_not_called()

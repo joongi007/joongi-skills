@@ -13,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 
 from joongi_hub.review_graph import tool_definitions  # noqa: E402
 from joongi_hub.search import Document, parameter_text, rank  # noqa: E402
+from joongi_hub.skill_categories import skill_search_aliases  # noqa: E402
 from joongi_hub.skills import Skills  # noqa: E402
 
 
@@ -24,7 +25,7 @@ def corpus(size):
                 {"kind": "skill", **skill},
                 {
                     "name": skill["name"],
-                    "aliases": skill["name"],
+                    "aliases": skill_search_aliases(skill["name"], "builtin"),
                     "description": skill["description"],
                     "server": "",
                     "parameters": "",

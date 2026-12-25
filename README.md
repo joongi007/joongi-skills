@@ -42,7 +42,7 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 변경 경로를 확인하는 `--dry-run`, 에이전트를 지정하는 `--agent codex`, 설치 경로와 충돌 복구는
 [설치 상세](docs/installation/00-index.md)에 있습니다.
 
-**스킬만 설치하려면** 설치 명령 끝에 `--skills-only`를 붙이세요. `--skill usual-korean`을 더하면 해당 스킬만 선택합니다. 이후 `joongi-skills update`와 `joongi-skills uninstall`로 관리할 수 있습니다. [OS별 스킬 전용 설치](docs/installation/00-index.md#스킬만-설치하기)
+**스킬만 설치하려면** 설치 명령 끝에 `--skills-only`를 붙이세요. 처음 설치할 때 `--skill usual-korean`을 더하면 그 스킬만 선택합니다. 이미 전체를 설치했다면 이 옵션은 다음 업데이트 대상을 좁히고 다른 사본은 남겨 둡니다. Hub를 유지하면서 스킬만 갱신하거나 제거하려면 `joongi-skills update --skills-only` 또는 `joongi-skills uninstall --skills-only`를 사용하세요. [OS별 스킬 전용 설치](docs/installation/00-index.md#스킬만-설치하기)
 
 ## 설치 후 첫 사용
 
@@ -54,7 +54,7 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 **처음 설치한 Hub의 외부 MCP 목록은 비어 있습니다.** 개발자의 MCP 등록·인증은 배포하지 않습니다.
 Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설정해야 합니다.
 [첫 사용 안내](docs/getting-started/00-index.md) · [인증과 호출 승인](docs/operations/05-auth-project-skills.md).
-개발용 키를 채팅에 붙여 넣지 않고 [비밀 관리](site/docs/secrets.md)에서 검사나 프로젝트 실행에 연결할 수 있습니다. 기존 .env도 그대로 쓸 수 있습니다. 기본 설정은 꺼짐입니다.
+[프로젝트 등록과 첫 실행](site/docs/start.md#프로젝트를-한-번에-등록하고-실행하기)은 공용 연결에서 요청할 수 있습니다. 현재 폴더와 실행 명령, 환경변수에 연결할 키, 예상 비용을 한 화면에서 확인하고 승인하세요. 기존 `.env`와 에이전트 설정은 그대로 둡니다. 키를 보관하려면 [비밀 관리](site/docs/secrets.md)를 켜세요.
 
 다른 PC로 옮길 때는 [MCP 설정 옮기기](site/docs/mcp.md#mcp-설정-옮기기)에서 인증 비밀을 제외한 HTTPS 등록 정보를 내보낼 수 있습니다.
 
@@ -83,23 +83,16 @@ Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설
 
 Hub를 연결했다면 “내 Hub에 새 버전이 있는지 확인해 줘” 또는 “Hub와 공용 스킬을 업데이트해 줘”라고 요청할 수 있습니다. **공용 → 연결 설정 → Hub 업데이트**에서 자동 업데이트와 버전 고정을 선택합니다. [승인 방식과 Windows·WSL 연동](site/docs/install.md#에이전트에게-업데이트-맡기기)
 
-macOS·Linux·WSL에서는 다음 전체 경로 명령을 사용합니다. `~/.local/bin`이 PATH에 있다면 경로를 생략해도 됩니다.
+원하는 작업의 명령 한 줄만 실행하세요. [Windows 명령 안내](docs/installation/00-index.md#windows)
 
-```bash
-~/.local/bin/joongi-hub open
-~/.local/bin/joongi-skills status
-~/.local/bin/joongi-skills update
-~/.local/bin/joongi-hub stop
-~/.local/bin/joongi-skills uninstall --dry-run
-~/.local/bin/joongi-skills uninstall
-```
-
-Windows에서는 다음 형식입니다. [OS별 전체 명령](docs/installation/00-index.md#windows).
-
-```powershell
-& "$HOME/.local/bin/joongi-hub.cmd" open
-& "$HOME/.local/bin/joongi-skills.cmd" update
-```
+| 하려는 일 | macOS·Linux·WSL | Windows PowerShell |
+|---|---|---|
+| 설치 상태 확인 | `~/.local/bin/joongi-skills status` | `& "$HOME/.local/bin/joongi-skills.cmd" status` |
+| 업데이트 | `~/.local/bin/joongi-skills update` | `& "$HOME/.local/bin/joongi-skills.cmd" update` |
+| 관리 화면 열기 | `~/.local/bin/joongi-hub open` | `& "$HOME/.local/bin/joongi-hub.cmd" open` |
+| 관리 웹 종료 | `~/.local/bin/joongi-hub stop` | `& "$HOME/.local/bin/joongi-hub.cmd" stop` |
+| 제거 대상 미리 보기 | `~/.local/bin/joongi-skills uninstall --dry-run` | `& "$HOME/.local/bin/joongi-skills.cmd" uninstall --dry-run` |
+| 설치 파일 제거 | `~/.local/bin/joongi-skills uninstall` | `& "$HOME/.local/bin/joongi-skills.cmd" uninstall` |
 
 원격 설치는 같은 배포 주소에서 갱신하고, 클론 설치는 저장소에서 `git pull --ff-only` 후 업데이트합니다.
 업데이트할 때 새로 발견한 에이전트도 등록합니다. 제거는 관리 중인 설치 파일을 대상으로 하며

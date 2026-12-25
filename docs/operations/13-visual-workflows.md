@@ -46,4 +46,4 @@ native 스킬의 이름·설명, 검색 모호성·유지보수 비용은 남습
 회사 디자인을 우선하려면 [출처·디자인 묶음 설정](14-catalog-preferences.md)을 사용합니다.
 Hub에서 끈다고 native로 설치된 디자인 지침이 사라지지는 않으므로 설치 선택도 별도로 확인합니다.
 
-이미지 입력의 자원 제한은 [web-security §4.2](../../skills/engineering-playbook/references/web-security.md#42-이미지-압축-폭탄-메타데이터)를 확인하세요.
+이미지 입력의 자원 제한은 [web-security §4.2](../../skills/engineering-playbook/references/web-security.md#42-이미지-압축-폭탄--메타데이터)를 확인하세요.

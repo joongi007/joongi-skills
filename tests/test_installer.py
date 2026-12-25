@@ -18,6 +18,7 @@ from unittest.mock import patch
 from scripts.install_manager import (
     Installer,
     InstallError,
+    RollbackError,
     download_bundle,
     jsonc_data,
     jsonc_update,
@@ -100,6 +101,50 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(manager.exists())
         self.assertFalse((self.home / ".agents/skills/usual-korean").exists())
         self.assertEqual(config.read_text(encoding="utf-8"), original)
+
+    def test_next_update_with_legacy_runtime_helpers(self):
+        # A prior release only copies these helper files when it installs its successor.
+        source = Path(__file__).resolve().parents[1]
+        scripts = self.root / "legacy/scripts"
+        scripts.mkdir(parents=True)
+        for filename in ("install_manager.py", "verify_release.py"):
+            shutil.copy2(source / "scripts" / filename, scripts / filename)
+        (scripts / "__init__.py").touch()
+        self.add_bundled_skill("usual-korean")
+        package = scripts.parent / "joongi_hub"
+        package.mkdir()
+        for filename in ("__init__.py", "errors.py", "skill_categories.py"):
+            shutil.copy2(source / "joongi_hub" / filename, package / filename)
+        (self.home / ".codex").mkdir()
+        args = ["--home", str(self.home), "--source", str(self.source)]
+        self.assertEqual(main(["install", *args, "--skills-only"]), 0)
+        subprocess.run(
+            [sys.executable, "-I", "-B", str(scripts / "install_manager.py"), "update", *args],
+            check=True,
+        )
+        self.assertTrue((self.home / ".agents/skills/usual-korean/SKILL.md").exists())
+
+    def test_legacy_manifest_preserves_per_agent_additions_and_removals(self):
+        self.add_bundled_skill("applying-design-systems")
+        manager = self.installer()
+        manager.install(["claude", "codex"], exclude_categories=["design"])
+        manager = self.installer()
+        manager.stage_removal(self.home / ".agents/skills/example")
+        manager._stage(
+            self.home / ".agents/skills/applying-design-systems",
+            self.source / "skills/applying-design-systems",
+            "tree",
+        )
+        manager.manifest.pop("skill_selection_version")
+        manager._apply()
+        for _ in range(2):
+            manager = self.installer()
+            manager.updating = True
+            manager.install(["claude", "codex"])
+            self.assertFalse((self.home / ".agents/skills/example").exists())
+            self.assertTrue((self.home / ".claude/skills/example").is_dir())
+            self.assertTrue((self.home / ".agents/skills/applying-design-systems").is_dir())
+            self.assertFalse((self.home / ".claude/skills/applying-design-systems").exists())
 
     def test_skills_only_operations_preserve_an_existing_hub(self):
         self.installer().install(["claude"])
@@ -649,6 +694,151 @@ class InstallerTests(unittest.TestCase):
         launcher_name = "joongi-hub.cmd" if os.name == "nt" else "joongi-hub"
         self.assertTrue((self.home / ".local/bin" / launcher_name).exists())
         self.assertFalse((self.home / ".local/share/joongi-skills/install.lock").exists())
+
+    def test_recheck_original_and_manifest_after_health_check(self):
+        config = self.home / ".codex/config.toml"
+        config.parent.mkdir()
+        config.write_bytes(b'model = "test"\n')
+        self.installer().install(["codex"])
+        marker = b"\n# saved by another editor\n"
+        original = config.read_bytes()
+        manager = self.installer()
+
+        def late_save(_):
+            (backup,) = config.parent.glob(".joongi-backup-*/original")
+            backup.write_bytes(original + marker)
+
+        manager.health_check = late_save
+        with self.assertRaises(InstallError):
+            manager.install(["codex"])
+        self.assertEqual(config.read_bytes(), original + marker)
+        manager = self.installer()
+        replacement = json.dumps({**manager.manifest, "external": True}).encode()
+        manager.health_check = lambda _: manager.manifest_path.write_bytes(replacement)
+        with self.assertRaises(InstallError):
+            manager.install(["codex"])
+        self.assertEqual(manager.manifest_path.read_bytes(), replacement)
+        self.assertEqual(config.read_bytes(), original + marker)
+
+    def test_editor_replaces_settings_after_backup(self):
+        config = self.home / ".codex/config.toml"
+        config.parent.mkdir()
+        original = b'model = "local-choice"\n'
+        edited = original + b"# changed by editor\n"
+        config.write_bytes(original)
+        installer = self.installer()
+        rename = Path.rename
+
+        def save_after_move(path, destination):
+            moved = rename(path, destination)
+            if path == config:
+                pending = path.with_suffix(".tmp")
+                pending.write_bytes(edited)
+                pending.replace(config)
+            return moved
+
+        with patch.object(Path, "rename", save_after_move), self.assertRaises(RollbackError):
+            installer.install(["codex"])
+        (backup,) = config.parent.glob(".joongi-backup-*/original")
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertEqual(config.read_bytes(), edited)
+        self.assertFalse(installer.runtime.exists())
+        self.assertFalse(installer.manifest_path.exists())
+
+    def test_one_failed_rollback_keeps_original_and_restores_other_paths(self):
+        config = self.home / ".codex/config.toml"
+        config.parent.mkdir()
+        original = b'model = "local-choice"\n'
+        config.write_bytes(original)
+        installer = self.installer()
+        installer.health_check = unittest.mock.Mock(side_effect=OSError("health check failed"))
+        move = installer._move_new
+
+        def deny_restore(path, destination):
+            if path.name == "original" and destination == config:
+                raise PermissionError("busy")
+            return move(path, destination)
+
+        with (
+            patch.object(installer, "_move_new", deny_restore),
+            self.assertRaises(RollbackError) as error,
+        ):
+            installer.install(["codex"])
+        (backup,) = config.parent.glob(".joongi-backup-*/original")
+        self.assertEqual(backup.read_bytes(), original)
+        self.assertIn(str(backup), str(error.exception))
+        self.assertFalse(installer.runtime.exists())
+        self.assertFalse((self.home / ".agents/skills/example").exists())
+        self.assertFalse((installer.state / "install.lock").exists())
+
+    def test_verified_bootstrap_and_fresh_clone_reinstall(self):
+        revision = "a" * 40
+        (self.source / "joongi_hub/connections.py").write_text("", encoding="utf-8")
+        (self.source.parent / ".verified-revision").write_text(revision, encoding="ascii")
+        args = ["--home", str(self.home), "--source", str(self.source)]
+        with patch.dict(
+            os.environ, {"JOONGI_INSTALL_DOWNLOAD_BASE": "https://example.invalid/project"}
+        ):
+            self.assertEqual(main(["install", *args]), 0)
+        installed = self.installer()
+        self.assertEqual(installed.manifest["source"], str(installed.runtime))
+        self.assertEqual(installed.manifest["release_revision"], revision)
+        with (
+            patch(
+                "scripts.install_manager.__file__",
+                str(installed.runtime / "scripts/install_manager.py"),
+            ),
+            patch("scripts.install_manager.download_bundle") as download,
+        ):
+            self.assertEqual(main(["install", "--home", str(self.home)]), 0)
+            download.assert_not_called()
+        installed = self.installer()
+        self.assertEqual(installed.manifest["download_base"], "https://example.invalid/project")
+        self.assertEqual(installed.manifest["release_revision"], revision)
+        installed.uninstall()
+        self.assertNotIn("download_base", self.installer().manifest)
+        self.assertEqual(main(["install", *args]), 0)
+        self.assertEqual(self.installer().manifest["source"], str(self.source))
+        self.assertNotIn("release_revision", self.installer().manifest)
+
+    def test_update_ignores_only_managed_runtime_bytecode(self):
+        self.installer().install(["codex"])
+        cache = self.installer().runtime / "joongi_hub/__pycache__"
+        cache.mkdir()
+        (cache / "__main__.cpython-312.pyc").write_bytes(b"test")
+        self.installer().install(["codex"])
+        self.assertFalse(cache.exists())
+        cache.mkdir()
+        (cache / "local.cpython-312.pyc").write_bytes(b"test")
+        with self.assertRaises(InstallError):
+            self.installer().install(["codex"])
+
+    def test_update_does_not_reinstall_removed_native_skills(self):
+        self.installer().install(["codex"])
+        self.installer().uninstall(skills_only=True)
+        args = ["--home", str(self.home), "--source", str(self.source)]
+        self.assertEqual(main(["update", *args]), 0)
+        self.assertFalse((self.home / ".agents/skills/example").exists())
+        self.assertEqual(main(["install", *args]), 0)
+        self.assertTrue((self.home / ".agents/skills/example/SKILL.md").exists())
+
+    def test_changes_before_apply_are_not_overwritten(self):
+        path = self.home / ".agents/skills/example"
+        for operation in ("create", "update", "remove"):
+            with self.subTest(operation=operation):
+                manager = self.installer()
+                if operation == "remove":
+                    manager.stage_removal(path)
+                else:
+                    manager._stage(path, self.skill, "tree")
+                path.mkdir(parents=True, exist_ok=True)
+                file = path / "SKILL.md"
+                file.write_text("editing")
+                with self.assertRaises(InstallError):
+                    manager._apply()
+                self.assertEqual(file.read_text(), "editing")
+                shutil.rmtree(path)
+                self.installer().install(["codex"])
 
     def test_update_remembers_pages_source(self):
         with patch.dict(

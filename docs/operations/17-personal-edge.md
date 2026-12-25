@@ -33,7 +33,7 @@ joongi-hub edge-browser --prepare --register \
 
 준비할 때만 Node 24.22.3 Windows x64와 공식 MCP 0.0.86 및 lock의 의존성을 받는다.
 Node SHA-256·npm SHA-512 integrity를 검증하며 글로벌 설치·npm 설치 스크립트는 실행하지 않는다.
-런타임은 Windows LocalApplicationData의 `joongi-hub/edge/<connection-id>`에 저장한다.
+런타임은 Windows LocalApplicationData의 `joongi-hub/edge/<connection-id>`에 저장한다. Windows에서 이 폴더의 절대 경로를 확인하지 못하면 준비를 중단한다. 실행 중인 프로젝트 폴더에 대신 저장하지 않는다.
 현재 사용자 전용 ACL과 DPAPI CurrentUser로 실행 정보·파일 해시·프로필·사이트 목록을 보호한다.
 등록에는 비밀이 아닌 연결 ID와 descriptor fingerprint만 들어간다.
 `prepared: true`, `registered: true`, `started: false`가 성공 결과다. 준비·검색·목록 조회는 Edge를 열지 않는다.

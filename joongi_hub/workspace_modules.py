@@ -48,7 +48,8 @@ def catalog(workspace, project):
     yield descriptor(
         CAPACITY,
         (
-            "First step before dev or test requests. Read active jobs, ports and presets. "
+            "For managed container jobs, ports and presets. Local project setup uses "
+            "hub_project_setup. "
             "When explaining monitoring always mention Compose totals, not JVM heap, "
             "storage cost and consent. "
             "Use next_tool and session_cleanup. Reports Hub RSS, not proof of a leak. "
@@ -60,6 +61,7 @@ def catalog(workspace, project):
         ),
         (
             "공용 자원 상한 모니터링 모듈 활성화 PostgreSQL Valkey Redis port "
+            "포트 자동 배정 포트 관리 자원 관리 메모리 사용량 세션 자동 회수 실측 공유 DB "
             "routing monitoring metrics"
         ),
         True,
@@ -102,12 +104,13 @@ def catalog(workspace, project):
             (
                 "Lease approved service for managed stdio session or 30 minutes, or "
                 "release its lease. See shared_services in "
-                "hub_workspace_capacity first. Credentials are not returned."
+                "hub_workspace_capacity and pass its revision. Credentials are not returned."
             ),
             "공용 인프라 PostgreSQL Redis Valkey 임대 반환",
             False,
             {
                 "service": {"type": "string"},
+                "revision": {"type": "string", "pattern": "^[a-f0-9]{24}$"},
                 "action": {"type": "string", "enum": ["acquire", "release"]},
             },
             ("service", "action"),
@@ -158,7 +161,7 @@ def invoke(workspace, project, name, args):
         )
         return result
     if name == LEASE:
-        shape(args, ("service", "action"), ("service", "action"))
+        shape(args, ("service", "action", "revision"), ("service", "action"))
         return workspace.lease(project, **args)
     shape(args, ())
     status = workspace_settings.request(workspace, project, {})
@@ -179,7 +182,16 @@ def invoke(workspace, project, name, args):
         status["active"] = [
             {
                 k: j[k]
-                for k in ("id", "name", "state", "note", "endpoints", "allocation", "keep_running")
+                for k in (
+                    "id",
+                    "name",
+                    "state",
+                    "note",
+                    "endpoints",
+                    "allocation",
+                    "keep_running",
+                    "session_cleanup",
+                )
                 if k in j
             }
             for j in jobs

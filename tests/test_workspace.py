@@ -3,6 +3,7 @@
 import copy
 import json
 import os
+import socket
 import subprocess
 import sys
 import tempfile
@@ -14,12 +15,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 from joongi_hub.errors import RpcError
-from joongi_hub.local_auth import local_token
+from joongi_hub.local_auth import authenticate_local, local_token
 from joongi_hub.service import Hub
 from joongi_hub.upstream import MODERN
 from joongi_hub.workspace import DEFAULTS, NAMES, Workspace, entry, get_preset, tick
 from joongi_hub.workspace_runtime import (
     LABEL,
+    HostPortInUse,
     Runtime,
     compose_model,
     host_sample,
@@ -102,6 +104,191 @@ class WorkspaceTests(unittest.TestCase):
 
     def run_tick(self, **capacity):
         tick(self.workspace, self.runtime, sample(**capacity))
+
+    def test_expiry_and_unavailable_ports_hide_stale_addresses(self):
+        self.config["presets"]["dev"]["components"]["web"]["host_port"] = "auto"
+        self.workspace.configure(self.a, self.config)
+        self.workspace.apply_policy({"routing": True})
+        self.runtime.ports = lambda job: {"web": 20001}
+        job = self.workspace.submit(self.a, "dev")
+        self.run_tick()
+        self.run_tick()
+        self.assertEqual(self.status(job)["endpoints"], ["http://127.0.0.1:20001"])
+        self.runtime.ports = lambda job: {"web": 20002}
+        self.config["presets"]["dev"]["components"]["web"]["host_port"] = 20002
+        self.workspace.configure(self.b, self.config)
+        other = self.workspace.submit(self.b, "dev")
+        self.run_tick()
+        self.assertEqual(self.status(job)["endpoints"], ["http://127.0.0.1:20002"])
+        self.assertEqual(self.workspace.status(self.b, other["id"])["note"], "host_port_reserved")
+        with patch.object(self.runtime, "state", side_effect=OSError("offline")):
+            self.run_tick()
+            self.assertFalse(self.status(job).get("endpoints"))
+            with self.workspace.db() as db:
+                db.execute("UPDATE jobs SET started=1 WHERE id=?", (job["id"],))
+            self.runtime.unavailable = True
+            self.run_tick()
+            self.assertEqual(self.status(job)["state"], "cleaning")
+            self.assertEqual(self.status(job)["note"], "cleanup_retry")
+            self.runtime.unavailable = False
+            self.run_tick()
+            self.assertEqual(self.status(job)["state"], "stopped")
+
+    def test_cancelled_task_releases_only_its_own_session(self):
+        from joongi_hub import workspace_sessions as sessions
+
+        self.workspace.configure(self.a, self.config)
+        a, b = sessions.Session(self.workspace), sessions.Session(self.workspace)
+        self.addCleanup(a.close)
+        self.addCleanup(b.close)
+        with patch.object(self.workspace, "wake"):
+            self.workspace.apply_policy({"agent_sessions": True})
+            for session, task in ((a, "first"), (b, "second")):
+                token = sessions.current.set(session)
+                try:
+                    job = self.workspace.submit(self.a, "dev", task_id=task)
+                finally:
+                    sessions.current.reset(token)
+            self.workspace.cancel_submission(self.a, "first")
+            self.assertEqual(self.workspace.status(self.a)["jobs"][0]["session_count"], 1)
+            b.close()
+            self.assertEqual(self.status(job)["state"], "cancelled")
+            self.assertFalse(self.runtime.started)
+
+    def test_reused_project_does_not_inherit_old_share_or_request(self):
+        from joongi_hub import workspace_settings as settings
+
+        self.config["presets"]["dev"]["share_with"] = ["beta"]
+        self.workspace.apply_policy({"infrastructure": True})
+        self.workspace.configure(self.a, self.config)
+        self.assertEqual(len(self.workspace.shared(self.b)), 1)
+        proposal = settings.request(self.workspace, self.a, {"change": self.config})
+        revision = settings.owner(self.workspace, self.a)["revision"]
+        self.hub.projects.delete("beta")
+        self.b = self.hub.projects.put({"id": "beta", "root": self.b["root"]})
+        self.assertEqual(self.workspace.shared(self.b), [])
+        with self.assertRaises(RpcError):
+            settings.owner(
+                self.workspace,
+                self.a,
+                {"revision": revision, "decision": "accept", "id": proposal["proposal_id"]},
+            )
+        with self.assertRaises(RpcError):
+            self.workspace.lease(self.b, "alpha/dev", "acquire")
+
+    def test_submit_and_lease_recheck_the_displayed_preset_in_the_queue_transaction(self):
+        self.workspace.apply_policy({"infrastructure": True})
+        dev = self.config["presets"]["dev"]
+        dev["share_with"] = ["beta"]
+        self.workspace.configure(self.a, self.config)
+        revision = self.workspace.status(self.a)["presets"][0]["revision"]
+        peer = self.workspace.shared(self.b)[0]
+        dev["components"]["web"]["memory_mib"] = 1024
+        self.workspace.configure(self.a, self.config)
+        with self.assertRaises(RpcError):
+            self.workspace.invoke(self.a, NAMES[1], {"preset": "dev", "revision": revision})
+        with self.assertRaises(RpcError):
+            self.workspace.lease(self.b, peer["service"], "acquire", revision=peer["revision"])
+        self.assertEqual(self.workspace.status(self.a)["jobs"], [])
+        current = self.workspace.status(self.a)["presets"][0]["revision"]
+        job = self.workspace.submit(self.a, "dev", revision=current)
+        self.assertEqual(job["allocation"]["memory_mib"], 1024)
+
+    def test_legacy_removal_cannot_revive_workspace_or_token(self):
+        projects = self.hub.projects
+        token = local_token(self.hub.state_dir, "beta")
+        keep = local_token(self.hub.state_dir, "alpha")
+        self.workspace.configure(self.b, self.config)
+        job = self.workspace.submit(self.b, "dev")
+        # Simulate a previous release that deleted just the project list entry.
+        projects.path.write_text(json.dumps([self.a]), encoding="utf-8")
+        self.b = projects.put(self.b)
+        self.assertIsNone(authenticate_local(self.hub.state_dir, token, "beta"))
+        self.assertEqual(authenticate_local(self.hub.state_dir, keep, "alpha"), keep)
+        self.assertFalse(self.workspace.enabled(self.b))
+        self.assertEqual(self.workspace.status(None, job["id"])["state"], "cancelled")
+        with self.assertRaises(RpcError):
+            self.workspace.status(self.b, job["id"])
+
+    def test_orphaned_workload_can_be_stopped_before_reusing_an_id(self):
+        self.workspace.configure(self.b, self.config)
+        job = self.workspace.submit(self.b, "dev")
+        self.run_tick()
+        projects = self.hub.projects
+        projects.path.write_text(json.dumps([self.a]), encoding="utf-8")
+        with self.assertRaises(RpcError):
+            projects.put(self.b)
+        self.assertNotIn("beta", projects.registrations())
+        self.workspace.stop(None, job["id"])
+        self.run_tick()
+        self.assertFalse(self.workspace.enabled(projects.put(self.b)))
+
+    def test_active_service_prevents_orphan_on_project_edit(self):
+        self.config["presets"]["dev"]["keep_running"] = True
+        self.workspace.configure(self.a, self.config)
+        job = self.workspace.submit(self.a, "dev")
+        self.run_tick()
+        with self.assertRaises(RpcError):
+            self.hub.projects.delete("alpha")
+        with self.assertRaises(RpcError):
+            self.hub.projects.put({"id": "alpha", "root": self.b["root"]})
+        self.workspace.stop(self.a, job["id"])
+        self.run_tick()
+        self.hub.projects.delete("alpha")
+        self.assertFalse(self.workspace.enabled(self.a))
+
+    def test_active_volumes_outrank_completed_history_and_never_list_db_access(self):
+        dev = self.config["presets"]["dev"]
+        dev["components"]["web"]["data"] = "/data"
+        self.workspace.configure(self.a, self.config)
+        job = self.workspace.submit(self.a, "dev")
+        self.run_tick()
+        self.run_tick()
+        with self.workspace.db() as db:
+            for i in range(129):
+                db.execute(
+                    "INSERT INTO jobs(id,profile,root,name,config,state,note,created,finished) "
+                    "SELECT ?,profile,root,name,config,'stopped','',created+1,created+2 "
+                    "FROM jobs WHERE id=?",
+                    (f"{i:020x}", job["id"]),
+                )
+        path = volume_path(Path(self.a["root"]), "alpha", "dev", "web")
+        (path.parent / "db-access").mkdir(parents=True)
+        volumes = self.workspace.volumes(self.a)["volumes"]
+        self.assertTrue(any(v["component"] == "web" and v["workspace_active"] for v in volumes))
+        self.assertFalse(any(v["component"] == "db-access" for v in volumes))
+        dev["components"]["db-access"] = dev["components"].pop("web")
+        with self.assertRaises(RpcError):
+            self.workspace.configure(self.a, self.config)
+
+    def test_lease_revocation_and_distinct_browser_owner(self):
+        from joongi_hub.workspace_sessions import Session, current
+
+        self.config["presets"]["dev"]["share_with"] = ["beta"]
+        self.workspace.configure(self.a, self.config)
+        self.workspace.apply_policy({"infrastructure": True, "agent_sessions": True})
+        session = Session(self.workspace)
+        with patch.object(self.workspace, "wake"):
+            token = current.set(session)
+            try:
+                self.workspace.lease(self.b, "alpha/dev", "acquire")
+                self.run_tick()
+                self.run_tick()
+                self.assertIn("expires", self.workspace.shared(self.b)[0])
+            finally:
+                current.reset(token)
+            try:
+                browser = self.workspace.shared(self.b)[0]
+                self.assertNotIn("expires", browser)
+                self.assertEqual(browser["other_sessions"], 1)
+                with self.assertRaises(RpcError):
+                    self.workspace.lease(self.b, "alpha/dev", "release")
+                self.config["presets"]["dev"].pop("share_with")
+                self.workspace.configure(self.a, self.config)
+                self.run_tick()
+                self.assertFalse(self.runtime.states)
+            finally:
+                session.close()
 
     def test_submit_limits_are_bounded_and_used_for_admission(self):
         self.workspace.configure(self.a, self.config)
@@ -276,6 +463,90 @@ class WorkspaceTests(unittest.TestCase):
             self.run_tick()
         self.assertFalse(self.runtime.states)
 
+    def test_worker_exit_and_policy_activation_wake_existing_queue(self):
+        from joongi_hub.workspace import worker
+        from joongi_hub.workspace_settings import owner
+
+        self.workspace.configure(self.a, self.config)
+        with (
+            patch("joongi_hub.workspace.subprocess.Popen") as popen,
+            patch(
+                "joongi_hub.workspace.host_sample",
+                return_value={"sampled_at": time.time(), "error": "capacity_unknown"},
+            ),
+        ):
+            self.workspace.apply_policy({"auto_worker": True})
+            worker(self.workspace, once=True)
+            self.workspace.invoke(self.a, NAMES[1], {"preset": "dev"})
+            self.assertEqual(popen.call_count, 1)
+            self.workspace.apply_policy({"auto_worker": False})
+            worker(self.workspace, once=True)
+            revision = owner(self.workspace, None)["revision"]
+            owner(
+                self.workspace,
+                None,
+                {
+                    "revision": revision,
+                    "decision": "save",
+                    "change": {"policy": {"agent_sessions": True}},
+                },
+            )
+            self.assertEqual(popen.call_count, 2)
+
+    def test_shared_session_can_return_after_policy_change_and_never_outlives_job(self):
+        from joongi_hub.workspace_sessions import Session, current
+
+        service = self.config["presets"]["dev"]
+        service.update(share_with=["beta"], seconds=15)
+        service["components"]["web"]["host_port"] = "auto"
+        self.workspace.configure(self.a, self.config)
+        self.runtime.ports = lambda job: {"web": 18088}
+        self.workspace.apply_policy(dict(infrastructure=True, routing=True, agent_sessions=True))
+        with patch.object(self.workspace, "wake"):
+            session = Session(self.workspace)
+            token = current.set(session)
+            try:
+                self.workspace.lease(self.b, "alpha/dev", "acquire")
+                self.run_tick()
+                self.run_tick()
+                session.refresh(False)
+                self.workspace.apply_policy({"infrastructure": True})
+                access = self.workspace.shared(self.b)[0]
+                self.assertLessEqual(access["expires"], time.time() + 15)
+                self.assertTrue(access["endpoints"])
+                self.assertEqual(
+                    self.workspace.lease(self.b, "alpha/dev", "release")["state"], "released"
+                )
+                self.run_tick()
+                self.assertFalse(self.runtime.states)
+            finally:
+                current.reset(token)
+                session.close()
+
+    def test_retired_preset_volumes_still_discoverable_with_scan_warning(self):
+        directory = volume_path(Path(self.a["root"]), self.a["id"], "prior", "data")
+        for i in range(9):
+            (directory.parent / f"unit-{i}").mkdir(parents=True)
+        hub = self.hub.scoped("alpha")
+        self.assertTrue(hub.search(NAMES[3], kind="tool"))
+        self.assertTrue(json.loads(hub.invoke(NAMES[3], {})["content"][0]["text"])["partial"])
+        self.assertFalse(self.workspace.enabled(self.a))
+
+    def test_old_samples_do_not_count_toward_new_recommendation(self):
+        from joongi_hub.workspace_metrics import record, summarize
+
+        history = {}
+        for i in range(16):
+            record(history, dict(memory_mib=600, cpu=i * 50000000, group="g", time=100 + i))
+        record(history, dict(memory_mib=120, cpu=999999999, group="g", time=700000))
+        summary = summarize(
+            [("running", history)], {"memory_mib": 800, "cpu_millicores": 2000}, since=500
+        )
+        self.assertEqual(summary["samples"], 1)
+        self.assertEqual(summary["peak_memory_mib"], 120)
+        self.assertNotIn("time", summary["stats"])
+        self.assertIsNone(summary["recommended"])
+
     def test_measured_admission_and_failure_guard(self):
         from joongi_hub.workspace_metrics import distribution, record
 
@@ -428,6 +699,48 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.status(job)["note"], "paused_by_owner")
         self.assertEqual(self.runtime.started, [])
 
+    def test_external_fixed_port_conflict_is_actionable_and_releases_capacity(self):
+        calls = []
+        runtime = Runtime(lambda args, payload: calls.append(args))
+        with socket.socket() as held:
+            held.bind(("127.0.0.1", 0))
+            held.listen()
+            unit = self.config["presets"]["dev"]["components"]["web"]
+            unit["host_port"] = held.getsockname()[1]
+            self.workspace.configure(self.a, self.config)
+            first = self.workspace.submit(self.a, "dev")
+            tick(self.workspace, runtime, sample())
+            info = self.status(first)
+            self.assertEqual((info["state"], info["note"]), ("failed", "host_port_in_use"))
+            self.assertFalse(info.get("endpoints"))
+            self.assertEqual(calls, [])
+        second = self.workspace.submit(self.a, "dev")
+        tick(self.workspace, runtime, sample())
+        self.assertNotEqual(second["id"], first["id"])
+        self.assertEqual(len(calls), 1)
+        self.assertIn("up", calls[0])
+
+    def test_stop_during_port_check_does_not_wait_for_an_unstarted_runtime(self):
+        self.workspace.configure(self.a, self.config)
+        job = self.workspace.submit(self.a, "dev")
+        calls = []
+
+        def concurrent_stop(preset):
+            self.workspace.stop(self.a, job["id"])
+            raise HostPortInUse
+
+        def offline(*args):
+            calls.append(args)
+            raise OSError("offline")
+
+        runtime = Runtime(offline)
+        with patch("joongi_hub.workspace_runtime.check_fixed_ports", concurrent_stop):
+            tick(self.workspace, runtime, sample())
+        tick(self.workspace, runtime, sample())
+        self.assertEqual(self.status(job)["state"], "stopped")
+        self.assertFalse(self.status(job)["note"])
+        self.assertEqual(calls, [])
+
     def test_reserved_port_delays_conflicting_service_without_blocking_tests(self):
         self.workspace.configure(self.a, self.config)
         self.workspace.configure(self.b, self.config)
@@ -487,7 +800,9 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.status(job)["note"], "awaiting_worker")
         self.hub.projects.delete("alpha")
         self.run_tick()
-        self.assertEqual(self.status(job)["note"], "registration_changed")
+        with self.assertRaises(RpcError):
+            self.status(job)
+        self.assertEqual(self.workspace.status(None, job["id"])["note"], "registration_changed")
         self.assertEqual(self.runtime.started, [])
 
     def test_windows_sample_uses_passive_data_and_both_disk_boundaries(self):

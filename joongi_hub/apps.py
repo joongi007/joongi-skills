@@ -71,8 +71,9 @@ class AppSessions:
         self.hub = hub
         self.sessions = {}
 
-    def prepare(self, server_id, tool_name):
+    def prepare(self, server_id, tool_name, expected_connection=None):
         client = self.hub.client(server_id)
+        self.hub.check_connection(client, expected_connection)
         client.connect()
         tool = next((tool for tool in client.tools if tool["name"] == tool_name), None)
         if tool is None:
@@ -80,7 +81,9 @@ class AppSessions:
         uri = app_resource_uri(tool)
         if not uri:
             raise RpcError(-32602, "This tool does not declare an MCP App")
-        resource = client.request("resources/read", {"uri": uri})
+        epoch = self.hub.connection_epoch(client)
+        self.hub.check_connection(client, expected_connection)
+        resource = self.hub.bound_request(client, epoch, "resources/read", {"uri": uri})
         contents = resource.get("contents", [])
         content = next(
             (
@@ -125,6 +128,8 @@ class AppSessions:
         self.sessions[token] = {
             "server": server_id,
             "tool": tool_name,
+            "client": client,
+            "epoch": epoch,
             "html": wrap_app_html(content["text"], server_id),
             "policy": policy,
             "expires": now + 600,
@@ -140,7 +145,17 @@ class AppSessions:
         session = self.sessions.get(token)
         if session is None or session["expires"] < time.monotonic():
             raise RpcError(-32602, "App view expired; open it again")
+        client = session["client"]
+        if (
+            self.hub.client(session["server"]) is not client
+            or self.hub.connection_epoch(client) != session["epoch"]
+        ):
+            self.close(token)
+            raise RpcError(-32602, "App connection changed. Open the view again.")
         return session
+
+    def close(self, token):
+        self.sessions.pop(token, None)
 
     def request(self, token, method, params):
         session = self.get(token)
@@ -159,7 +174,13 @@ class AppSessions:
             raise RpcError(-32601, "This App request is not enabled")
         if not isinstance(params, dict):
             raise RpcError(-32602, "App request params must be an object")
-        client = self.hub.client(session["server"])
+        meta = params.get("_meta", {})
+        if (
+            not isinstance(meta, dict)
+            or meta.get("io.modelcontextprotocol/protocolVersion", "2025-11-25") != "2025-11-25"
+        ):
+            raise RpcError(-32602, "This App view uses the negotiated 2025-11-25 protocol")
+        client = session["client"]
         if method == "tools/call":
             name = params.get("name")
             if isinstance(name, str) and name.startswith(session["server"] + "__"):
@@ -180,6 +201,7 @@ class AppSessions:
                     "version": "2025-11-25",
                     "ready": True,
                     "owner": "app:" + token,
+                    "app_origin": (client, session["epoch"]),
                     "profile": self.hub.profile_id,
                 },
             )
@@ -193,7 +215,7 @@ class AppSessions:
                 if source != session["server"]:
                     raise RpcError(-32602, "App resource is outside its originating server")
                 params = {**params, "uri": original}
-        result = client.request(method, params)
+        result = self.hub.bound_request(client, session["epoch"], method, params)
         if method in {
             "resources/read",
             "resources/list",

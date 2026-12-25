@@ -1,5 +1,6 @@
 """The checker must catch real inconsistencies without rejecting code examples."""
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -50,6 +51,32 @@ class DocumentationChecks(unittest.TestCase):
         errors = check(self.root)
         self.assertTrue(any("missing routed reference" in error for error in errors))
         self.assertTrue(any("unrouted reference" in error for error in errors))
+
+    def test_copying_an_install_example_does_not_also_apply_a_preview_or_remove_it(self):
+        root = Path(__file__).resolve().parent.parent
+        paths = [
+            root / "README.md",
+            root / "site/docs/install.md",
+            *sorted((root / "docs/installation").glob("*.md")),
+            *sorted((root / "docs/operations").glob("*.md")),
+        ]
+        for path in paths:
+            content = path.read_text(encoding="utf-8")
+            for match in re.finditer(
+                r"^```(?:bash|sh|powershell)\n(.*?)^```", content, re.M | re.S
+            ):
+                commands = [
+                    line
+                    for line in match[1].splitlines()
+                    if not line.lstrip().startswith("#")
+                    and re.search(
+                        r"\s(?:install|update|uninstall|stop|restart|open|configure|stdio|credentials)(?:\s|$)",
+                        line,
+                    )
+                    and re.search(r"install[._]|joongi-(?:skills|hub)", line)
+                ]
+                with self.subTest(document=path.name, block=match[1][:80]):
+                    self.assertLessEqual(len(commands), 1, commands)
 
     def test_repository_documents(self):
         self.assertEqual(check(Path(__file__).resolve().parent.parent), [])

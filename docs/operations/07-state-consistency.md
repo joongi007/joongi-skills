@@ -11,11 +11,7 @@ stdio·hybrid·HTTP를 바꾸거나 웹을 꺼도 등록 정보가 바뀌지 않
 소스에서 직접 실행할 때는 `JOONGI_HUB_STATE_DIR` 또는 같은 사용자 홈 경로를 사용한다.
 `JOONGI_HUB_INSTALL_STATE_DIR`는 설치기가 설정하는 내부 기본값이다.
 
-```bash
-joongi-hub state
-joongi-hub open
-joongi-hub stop
-```
+`joongi-hub state`로 저장 경로를 확인한다. 관리 화면을 열려면 `joongi-hub open`을 실행하고 사용을 마친 뒤 서버까지 종료하려면 `joongi-hub stop`을 실행한다.
 
 CLI의 `state`, `status`와 인증한 관리 화면은 실제 저장 경로·백업 위치를 표시한다.
 MCP 도구 `hub_status`는 절대 경로 없이 등록 수·임시 저장소 경고·백업 유무(`backup_available`)를 반환한다.
@@ -25,7 +21,7 @@ MCP stdout에는 JSON-RPC 이외의 진단 메시지를 쓰지 않는다.
 Windows 네이티브와 WSL은 사용자 홈·실행 환경·인증 저장 방식이 서로 다르다.
 따라서 각자 영구 저장소를 가진다. 같은 PC라는 이유로 파일을 자동 공유하지 않는다.
 Windows 에이전트에서도 WSL 허브 하나를 쓰려면 연결 설정의 **Windows용 WSL 연결 생성**으로
-WSL의 상태 경로가 고정된 연결을 사용한다. native Windows 런처는 Windows 저장소를 사용한다.
+WSL의 상태 경로가 고정된 연결을 사용한다. Windows 런처는 기본적으로 Windows 저장소를 사용한다. 설치할 때 `--wsl-distribution`을 지정한 경우에는 해당 배포판의 Hub와 상태 저장소를 사용한다.
 
 ## 관리 화면에서 설정 옮기기
 

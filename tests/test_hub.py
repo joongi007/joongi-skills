@@ -191,6 +191,49 @@ class HubTest(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.hub.read_resource(entry["uri"])
 
+    def test_saved_remote_skill_uri_cannot_restart_a_disconnected_server(self):
+        self.register()
+        entry = self.hub.search("remote-review", kind="skill")[0]
+        self.hub.configure_catalog({"disabled": {"skill": [entry["name"]]}})
+        self.hub.disconnect("fixture")
+        with self.assertRaises(RpcError):
+            self.hub.read_resource(entry["uri"])
+        self.assertNotIn("fixture", self.hub.clients)
+        self.hub.probe("fixture")
+        with self.assertRaises(RpcError):
+            self.hub.read_resource(entry["uri"])
+
+    def test_malformed_upstream_do_not_break_local_tools_or_skills(self):
+        for patch_value in (
+            {"_meta": None},
+            {"_meta": {"ui": None}},
+            {"_meta": {"ui": {"visibility": None}}},
+            {"execution": None},
+        ):
+            with self.subTest(patch_value=patch_value):
+                self.register()
+                client = self.hub.client("fixture")
+                with patch.object(
+                    client, "_send", return_value={"tools": [{"name": "broken", **patch_value}]}
+                ):
+                    with self.assertRaises(RpcError):
+                        self.hub.probe("fixture")
+                self.assertTrue(self.hub.tools())
+                self.assertTrue(self.hub.search("notes", kind="local_skill"))
+
+    def test_bad_skill_discovery_does_not_break_local_search(self):
+        self.register()
+        client = self.hub.client("fixture")
+        with patch.object(
+            client, "_send", side_effect=[{"tools": []}, {"skills": [{"frontmatter": None}]}]
+        ):
+            with self.assertRaises(RpcError):
+                self.hub.probe("fixture")
+        self.assertFalse(client.skill_entries)
+        self.assertEqual(
+            self.hub.search("notes", kind="local_skill")[0]["name"], "development-workflows"
+        )
+
     def test_manifest_get_refreshes_cached_digest(self):
         self.register()
         client = self.hub.client("fixture")
@@ -416,7 +459,11 @@ class HttpHubTest(unittest.TestCase):
         self.hub.projects.put(
             {"id": "portable-project", "root": str(self.directory), "common_servers": ["portable"]}
         )
-        project_headers = {**headers, "X-Hub-Profile": "portable-project"}
+        project_headers = {
+            **headers,
+            "X-Hub-Profile": "portable-project",
+            "X-Hub-Registration": self.hub.scoped("portable-project").registration,
+        }
         self.assertEqual(
             json.loads(self.request(path="/api/v1/servers/export", headers=project_headers)[2]),
             {"file": {"schema": 1, "servers": []}, "omitted": 1},
@@ -433,13 +480,43 @@ class HttpHubTest(unittest.TestCase):
             {"added": ["project-only"], "skipped": ["portable"]},
         )
         self.assertNotIn("project-only", {entry["id"] for entry in self.hub.registry.list()})
+        target = next(s for s in self.hub.state()["servers"] if s["id"] == "restored")
         self.assertEqual(
-            self.request("POST", "/api/v1/servers/restored/enable", {}, headers)[0], 200
+            self.request("POST", "/api/v1/servers/restored/enable", {}, headers)[0], 400
         )
+        current = {**headers, "X-Hub-Revision": target["connection_revision"]}
+        self.assertEqual(
+            self.request("POST", "/api/v1/servers/restored/enable", {}, current)[0], 200
+        )
+        self.assertEqual(self.request("DELETE", "/api/v1/servers/restored", None, current)[0], 400)
         self.assertTrue(
             next(item for item in self.hub.registry.list() if item["id"] == "restored")["enabled"]
         )
         self.assertNotIn("restored", self.hub.clients)
+
+    def test_admin_mutations_are_bound_to_the_reviewed_project(self):
+        headers = {"X-Hub-Token": self.server.token}
+        path = "/api/v1/projects"
+        project = {"id": "changed", "root": str(self.directory)}
+        self.assertEqual(self.request("POST", path, project, headers)[0], 200)
+        first = json.loads(self.request(path=path, headers=headers)[2])["projects"][0]
+        updated = dict(project, name="Changed")
+        self.assertEqual(self.request("POST", path, updated, headers)[0], 400)
+        edit = {**headers, "X-Hub-Project-Revision": first["revision"]}
+        self.assertEqual(self.request("POST", path, updated, edit)[0], 200)
+        self.assertEqual(self.request("DELETE", path + "/changed", None, edit)[0], 400)
+        self.assertEqual(self.request("POST", path, project, edit)[0], 400)
+        project_headers = {**headers, "X-Hub-Profile": "changed"}
+        url = "/api/v1/secrets"
+        body = {"profile": "changed", "action": "enable"}
+        self.assertEqual(self.request("POST", url, body, project_headers)[0], 400)
+        project_headers["X-Hub-Registration"] = first["registration"]
+        self.assertEqual(self.request("POST", url, body, project_headers)[0], 200)
+        self.hub.projects.delete("changed")
+        self.hub.projects.put(project)
+        self.assertEqual(self.request("POST", url, body, project_headers)[0], 400)
+        self.assertEqual(self.request(path=url, headers=project_headers)[0], 400)
+        self.assertFalse(self.hub.scoped("changed").secret_manager.state()["enabled"])
 
     def test_search_filters_and_invalid_limits_return_json_errors(self):
         self.hub.register({"id": "unstarted", "transport": "stdio", "command": sys.executable})

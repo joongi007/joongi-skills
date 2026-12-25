@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
@@ -11,9 +12,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from joongi_hub.errors import RpcError  # noqa: E402
 from joongi_hub.review_graph import server_config as project_server_config  # noqa: E402
+from joongi_hub.sandbox import Execution  # noqa: E402
 from joongi_hub.service import Hub  # noqa: E402
 from joongi_hub.state_store import default_directory  # noqa: E402
-from joongi_hub.upstream import validate_server  # noqa: E402
+from joongi_hub.upstream import stdio_environment, validate_server  # noqa: E402
 from scripts.check_code_graph import register  # noqa: E402
 
 TOOLS = (
@@ -68,6 +70,44 @@ def server_config(interpreter, target, data_dir, server_id="code-review-graph"):
             "enabled": True,
         }
     )
+
+
+def verify_backend(config):
+    """The broker can list tools even when its configured worker is missing."""
+    sandbox = config["sandbox"]
+    execution = Execution(
+        {
+            "command": sandbox["graph_python"],
+            "args": [
+                "-I",
+                "-B",
+                "-c",
+                "import importlib.util,sys;"
+                "sys.exit(0 if importlib.util.find_spec('code_review_graph.__main__') else 1)",
+            ],
+            "sandbox": {"backend": sandbox["process_backend"], "read": sandbox["read"]},
+        },
+        stdio_environment(),
+    )
+    try:
+        try:
+            result = subprocess.run(
+                execution.command,
+                env=execution.environment,
+                timeout=30,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise RpcError(-32000, "Could not start the isolated graph worker") from exc
+        if result.returncode:
+            raise RpcError(
+                -32000,
+                "Check that --python has code-review-graph installed and the sandbox is ready",
+            )
+    finally:
+        execution.cleanup()
 
 
 def verify(config, state_dir, sample_file=None):
@@ -126,6 +166,12 @@ def main():
     parser.add_argument("--replace", action="store_true")
     parser.add_argument("--sample-file", help="Optional project-relative file for a query check")
     args = parser.parse_args()
+    if not args.fixed_project and not (args.target or args.read_root):
+        parser.error("Specify at least one --read-root or --target directory")
+    if not args.fixed_project:
+        for path in args.read_root or [args.target]:
+            if not path.is_dir():
+                parser.error("Each --read-root must be an existing project directory")
     if args.fixed_project and args.target is None:
         parser.error("--fixed-project requires --target")
     config = (
@@ -142,10 +188,12 @@ def main():
     if args.print_config:
         print(json.dumps(config, ensure_ascii=False, indent=2))
         return
-    if args.register:
-        if args.state_dir is None:
-            parser.error("--register requires --state-dir")
-        # Check in temporary state before persisting a usable registration.
+    if not args.fixed_project:
+        try:
+            verify_backend(config)
+        except RpcError as exc:
+            parser.error(str(exc))
+    # Check in temporary state before persisting a usable registration.
     with tempfile.TemporaryDirectory(prefix="joongi-review-graph-") as directory:
         state = Path(directory)
         register(config, state)

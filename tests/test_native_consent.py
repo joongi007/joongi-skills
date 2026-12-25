@@ -59,6 +59,14 @@ class NativeConsent(unittest.TestCase):
         self.assertEqual(self.hub.tool_policy.get(later[0])["status"], "pending")
         self.assertEqual(self.hub.tool_policy.grants(), [])
 
+    def test_approval_for_another_call_keeps_this_one_pending(self):
+        first, second = self.pending(1), self.pending(2)
+        answer = {"action": "accept", "content": {"request_1": True}}
+        channel = SimpleNamespace(ask=lambda *a, **kw: answer)
+        self.assertEqual(review(self.hub, first, channel), (False, "not_selected"))
+        self.assertEqual(self.hub.tool_policy.get(first)["status"], "pending")
+        self.assertEqual(self.hub.tool_policy.get(second)["status"], "approved")
+
     def test_invalid_timeout_empty_or_stale_replies_never_approve(self):
         first = self.pending(1)
         for answer in (

@@ -24,8 +24,10 @@ description: 분야별 도구 추천과 설계 근거·세션 인계에 사용�
 
 로컬 Hub CLI가 있는 Git 프로젝트에서는 `joongi-hub workflow list "PRD 기획"`처럼 후보를 찾고,
 `joongi-hub workflow status`로 프로젝트의 선택을 확인한다. 사용자가 적용을 요청하면
-`joongi-hub workflow select joongi|bmad|superpowers` 중 하나를 실행한다. 외부 워크플로는
-해당 참조의 공식 설치 안내를 따른다.
+프로젝트가 `.local/`을 Git 추적에서 제외하는지 확인한다. Joongi 방식을 선택했다면
+`joongi-hub workflow select joongi`를 실행한다. BMAD나 Superpowers를 선택했다면 마지막
+인수를 `bmad`나 `superpowers`로 바꾼다. 이 명령은 선호하는 방식을 기록한다. 외부 도구가
+필요하면 해당 참조의 설치 안내를 따른다. `joongi-hub workflow clear`로 선택을 해제할 수 있다.
 
 현재 세션과 최신 원문에서 필요한 사실과 근거를 확인할 수 있으면 위키 조회를 건너뛴다.
 기존 결정의 근거를 찾거나 중단 작업의 맥락을 복구할 필요가 있으면
