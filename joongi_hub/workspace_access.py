@@ -3,6 +3,7 @@
 import time
 
 from joongi_hub import execution
+from joongi_hub.errors import RpcError
 from joongi_hub.secret_use import require
 
 BACKENDS = ("compose", "k3s")
@@ -22,6 +23,22 @@ def prune(state):
         ):
             del grants[key]
     return grants
+
+
+def bound(vault, state):
+    grants = state.get("execution_grants", {})
+    if not grants:
+        return grants
+    try:
+        project = execution.binding(vault.hub)
+    except (OSError, RpcError, ValueError):
+        project = None
+    invalid = [k for k, g in grants.items() if not project or g["project"] != project]
+    if invalid:
+        for key in invalid:
+            del grants[key]
+        vault.commit(state, "invalidate")
+    return prune(state)
 
 
 def revoke(state, name, owner):
@@ -69,7 +86,7 @@ def issue(vault, state, request, key, body, ref):
 def permission(vault, state, name, owner, ref, proof=None, *, job=None, existing=False):
     mode = execution.allowed(vault.hub.state_dir)
     actor = execution.session(owner)
-    for key, grant in reversed(list(prune(state).items())):
+    for key, grant in reversed(list(bound(vault, state).items())):
         if (
             grant["name"] != name
             or grant["ref"] != ref
@@ -97,7 +114,7 @@ def permission(vault, state, name, owner, ref, proof=None, *, job=None, existing
 def valid(vault, state, work, *, starting=False):
     key = work["preset"].get("_grant")
     if key:
-        grant = prune(state).get(key)
+        grant = bound(vault, state).get(key)
         require(
             grant
             and (

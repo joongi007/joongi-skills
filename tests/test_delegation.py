@@ -117,6 +117,8 @@ class Delegation(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.owner("handoff_once", **dict(proof, acknowledged=False))
         self.owner("handoff_once", **proof)
+        version = self.manager.state()["saved"]["billing"]["ref"]
+        self.owner("save", **self.credential, version=version, values={"key": "new-fixture"})
         again = self.agent("handoff", **args)
         self.assertEqual(again["status"], "approved")
         self.assertEqual(again["request_id"], one["request_id"])

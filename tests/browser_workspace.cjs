@@ -637,6 +637,7 @@ async function main() {
       fullPage: true,
     });
   }
+  await require('./browser_delegation.cjs')({ page, directory, mcp });
   assert.deepEqual(errors, []);
   console.log('Workspace panel and project-scoped MCP controls passed.');
 }

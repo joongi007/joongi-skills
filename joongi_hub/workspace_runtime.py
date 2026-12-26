@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from joongi_hub import (
     kube_forward,
     kube_guard,
+    kube_objects,
     kube_resources,
     kube_volumes,
     workspace_databases,
@@ -502,6 +503,25 @@ def matching_controller(entry, obj):
         or container.get("envFrom")
     ):
         return False
+    if (
+        cfg.get("database")
+        or cfg.get("database_client")
+        or cfg.get("_env_ref")
+        or cfg.get("_script_digest")
+    ):
+        template = next(
+            item
+            for item in kubernetes_model(entry, {"CHECK": "placeholder"})["items"]
+            if item["kind"] in ("Deployment", "Job") and item["metadata"]["name"] == name
+        )
+        required = template["spec"]["template"]["spec"]
+        target = required["containers"][0]
+        if (
+            spec.get("volumes") != required.get("volumes")
+            or container.get("volumeMounts") != target.get("volumeMounts")
+            or container.get("env", []) != target.get("env", [])
+        ):
+            return False
     expected = unit.get("command", [])
     if cfg.get("script_language"):
         expected = workspace_inputs.command(cfg)
@@ -630,10 +650,9 @@ class Runtime:
             self.docker(entry, "up", "--detach", "--no-build", "--pull", "never", secrets=secrets)
         else:
             payload = kubernetes_model(entry, secrets)
-            entry["admitted"] = True
-            self.kube(entry, "create", "-f", "-", payload=payload)
-            if preset.get("database") and (remember := entry.get("record_database")):
-                remember(workspace_databases.cluster_target(self, entry)[0])
+            kube_objects.create(self, entry, payload["items"], verify)
+            if preset.get("database"):
+                workspace_databases.check_target(self, entry)
 
     def check_project_pvc(self, entry, claim, target, storage_mib=None):
         if not target.is_dir():
@@ -732,6 +751,20 @@ class Runtime:
             or any(obj["metadata"].get("deletionTimestamp") for obj in found)
         ):
             return "starting"
+        if entry.get("resource_ids") and any(
+            not kube_objects.matches(
+                entry["resource_ids"], "Job" if kind == "job" else "Deployment", item
+            )
+            for item in found
+        ):
+            kube_forward.stop(self, entry["id"])
+            return "failed"
+        if preset.get("database"):
+            try:
+                workspace_databases.check_target(self, entry)
+            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                kube_forward.stop(self, entry["id"])
+                return "failed"
         if kind == "job":
             for condition in found[0].get("status", {}).get("conditions", []):
                 if condition["status"] == "True" and condition["type"] in {"Complete", "Failed"}:
@@ -769,22 +802,10 @@ class Runtime:
             self.docker(entry, "down", "--timeout", "5")
         else:
             kube_forward.stop(self, entry["id"])
-            self.kube(
-                entry,
-                "delete",
-                "deployment,job,service",
-                "-l",
-                f"{LABEL}={entry['id']}",
-                "--ignore-not-found",
-                "--timeout=10s",
-                "--cascade=foreground",
-            )
+            kube_objects.stop(self, entry)
+            if entry.get("preserved"):
+                return
             cfg = entry["preset"]
-            if any(
-                cfg.get(k) for k in ("database", "_env_ref", "database_client", "_script_digest")
-            ):
-                name = "jh-" + entry["id"] + "-" + next(iter(cfg["components"])) + "-input"
-                self.kube(entry, "delete", "secret", name, "--ignore-not-found", "--wait=false")
             for unit in cfg["components"].values():
                 if unit.get("pvc_policy") == "temporary":
                     uid = entry.get("claim_ids", {}).get(unit["claim"])

@@ -12,7 +12,13 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from joongi_hub import environment, secret_manager, workspace_databases, workspace_settings
+from joongi_hub import (
+    environment,
+    execution,
+    secret_manager,
+    workspace_databases,
+    workspace_settings,
+)
 from joongi_hub.errors import RpcError
 from joongi_hub.service import Hub
 from joongi_hub.workspace import entry, tick
@@ -73,7 +79,11 @@ class LiveWorkspace(unittest.TestCase):
             jobs = db.execute("SELECT * FROM jobs WHERE finished IS NULL").fetchall()
         for row in sorted(jobs, key=lambda r: r["profile"] == "svc"):
             if row["started"]:
-                self.runtime.stop(entry(row))
+                work = entry(row)
+                with self.ws.db(write=False) as db:
+                    work["resource_ids"] = self.ws.setting(db, "kuids:" + row["id"], {})
+                    work["claim_ids"] = self.ws.setting(db, "claim:" + row["id"], {})
+                self.runtime.stop(work)
         self.runtime.close()
 
     def wait(self, job, wanted, project=None):
@@ -132,6 +142,14 @@ class LiveWorkspace(unittest.TestCase):
         if rls:
             cfg["rls"] = {"table": "messages", "tenant_column": "tenant_id"}
         self.ws.configure(self.svc, {"presets": {"store": cfg}})
+        requester = self.projects["one"]
+        state_dir = self.hub.scoped("one").state_dir
+        execution.change(state_dir, "manual", 0)
+        revision = self.ws.shared(requester)[0]["revision"]
+        held = self.ws.lease(requester, "svc/store", "acquire", revision, actor="agent")
+        self.assertEqual(held["status"], "owner_required")
+        self.assertFalse(self.ws.status(self.svc)["jobs"])
+        execution.change(state_dir, "auto", 1)
         for name in ("one", "two"):
             self.ws.lease(self.projects[name], "svc/store", "acquire")
         job = self.ws.status(self.svc)["jobs"][0]
@@ -262,18 +280,20 @@ class LiveWorkspace(unittest.TestCase):
             self.assertNotIn(private, json.dumps(self.ws.status(self.svc, first["id"])))
             self.assertNotIn(private, json.dumps(hub.secret_manager.view()))
             if BACKEND == "k3s":
-                self.assertFalse(
-                    self.cluster.admin(
-                        "-n",
-                        self.backend["namespace"],
-                        "get",
-                        "secrets",
-                        "-l",
-                        "io.joongi.workspace=" + first["id"],
-                        "-o",
-                        "name",
-                    )
-                )
+                deadline = time.monotonic() + 15
+                while self.cluster.admin(
+                    "-n",
+                    self.backend["namespace"],
+                    "get",
+                    "secrets",
+                    "-l",
+                    "io.joongi.workspace=" + first["id"],
+                    "-o",
+                    "name",
+                ):
+                    if time.monotonic() > deadline:
+                        self.fail("Secret still present after controller deletion")
+                    time.sleep(0.3)
 
     def test_temporary_data_and_release(self):
         unit = {

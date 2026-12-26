@@ -194,7 +194,7 @@ window.createSecretView = ({
           auto: '승인한 대상과 남은 횟수 안에서 진행합니다. 추가 권한이 필요하면 확인 창을 엽니다.',
           manual:
             '외부 MCP 도구와 인증정보 사용을 매번 확인합니다. 기존 작업과 허용한 키 없는 검사는 계속됩니다.',
-          away: '새 창을 열지 않습니다. 같은 세션에서 허용한 조회와 격리 작업만 진행하고 나머지 요청은 보류합니다.',
+          away: '승인 창을 띄우지 않습니다. 허용한 작업은 계속하고 새 권한이 필요한 요청만 보류합니다.',
           paused:
             '이 범위에서 새 도구 호출과 실행을 막습니다. 실행 중인 작업은 해당 작업 화면에서 중지하세요.',
         }[automation.value];
@@ -206,7 +206,7 @@ window.createSecretView = ({
           '에이전트 실행',
           el(
             'div',
-            { class: 'form-actions' },
+            { class: 'form-actions execution-mode' },
             field('실행 모드', 'automation-mode', automation),
             submit('모드 적용', () => ({
               action: 'automation',
@@ -218,7 +218,7 @@ window.createSecretView = ({
           el(
             'p',
             {},
-            '선택한 범위에만 적용합니다. 로컬 명령 실행과 에이전트에 원문 전달은 각각 승인이 필요합니다.',
+            '현재 작업 범위에만 적용됩니다. 호스트 명령 실행과 에이전트에 키 원문을 보내는 작업은 매번 승인해야 합니다.',
           ),
         ),
       );
@@ -395,7 +395,8 @@ window.createSecretView = ({
                 return '이 변수는 실행 환경 보호를 위해 사용할 수 없습니다.';
               const variableId = id + 'variable-' + key;
               const ref = Object.hasOwn(e.references, key) ? e.references[key] : null;
-              const src = suggested.get(key) || (saved ? null : ref);
+              const explicit = Object.keys(req?.bindings || {}).length > 0;
+              const src = suggested.get(key) || (saved || explicit ? null : ref);
               const fallback = '?fallback=dotenv';
               const hasLocal = source === 'dotenv';
               const alt = Object.create(null);

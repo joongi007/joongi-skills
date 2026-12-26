@@ -514,13 +514,13 @@ def descriptors():
         (
             "Start or reuse an approved development environment, or queue a test/render job. "
             "Pass the preset name and its revision from status. Full jobs need a reason. "
-            "Reuse request_id for retries. script only "
+            "Send a fresh request_id per job, reuse on retry. script only "
             "for script_language presets, with no secrets. "
             "If credential approval required call hub_environment prepare once and check status. "
             "Wait up to 15s for assigned ports. "
             "Only if limits_supported, limits can reduce preset CPU and RAM. "
             "Check session_cleanup and keep_running. Never guess endpoints. "
-            "Use hub_workspace_stop with the job id after submission completes.",
+            "After submission use hub_workspace_status(id). Stop only on request.",
             {
                 "preset": {"type": "string"},
                 "revision": {"type": "string", "pattern": "^[a-f0-9]{24}$"},
@@ -614,10 +614,15 @@ class Workspace:
                     yield db
             finally:
                 # A queued script can be cancelled without ever starting a worker.
-                if db.total_changes and (self.directory / "inputs").is_dir():
-                    with db:
+                if db.total_changes:
+                    with suppress(sqlite3.Error), db:
                         db.execute("BEGIN IMMEDIATE")
-                        workspace_inputs.sweep(self, db)
+                        try:
+                            workspace_inputs.sweep(self, db)
+                        except (OSError, RpcError):
+                            self.save(db, "input_cleanup_pending", True)
+                        else:
+                            db.execute("DELETE FROM setting WHERE key='input_cleanup_pending'")
         finally:
             db.close()
 
@@ -861,7 +866,7 @@ class Workspace:
                 result.append(item)
             return result
 
-    def lease(self, project, service, action, revision=None):
+    def lease(self, project, service, action, revision=None, *, actor=None):
         if (
             not project
             or not isinstance(service, str)
@@ -873,8 +878,10 @@ class Workspace:
         owner = Projects(self.directory.parent).get(provider)
         if Projects(self.directory.parent).get(project["id"])["root"] != project["root"]:
             fail("프로젝트 경로를 확인하세요.")
-        result = self.submit(owner, name, consumer=(project, action), revision=revision)
-        if result["state"] in ("queued", "starting", "running", "cleaning", "released"):
+        result = self.submit(
+            owner, name, consumer=(project, action), revision=revision, actor=actor
+        )
+        if result.get("state") in ("queued", "starting", "running", "cleaning", "released"):
             self.wake()
         return result
 
@@ -1119,6 +1126,7 @@ class Workspace:
                 }
             return {
                 "enabled": bool(choices),
+                "input_cleanup_pending": self.setting(db, "input_cleanup_pending", False),
                 **(
                     {
                         "namespace_owner": kube_guard.identity(project, registration),
@@ -1319,6 +1327,23 @@ class Workspace:
                             self, db, previous, project, policy, task_id=task_id
                         )
                     return self.public(db, previous)
+            if (
+                actor is not None
+                and (config.get("database") or config.get("database_client"))
+                and not (consumer and action == "release")
+            ):
+                if not revision:
+                    fail("공유 DB를 사용하려면 최신 revision을 지정하세요.")
+                initiator = peer if consumer else project
+                if not delegated_database_allowed(self, project, initiator):
+                    return {
+                        "status": "owner_required",
+                        "execution": "not_started",
+                        "reason": "manual_database",
+                        "instructions": "Manual mode. The owner must lease "
+                        "and launch in the project dashboard. " + execution.HOLD,
+                    }
+                config["_delegated_db"] = initiator["id"]
             if config["kind"] == "service":
                 previous = db.execute(
                     "SELECT * FROM jobs WHERE profile=? AND root=? AND name=? AND finished IS NULL",
@@ -1538,7 +1563,7 @@ class Workspace:
             if active and not active(task_id):
                 fail("이미 종료된 작업입니다.")
             job = self.submit(project, **args, task_id=task_id, actor=actor)
-            if job.get("status") == "approval_required":
+            if job.get("status") in ("approval_required", "owner_required"):
                 return job
             if active and not active(task_id):
                 self.cancel_submission(project, task_id)
@@ -1648,6 +1673,7 @@ def original(row):
     config.pop("_grant", None)
     config.pop("_provider", None)
     config.pop("_holder", None)
+    config.pop("_delegated_db", None)
     config.pop("_script_digest", None)
     config.pop("_ports", None)
     config.pop("_limits", None)
@@ -1889,21 +1915,23 @@ def reconcile(workspace, runtime, row):
                     (target, identity),
                 )
                 target = db.execute("SELECT target FROM jobs WHERE id=?", (identity,)).fetchone()[0]
+        if config["backend"] == "k3s":
+            with workspace.db(write=False) as db:
+                job["resource_ids"] = workspace.setting(db, "kuids:" + identity, {})
+                job["claim_ids"] = workspace.setting(db, "claim:" + identity, {})
         if target:
-            if config["backend"] == "k3s":
-                with workspace.db(write=False) as db:
-                    job["claim_ids"] = workspace.setting(db, "claim:" + identity, {})
             runtime.stop(job)
             with workspace.db() as db:
                 db.execute(
                     "UPDATE jobs SET state=?,finished=?,"
-                    "note=CASE WHEN note='stop_requested' THEN '' ELSE note END WHERE id=?",
-                    (target, time.time(), identity),
+                    "note=CASE WHEN ? THEN 'kubernetes_resource_changed' "
+                    "WHEN note='stop_requested' THEN '' ELSE note END WHERE id=?",
+                    (target, time.time(), bool(job.get("preserved")), identity),
                 )
             return
         if config.get("database_client"):
             try:
-                workspace_databases.validate(workspace, job)
+                workspace_databases.validate(workspace, job, runtime)
             except (RpcError, *RUNTIME_ERRORS):
                 with workspace.db() as db:
                     db.execute(
@@ -2087,12 +2115,25 @@ def reserve_launches(workspace, sample, projects, limit, *, defer_fixed=False):
     return ready
 
 
+def delegated_database_allowed(workspace, project, initiator):
+    for scope in (project, initiator) if project["id"] != initiator["id"] else (project,):
+        vault = environment.workspace_vault(workspace.directory.parent, scope)
+        if execution.allowed(vault.hub.state_dir) == "manual":
+            return False
+    return True
+
+
 def before_create(workspace, job):
     """Revalidate after cluster admission and again after reading ephemeral inputs."""
     cfg = job["preset"]
     project = {"root": job["root"], "id": job["profile"]}
     vault = environment.workspace_vault(workspace.directory.parent, project)
     execution.allowed(vault.hub.state_dir)
+    if cfg.get("_delegated_db"):
+        initiator = Projects(workspace.directory.parent).get(cfg["_delegated_db"])
+        kube_resources.require(
+            delegated_database_allowed(workspace, project, initiator), "manual_database"
+        )
     with workspace.db(write=False) as db:
         record = workspace.find(db, project, job["id"])
         policy = workspace.setting(db, "policy", DEFAULTS)
@@ -2214,11 +2255,11 @@ def launch(workspace, runtime, work):
 
                 work["record_claim"] = remember_claim
 
-                def record_database(uids):
+                def record_objects(uids):
                     with workspace.db() as db:
                         workspace.save(db, "kuids:" + work["id"], uids)
 
-                work["record_database"] = record_database
+                work["record_objects"] = record_objects
         if work["preset"].get("_env_ref"):
             options["secrets"] = lambda: environment.workspace_values(
                 workspace.directory.parent, work
@@ -2281,7 +2322,6 @@ def _run_worker(workspace, runtime, once, idle_exit):
             maintenance = policy["maintenance"] and time.time() - last > 3600
             if not has_jobs:
                 prune_history(db)
-                workspace_inputs.sweep(workspace, db)
             if idle_exit and not has_jobs and not maintenance:
                 workspace.save(db, "worker_seen", 0)
                 return

@@ -477,7 +477,10 @@ class SecretManager:
                                 and pending["status"] == "approved"
                             )
                             and pending.get("proposal") == args
-                            and pending.get("version") == (saved["ref"] if saved else None)
+                            and (
+                                action == "handoff"
+                                or pending.get("version") == (saved["ref"] if saved else None)
+                            )
                         ):
                             if pending["status"] == "approved":
                                 return {
@@ -606,7 +609,8 @@ class SecretManager:
                     else "Wait for owner in 비밀 관리 in this Hub process. "
                     "Do not paste credentials. Poll status after approval. "
                     "Stored means saved without a check grant. Do not call use. "
-                    "If approved, call use with request_id only for an authorized check. "
+                    "If approved, use request_id and a new operation_id per authorized check. "
+                    "Reuse both IDs on retry. "
                     "Release when done. Never retry a denial."
                     + review_hint(local)
                     + " "

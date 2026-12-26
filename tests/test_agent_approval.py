@@ -291,14 +291,15 @@ class AgentApproval(unittest.TestCase):
         outcome = []
         waiting = threading.Thread(
             target=lambda: outcome.append(
-                self.call("hub_approval_status", {"approval_id": identity, "wait_seconds": 2})
+                self.call("hub_approval_status", {"approval_id": identity, "wait_seconds": 20})
             )
         )
         waiting.start()
         time.sleep(0.1)
         self.assertTrue(waiting.is_alive())
-        start = time.monotonic()
         self.assertEqual(self.request(url, action="approve")[0], 200)
+        # Measure wake-up after the decision, excluding the browser's HTTP round trip.
+        start = time.monotonic()
         waiting.join(timeout=1)
         self.assertFalse(waiting.is_alive())
         self.assertLess(time.monotonic() - start, 1)

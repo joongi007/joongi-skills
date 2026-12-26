@@ -1,0 +1,123 @@
+"""Persist a creation intent before contacting the API, then pin each workload UID."""
+
+import json
+import uuid
+
+from joongi_hub import kube_guard
+
+MARK = "hub.joongi.io/creation"
+ENDPOINTS = {
+    "Deployment": ("apis/apps/v1", "deployments"),
+    "Job": ("apis/batch/v1", "jobs"),
+    "Service": ("api/v1", "services"),
+}
+
+
+def identity(kind, name):
+    return kind + "/" + name
+
+
+def expected(registry, kind, name):
+    key = "svc" if kind == "Service" else kind.lower()
+    return registry.get(identity(kind, name), registry.get(key))
+
+
+def matches(registry, kind, item):
+    meta = item["metadata"]
+    if not meta.get("uid"):
+        return False
+    pinned = expected(registry, kind, meta["name"])
+    if pinned:
+        return pinned == meta["uid"]
+    # Only an unacknowledged create may fall back to its original intent.
+    return bool(
+        registry.get("intent") and meta.get("annotations", {}).get(MARK) == registry["intent"]
+    )
+
+
+def create(runtime, work, objects, verify):
+    ids = {"intent": uuid.uuid4().hex}
+    work["resource_ids"] = ids
+    remember = work.get("record_objects", lambda _: None)
+    remember(ids)
+    work["admitted"] = True
+    for item in sorted(objects, key=lambda i: i["kind"] == "Secret"):
+        kind = item["kind"]
+        meta = item["metadata"]
+        meta["annotations"] = {MARK: ids["intent"]}
+        name = meta["name"]
+        if kind == "Secret":
+            controller = "Job" if work["preset"]["kind"] == "job" else "Deployment"
+            parent = name.removesuffix("-input")
+            ref = identity(controller, parent)
+            # Garbage collection follows this UID even if the create reply is lost.
+            meta["ownerReferences"] = [
+                {
+                    "apiVersion": ENDPOINTS[controller][0].removeprefix("apis/"),
+                    "kind": controller,
+                    "name": parent,
+                    "uid": ids[ref],
+                }
+            ]
+        if verify:
+            verify()
+        uid = runtime.kube(
+            work, "create", "-f", "-", "-o", "jsonpath={.metadata.uid}", payload=item
+        )
+        if not uid:
+            raise ValueError("Missing Kubernetes UID")
+        if kind != "Secret":
+            ids[identity(kind, name)] = uid
+            remember(ids)
+
+
+def fetch(runtime, work, kind, name):
+    data = runtime.kube(work, "get", ENDPOINTS[kind][1], name, "--ignore-not-found", "-o", "json")
+    return json.loads(data) if data else None
+
+
+def stop(runtime, work):
+    cfg = work["preset"]
+    controller = "Job" if cfg["kind"] == "job" else "Deployment"
+    registry = work.get("resource_ids", {})
+    pending = False
+    for component, unit in cfg["components"].items():
+        name = f"jh-{work['id']}-{component}"
+        kinds = (
+            ["Service", controller]
+            if controller == "Deployment" and unit.get("port")
+            else [controller]
+        )
+        for kind in kinds:
+            item = fetch(runtime, work, kind, name)
+            if not item:
+                continue
+            meta = item["metadata"]
+            if (
+                meta.get("name") != name
+                or meta.get("namespace") != cfg["namespace"]
+                or meta.get("labels", {}).get(kube_guard.LABEL) != work["id"]
+                or not matches(registry, kind, item)
+            ):
+                work["preserved"] = True
+                continue
+            if not meta.get("deletionTimestamp"):
+                api, resource = ENDPOINTS[kind]
+                path = f"/{api}/namespaces/{cfg['namespace']}/{resource}/{name}"
+                runtime.kube(
+                    work,
+                    "delete",
+                    "--raw",
+                    path,
+                    "-f",
+                    "-",
+                    payload={
+                        "apiVersion": "v1",
+                        "kind": "DeleteOptions",
+                        "preconditions": {"uid": meta["uid"]},
+                        "propagationPolicy": "Foreground",
+                    },
+                )
+            pending |= bool(fetch(runtime, work, kind, name))
+    if pending:
+        raise ValueError("Waiting for Kubernetes cleanup")

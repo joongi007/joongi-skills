@@ -39,7 +39,9 @@ def take(workspace, job):
 
 
 def sweep(workspace, db):
-    if not (workspace.directory / "inputs").exists():
+    try:
+        (workspace.directory / "inputs").lstat()
+    except FileNotFoundError:
         return
     paths = list(folder(workspace).iterdir())
     if not paths:

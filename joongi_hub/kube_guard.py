@@ -104,7 +104,7 @@ def resources(namespace, owner, volumes=(), connections=()):
                 rule("apps", "deployments", "get list create delete"),
                 rule("batch", "jobs", "get list create delete"),
                 rule("", "services persistentvolumeclaims", "get list create delete"),
-                rule("", "secrets", "create delete"),
+                rule("", "secrets", "create"),
                 rule("", "pods resourcequotas", "get list"),
                 rule("", "pods/log", "get"),
                 rule("", "pods services", "watch"),

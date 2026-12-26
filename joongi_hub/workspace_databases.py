@@ -292,6 +292,8 @@ def provider(workspace, db, project, config, holder):
         or config.get("_provider", row["id"]) != row["id"]
     ):
         raise ValueError("database_lease_required")
+    if spec["backend"] == "k3s":
+        source["resource_ids"] = workspace.setting(db, "kuids:" + row["id"], {})
     return source
 
 
@@ -307,7 +309,7 @@ def end_clients(db, provider_id, holders):
             finish_lease(db, row)
 
 
-def validate(workspace, work):
+def validate(workspace, work, runtime=None):
     from joongi_hub.workspace import original
 
     cfg = work["preset"]
@@ -327,7 +329,10 @@ def validate(workspace, work):
             or current != (work["root"], cfg.get("project_registration"))
         ):
             raise ValueError("database_consumer_changed")
-        return provider(workspace, db, {"id": work["profile"]}, cfg, cfg["_holder"])
+        service = provider(workspace, db, {"id": work["profile"]}, cfg, cfg["_holder"])
+    if runtime and cfg["backend"] == "k3s":
+        check_target(runtime, service)
+    return service
 
 
 def cluster_target(runtime, db):
@@ -379,6 +384,20 @@ def cluster_target(runtime, db):
     return uids, address
 
 
+def check_target(runtime, service):
+    from joongi_hub.kube_objects import expected
+
+    uids, address = cluster_target(runtime, service)
+    name = "jh-" + service["id"] + "-db"
+    registry = service.get("resource_ids", {})
+    if uids != {
+        "deployment": expected(registry, "Deployment", name),
+        "svc": expected(registry, "Service", name),
+    }:
+        raise ValueError("Database was replaced")
+    return address
+
+
 def client_values(workspace, work, runtime):
     from joongi_hub.workspace_runtime import kube_credentials
 
@@ -409,10 +428,7 @@ def client_values(workspace, work, runtime):
             kube_guard.check_network(live, rules)
             if not any(item["metadata"]["name"] == policy_name for item in live):
                 raise ValueError("Missing database network link")
-        uids, host = cluster_target(runtime, db)
-        with workspace.db(write=False) as conn:
-            if uids != workspace.setting(conn, "kuids:" + db["id"]):
-                raise ValueError("Database was replaced")
+        host = check_target(runtime, db)
         validate(workspace, work)
     account = protected(db)["accounts"][work["profile"]]
     return {

@@ -38,6 +38,8 @@ window.createProjectViews = ({
       cancelled: '취소됨',
     };
     const reasons = {
+      manual_database: '수동 모드입니다. 소유자가 직접 DB를 임대하고 앱을 실행하세요.',
+      kubernetes_resource_changed: 'k3s 리소스가 교체되었습니다. 다른 리소스는 남겨 두었습니다.',
       module_disabled: '필요한 모듈이 꺼져 있습니다.',
       policy_changed: '실행 전에 공용 정책이 바뀌었습니다. 자원 한도를 다시 확인하세요.',
       cluster_policy_unverified: 'k3s의 격리 정책을 검증할 수 없습니다.',
@@ -189,6 +191,13 @@ window.createProjectViews = ({
         scope === 'global' && work.enabled ? pause : null,
       ),
       work.policy.pause_new ? el('p', {}, '새 작업 일시 중지 중') : null,
+      work.input_cleanup_pending
+        ? el(
+            'p',
+            { role: 'status' },
+            '검사 파일을 정리하지 못했습니다. inputs 폴더의 소유자와 권한을 확인하세요. 다음 변경 때 다시 시도합니다.',
+          )
+        : null,
       work.maintenance?.state === 'completed'
         ? el('p', {}, `최근 정리에서 이미지 ${work.maintenance.removed_images}개를 제거했습니다.`)
         : null,
@@ -1148,10 +1157,30 @@ window.createProjectViews = ({
     const sensitive = el('input', { type: 'checkbox' });
     const intent = el('span');
     const consent = el('label', { class: 'job-confirm' }, sensitive, intent);
+    function summarizeLimits() {
+      const selected = names.find((item) => item.name === preset.value);
+      if (!selected) {
+        allocation.textContent = '';
+        return;
+      }
+      const total = { ...selected.resources };
+      const copies = Object.values(selected.components || {})[0]?.replicas || 1;
+      const parts = [selected.backend === 'compose' ? 'Compose' : 'k3s'];
+      if (!budget.hidden) {
+        if (cpu.value) total.cpu_millicores = Number(cpu.value) * copies;
+        if (memory.value) total.memory_mib = Number(memory.value) * copies;
+      }
+      parts.push('이번 실행 상한', jobResources(total));
+      if (selected.keep_running) parts.push('상시 실행');
+      else if (selected.seconds) parts.push('최대 ' + selected.seconds + '초');
+      if (Object.values(selected.ports || {}).includes('auto')) parts.push('포트 자동 배정');
+      allocation.textContent = parts.join(' · ');
+    }
     let requestId;
     for (const input of [reason, cpu, memory, script])
       input.addEventListener('input', () => {
         requestId = null;
+        if (input === cpu || input === memory) summarizeLimits();
       });
     const setReasonVisibility = () => {
       const selected = names.find((item) => item.name === preset.value);
@@ -1181,9 +1210,7 @@ window.createProjectViews = ({
       intent.textContent = selected?.database_client
         ? '이 앱에 ' + selected.database_client + ' 접속 파일을 연결합니다.'
         : '이번 실행에서만 이 앱에 연결된 인증정보를 파일로 제공합니다.';
-      allocation.textContent = selected
-        ? `${selected.backend} · ${jobResources(selected.resources)}${selected.keep_running ? ' · 상시 실행' : ''}${Object.values(selected.ports || {}).includes('auto') ? ' · 포트 자동 배정' : ''}`
-        : '';
+      summarizeLimits();
     };
     preset.addEventListener('change', setReasonVisibility);
     setReasonVisibility();
@@ -1198,6 +1225,12 @@ window.createProjectViews = ({
             throw new Error('실행할 검사 코드를 입력하세요.');
           const limits = {};
           if (!budget.hidden) {
+            for (const input of [cpu, memory])
+              if (!input.checkValidity()) {
+                budget.open = true;
+                input.reportValidity();
+                return;
+              }
             if (cpu.value) limits.cpu_millicores = Number(cpu.value);
             if (memory.value) limits.memory_mib = Number(memory.value);
           }

@@ -2345,6 +2345,18 @@ textarea {
   border: 1px solid var(--border-soft);
   border-radius: 16px;
 }
+.execution-mode.form-actions {
+  margin: 0;
+  align-items: flex-end;
+}
+.execution-mode .field,
+.execution-mode > div {
+  flex: 1;
+  min-width: min(100%, 16rem);
+}
+.execution-mode button {
+  min-height: 42px;
+}
 .vault-section h2,
 .vault-section p {
   margin: 0;
@@ -2673,6 +2685,21 @@ textarea {
   display: flex;
   align-items: center;
   gap: 10px;
+}
+.workspace-launch .job-script {
+  color: var(--fg);
+  font-weight: 600;
+}
+.workspace-launch .job-script small {
+  font-size: 0.875rem;
+}
+.workspace-launch .job-budget:not([hidden]) {
+  padding: 4px 8px 10px;
+  background: var(--bg);
+  border-radius: 10px;
+}
+.workspace-launch .job-budget .workspace-fields {
+  margin-inline: 8px;
 }
 .workspace-launch small,
 .workspace-editor .hint {

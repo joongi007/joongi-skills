@@ -102,7 +102,7 @@ def catalog(workspace, project):
         yield descriptor(
             LEASE,
             (
-                "Lease a shared service in this session or for 30 minutes, or "
+                "Lease a shared service in this session, or "
                 "release its lease. See shared_services in "
                 "hub_workspace_capacity and pass its revision. For DB use a "
                 "matching approved database_client preset. No raw credentials."
@@ -118,7 +118,7 @@ def catalog(workspace, project):
         )
 
 
-def invoke(workspace, project, name, args):
+def invoke(workspace, project, name, args, *, actor=None):
     if name == PLAN:
         if "proposal_id" in args:
             shape(args, ("proposal_id",))
@@ -163,7 +163,7 @@ def invoke(workspace, project, name, args):
         return result
     if name == LEASE:
         shape(args, ("service", "action", "revision"), ("service", "action"))
-        return workspace.lease(project, **args)
+        return workspace.lease(project, **args, actor=actor)
     shape(args, ())
     status = workspace_settings.request(workspace, project, {})
     policy = status["policy"]

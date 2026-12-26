@@ -13,6 +13,7 @@ from unittest.mock import patch
 from joongi_hub import (
     kube_guard,
     kube_metrics,
+    kube_objects,
     kube_resources,
     kube_volumes,
     workspace_databases,
@@ -258,7 +259,14 @@ class KubernetesTests(unittest.TestCase):
         work["preset"].update(
             database="postgres17",
             components={
-                "db": {"image": PY, "port": 5432, "memory_mib": 512, "cpu_millicores": 500}
+                "db": {
+                    "image": PY,
+                    "port": 5432,
+                    "memory_mib": 512,
+                    "cpu_millicores": 500,
+                    "data": "/data",
+                    "claim": "original",
+                }
             },
         )
         items = kubernetes_model(work, {"JH_ADMIN": "test"})["items"]
@@ -282,9 +290,56 @@ class KubernetesTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 run(dep, {**svc, "spec": {**svc["spec"], **change}})
+        for field, key in (("persistentVolumeClaim", "claimName"), ("secret", "secretName")):
+            changed = copy.deepcopy(dep)
+            volumes = changed["spec"]["template"]["spec"]["volumes"]
+            next(v[field] for v in volumes if field in v)[key] = "unexpected"
+            with self.assertRaises(ValueError):
+                run(changed, svc)
+        work["resource_ids"] = {"deployment": "Deployment", "svc": "different"}
+        with patch.object(Runtime, "kube", side_effect=[json.dumps(dep), json.dumps(svc)]):
+            with self.assertRaisesRegex(ValueError, "replaced"):
+                workspace_databases.check_target(Runtime(), work)
+        with patch.object(
+            Runtime,
+            "kube",
+            side_effect=[json.dumps({"items": [dep]}), json.dumps(dep), json.dumps(svc)],
+        ):
+            self.assertEqual(Runtime().state(work), "failed")
+        work["resource_ids"] = {"deployment": "different", "svc": "Service"}
+        with patch.object(Runtime, "kube", return_value=json.dumps({"items": [dep]})):
+            self.assertEqual(Runtime().state(work), "failed")
         dep["spec"]["template"]["spec"]["containers"][0]["image"] = "new"
         with self.assertRaises(ValueError):
             run(dep, svc)
+
+    def test_delete_pinned_uid_and_preserve_replacement_after_lost_response(self):
+        job = self.case()
+        runtime = Runtime()
+        payload = kubernetes_model(job, {"DEMO": "fixture"})["items"]
+        secret, deployment = payload
+        name = deployment["metadata"]["name"]
+        saved = []
+        job["record_objects"] = lambda ids: saved.append(dict(ids))
+        with patch.object(runtime, "kube", side_effect=["original", "private"]):
+            kube_objects.create(runtime, job, payload, None)
+        self.assertEqual(secret["metadata"]["ownerReferences"][0]["uid"], "original")
+        self.assertNotIn("private", str(saved))
+        deployment["metadata"]["uid"] = "original"
+        job["resource_ids"] = saved[0]
+        with patch.object(runtime, "kube", side_effect=[json.dumps(deployment), "", ""]) as api:
+            runtime.stop(job)
+            options = api.call_args_list[1].kwargs["payload"]
+            self.assertEqual(options["preconditions"], {"uid": "original"})
+            self.assertIn("--raw", api.call_args_list[1].args)
+        job["resource_ids"] = saved[-1]
+        self.assertEqual(job["resource_ids"]["Deployment/" + name], "original")
+        deployment["metadata"]["uid"] = "new"
+        with patch.object(runtime, "kube", return_value=json.dumps(deployment)) as api:
+            runtime.stop(job)
+            self.assertTrue(job["preserved"])
+            self.assertEqual(api.call_count, 1)
+            self.assertIn("get", api.call_args.args)
 
     def test_nonowned_pvc_is_never_detached(self):
         work = self.case()
@@ -295,7 +350,7 @@ class KubernetesTests(unittest.TestCase):
         with patch.object(runtime, "kube", return_value="") as command:
             runtime.stop(work)
             self.assertEqual(command.call_count, 1)
-        with patch.object(runtime, "kube", return_value=json.dumps(record)) as command:
+        with patch.object(runtime, "kube", side_effect=["", json.dumps(record)]) as command:
             work["claim_ids"] = {"test-data": "our-uid"}
             runtime.stop(work)
             self.assertEqual(command.call_count, 2)

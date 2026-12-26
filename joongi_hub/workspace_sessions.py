@@ -14,7 +14,7 @@ TTL = 120
 class Session:
     def __init__(self, workspace, *, pure_stdio=False, remote=False):
         self.remote = remote
-        self.touch()
+        self.last_request = time.time()
         self.pure_stdio = pure_stdio
         self.workspace = workspace
         self.id = uuid.uuid4().hex
@@ -24,9 +24,13 @@ class Session:
 
     def touch(self):
         self.last_request = time.time()
+        # The worker can reap a lease between a ping and the next 30-second heartbeat.
+        if self.remote and self.thread is not None and not self.done.is_set():
+            self.refresh(False)
 
     def activate(self):
-        self.touch()
+        # Called inside the transaction that assigns this lease.
+        self.last_request = time.time()
         with self.lock:
             if self.done.is_set():
                 from joongi_hub.workspace import fail

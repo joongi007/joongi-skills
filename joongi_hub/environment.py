@@ -43,7 +43,8 @@ def descriptor():
         "at approval. Key changes need new approval. No values in MCP. "
         "Local code and child processes can read keys. No sandbox or full source check. "
         "Same session: use preset and request_id for approval status and run. "
-        "Each host launch needs owner consent. After run use preset alone for status/stop. "
+        "Each host launch needs owner consent. After run use "
+        "preset for status/stop, plus control if returned. "
         "For approved pinned Compose or k3s use hub_workspace_submit. "
         "When pending continue independent checks. Never bypass via shell.",
         "inputSchema": {
@@ -402,18 +403,30 @@ class Environments:
         return data
 
     def sweep(self, state):
+        grants = workspace_access.bound(self.vault, state)
+        before = set(grants)
+        try:
+            current = execution.binding(self.hub) if self.requests else None
+        except (RpcError, OSError, ValueError):
+            current = None
+
+        def invalidate(key):
+            grants.pop(key, None)
+            self.drop(key)
+
         for key, row in list(self.requests.items()):
             if (
                 row["epoch"] != state.get("env_epoch", 0)
                 or row["deadline"] <= time.monotonic()
-                or row.get("project") != execution.binding(self.hub)
+                or not current
+                or row.get("project") != current
             ):
-                self.drop(key)
+                invalidate(key)
                 continue
             if row["status"] != "approved":
                 continue
             if row.get("workspace") and key not in workspace_access.prune(state):
-                self.drop(key)
+                invalidate(key)
                 continue
             try:
                 require(state["enabled"])
@@ -424,7 +437,9 @@ class Environments:
                     require(refs and row.get("ref") == refs["ref"])
                 check_references(self.vault, state, refs)
             except (RpcError, OSError, ValueError, KeyError):
-                self.drop(key)
+                invalidate(key)
+        if before != set(grants):
+            self.vault.commit(state, "invalidate")
 
     def watch(self):
         while not self.vault.stopped.wait(2):
@@ -616,8 +631,9 @@ class Environments:
                     if (
                         pending["name"] == name
                         and pending["owner"] == owner
-                        and pending["status"] == "pending"
+                        and pending["status"] in ("pending", "approved")
                     ):
+                        pending.pop("plan", None)
                         pending["status"] = "superseded"
                 receipt = secrets.token_urlsafe(32)
                 key = digest(receipt)
@@ -713,7 +729,9 @@ class Environments:
                     ),
                     "status": "running",
                     "preset": name,
-                    "next": "Check status in this session with preset only. Omit request_id.",
+                    "next": "Use preset and control for status/stop. Omit request_id."
+                    if token
+                    else "Check status in this session with preset only. Omit request_id.",
                 }
         opened = open_review(self.hub, local)
         return {
@@ -1160,7 +1178,12 @@ def cli(args, hub):
     outcome = invoke("run") if enabled else {"status": "approval_required"}
     if outcome["status"] == "approval_required":
         ticket = invoke("prepare")
-        if not ticket["browser_opened"]:
+        if not ticket.get("browser_opened"):
+            if not execution.interactive(app.hub):
+                env.fail(
+                    "자리 비움 모드입니다. 비밀 관리에서 자동 "
+                    "또는 수동으로 바꾼 뒤 다시 요청하세요."
+                )
             env.fail("입력 창을 열 수 없습니다. 로컬 관리 화면에서 실행 구성을 먼저 등록하세요.")
         print("비밀 관리에서 실행 구성을 확인하세요.", file=sys.stderr)
         while True:
@@ -1174,7 +1197,7 @@ def cli(args, hub):
             env.fail("요청이 만료되거나 회수됐습니다. 명령을 실행하지 않았습니다.")
         outcome = invoke("run", request_id=ticket["request_id"])
     if outcome["status"] != "running":
-        env.fail("실행 작업에서 Compose 구성을 시작하세요.")
+        env.fail("실행 작업에서 Compose 또는 k3s 구성을 시작하세요.")
     print("실행 중입니다. 원문 보호를 위해 프로세스 출력을 수집하지 않습니다.", file=sys.stderr)
     while True:
         with app.lock:

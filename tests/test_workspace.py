@@ -275,8 +275,15 @@ class WorkspaceTests(unittest.TestCase):
                 self.assertNotIn("expires", self.workspace.shared(self.b)[0])
                 self.workspace.lease(self.b, "alpha/dev", "acquire")
                 self.assertIn("expires", self.workspace.shared(self.b)[0])
-                session.last_request = time.time() - TTL - 1
-                session.refresh(False)
+                start = time.time()
+                with patch("time.time", return_value=start + TTL - 10):
+                    session.touch()
+                with patch("time.time", return_value=start + TTL + 1):
+                    session.refresh(False)
+                    self.assertIn("expires", self.workspace.shared(self.b)[0])
+                with patch("time.time", return_value=start + 2 * TTL + 1):
+                    session.touch()
+                    session.refresh(False)
                 self.assertNotIn("expires", self.workspace.shared(self.b)[0])
             finally:
                 current.reset(token)
@@ -316,7 +323,13 @@ class WorkspaceTests(unittest.TestCase):
                     self.assertEqual(
                         self.workspace.stop(self.a, accepted["id"])["state"], "cancelled"
                     )
+                stale = self.workspace.submit(self.a, **{**args, "request_id": "stale"})
+                with patch("joongi_hub.workspace_inputs.sweep", side_effect=PermissionError):
+                    result = self.workspace.stop(self.a, stale["id"])
+                    self.assertEqual(result["state"], "cancelled")
+                    self.assertTrue(self.workspace.status(self.a)["input_cleanup_pending"])
                 self.workspace.submit(self.a, **{**args, "request_id": "leaving"})
+                self.assertFalse(self.workspace.status(self.a)["input_cleanup_pending"])
                 session.close()
                 self.assertFalse(list((self.workspace.directory / "inputs").iterdir()))
         finally:
@@ -986,6 +999,7 @@ class WorkspaceTests(unittest.TestCase):
 
             def capture(arguments, _payload):
                 snapshots.append(Path(arguments[arguments.index("--kubeconfig") + 1]).read_text())
+                return "created" if "create" in arguments else ""
 
             command.side_effect = capture
             runtime = Runtime(command)
@@ -994,9 +1008,9 @@ class WorkspaceTests(unittest.TestCase):
                 check.assert_called_once()
             runtime.stop(internal)
             stop = command.call_args.args[0]
-            self.assertIn("deployment,job,service", stop)
+            self.assertIn("jobs", stop)
             self.assertIn("joongi-test", stop)
-            self.assertIn(f"{LABEL}={job['id']}", stop)
+            self.assertIn(f"jh-{job['id']}-test", stop)
             self.assertEqual(json.loads(snapshots[0])["users"][0]["name"], "workspace")
             self.assertFalse(Path(stop[stop.index("--kubeconfig") + 1]).exists())
             insecure = json.loads(kubeconfig.read_text())

@@ -474,6 +474,17 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(self.call("prepare")["status"], "pending")
         self.assertLessEqual(len(self.m.requests), 16)
 
+    def test_changed_request_supersedes_outstanding_launch_even_after_denial(self):
+        first = self.call("prepare")["request_id"]
+        self.manage(**{**self.body, "id": environment.digest(first), "remember": False})
+        new = self.call("prepare", bindings={"TOKEN": "input"})["request_id"]
+        self.assertEqual(self.call("status", request_id=first)["status"], "superseded")
+        self.assertNotIn("plan", self.m.requests[environment.digest(first)])
+        self.manage("deny", id=environment.digest(new))
+        with self.assertRaises(RpcError):
+            self.call("run", request_id=first)
+        self.assertNotIn("dev", self.m.jobs)
+
     def test_owner_can_revoke_one_unsaved_approval_without_stopping_others(self):
         first = self.call("prepare")["request_id"]
         other = self.call("prepare", preset="other")["request_id"]
@@ -659,6 +670,17 @@ class EnvironmentTests(unittest.TestCase):
                 },
             }
         )
+        receipt = self.call("prepare")["request_id"]
+        ref = self.m.vault.state()["environments"]["dev"]["ref"]
+        self.manage("allow", id=environment.digest(receipt), ref=ref, lifetime="session")
+        self.assertTrue(self.m.vault.state()["execution_grants"])
+        origin = self.root.rename(self.root.with_name("old"))
+        self.root.mkdir()
+        self.assertEqual(self.call("status", request_id=receipt)["status"], "unavailable")
+        self.root.rmdir()
+        origin.rename(self.root)
+        self.assertFalse(self.m.vault.state()["execution_grants"])
+        self.assertFalse(self.call("inspect")["presets"]["dev"]["auto"])
         job = ws.submit(project, "dev")
         with ws.db(write=False) as db:
             row = db.execute("SELECT * FROM jobs WHERE id=?", (job["id"],)).fetchone()

@@ -148,7 +148,9 @@ HUB_INSTRUCTIONS = (
     "preset and request_id for approval status and run. Only run on explicit launch. "
     "Host launches always need approval. For unattended work use an approved workspace "
     "or a scoped check. Never hand plaintext to the agent for app use. "
-    "After run, use preset alone for process status or stop. "
+    "Only if the user explicitly wants the model to receive a value, hub_secret handoff "
+    "requests fresh owner input and consent. No vault export. "
+    "After run use preset for process status/stop, plus control if returned. "
     "For MCP provider login use hub_auth_start. "
     "For 'check my Hub', docs or notes, search local skills first (kind=local_skill). "
     "For docs vs notes, use hub_read_skill(name='engineering-playbook', "
@@ -179,15 +181,19 @@ HUB_INSTRUCTIONS = (
     "Do not infer Hub permissions from a client auto mode. "
     "Propose workspace setup with hub_workspace_configure. Only the user can apply it. "
     "Ask before changing project instructions. Open hub_open_settings when requested. "
-    "If approval_required is returned, the tool is still pending. Check hub_approval_status "
-    "and retry a synchronous request only once approved. A task resumes automatically; "
-    "poll tasks/get with the original taskId. Never resubmit it. "
+    "For external tools with approval_id, check hub_approval_status. Retry a synchronous "
+    "call only once approved. Poll tasks/get with the original taskId. Never resubmit it. "
+    "If tasks/update requires consent, retry only that same update after approval. "
     "Wait for upstream results before making dependent calls."
 )
 WORKSPACE_INSTRUCTIONS = (
     " For Compose/k3s requests first call hub_workspace_capacity. To use a service, "
     "hub_workspace_submit the approved preset even for reuse. Poll by id. "
-    "Use returned endpoints, never guess ports or start another runtime."
+    "Use returned endpoints, never guess ports or start another runtime. "
+    "Pass current revision and a new request_id per job. Retry with identical fields only. "
+    "Use script only on a script_language preset with no secrets. "
+    "For credential_scope use hub_environment prepare once. Once approved set permit to its "
+    "request_id. For a shared DB use hub_infra_lease then the approved database_client."
 )
 CONTEXT_INSTRUCTIONS = (
     " Use hub_context_search and hub_context_read when the task needs missing context "
@@ -1873,7 +1879,7 @@ class Hub:
             ):
                 execution.allowed(self.state_dir)
             return text_result(
-                workspace_modules.invoke(self.workspace, self.project, name, arguments)
+                workspace_modules.invoke(self.workspace, self.project, name, arguments, actor=actor)
             )
         if name == workspace_settings.TOOL:
             return text_result(workspace_settings.request(self.workspace, self.project, arguments))
