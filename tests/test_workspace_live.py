@@ -82,6 +82,24 @@ class LiveWorkspace(unittest.TestCase):
         while time.monotonic() < deadline:
             tick(self.ws, self.runtime, sample())
             state = self.ws.status(project, job["id"])
+            if (
+                BACKEND == "k3s"
+                and state["state"] == "cleaning"
+                and wanted == "succeeded"
+                and not state["finished"]
+            ):
+                exit_code = self.cluster.admin(
+                    "-n",
+                    self.cluster.namespace(project["id"]),
+                    "get",
+                    "pods",
+                    "-l",
+                    "io.joongi.workspace=" + job["id"],
+                    "-o",
+                    "jsonpath={.items[*].status.containerStatuses[*].state.terminated.exitCode}",
+                )
+                if exit_code and exit_code != "0":
+                    self.fail("Disposable client process exited with code " + exit_code)
             if state["state"] == wanted and not state.get("note"):
                 return state
             if state["finished"]:
@@ -419,9 +437,13 @@ class LiveWorkspace(unittest.TestCase):
             "cd /run/secrets; test ! -f JH_ACL; test ! -f JH_ADMIN; "
             'export VALKEYCLI_AUTH="$(cat DB_PASSWORD)"; '
             'export REDISCLI_AUTH="$VALKEYCLI_AUTH"; '
-            'test "$(valkey-cli --raw --user "$(cat DB_USER)" '
+            # NetworkPolicy changes and new endpoints can take a moment to converge.
+            # A read-only check may wait for the service, never repeat a write.
+            "for attempt in 1 2 3 4 5; do "
+            'if result="$(timeout 3 valkey-cli --raw --user "$(cat DB_USER)" '
             '-h "$(cat DB_HOST)" -p "$(cat DB_PORT)" '
-            'GET "$(cat DB_PREFIX)item")" = sample',
+            'GET "$(cat DB_PREFIX)item" 2>/dev/null)"; then '
+            'test "$result" = sample || exit 52; exit 0; fi; sleep 1; done; exit 53',
         ]
         client = {
             **client_backend,
