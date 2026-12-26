@@ -55,10 +55,18 @@ def approval_status(status, grant=None):
             if grant["remaining"]
             else execution.HOLD,
         }
-    if status in ("denied", "unavailable", "superseded", "expired"):
+    messages = {
+        "denied": "실행 요청이 거절됐습니다.",
+        "unavailable": "승인 결과를 확인할 수 없습니다.",
+        "superseded": "새 요청으로 교체돼 이전 승인을 사용할 수 없습니다.",
+        "expired": "승인 요청이 만료됐습니다.",
+    }
+    if status in messages:
         return {
             "status": status,
-            "next": "Do not retry. Report status without the private request ID.",
+            "user_message": messages[status],
+            "next": "Do not retry. Report only user_message for this approval. "
+            "Never echo IDs, even when supplied by the user. Continue independent work.",
         }
     return {"status": status}
 
@@ -66,7 +74,9 @@ def approval_status(status, grant=None):
 def descriptor():
     return {
         "name": TOOL,
-        "description": "Check app execution approval (격리 앱 승인 "
+        "description": "For repeat app grants without a receipt, "
+        "skip this tool. Use hub_workspace_capacity. "
+        "Check app execution approval (격리 앱 승인 "
         '확인) in session: {"action":"status","request_id":"<approval ID>"} only. '
         "run is for approved HOST launches only. Start isolated apps via hub_workspace_submit. "
         "For registered dev environments start with hub_workspace_capacity. "

@@ -112,7 +112,7 @@ Docker에 있는 `example-app:dev`를 사용합니다. 표시된 명령과 포�
 
 - 에이전트가 매번 작성하는 검사는 `script_language`가 `python` 또는 `node`인 quick Job을 등록합니다. digest로 고정한 단일 이미지, 최대 600초, UTF-8 32 KiB 이하 스크립트를 지원합니다. 비밀, 소스, 영속 볼륨, 포트, 외부 네트워크를 연결하지 않습니다. Hub는 임시 입력을 한 번 읽거나 요청이 취소되면 정리합니다. `input_cleanup_pending`이면 정리 상태를 확인하세요.
 - 키가 필요한 고정 앱은 [인증정보 사용 설정](05-auth-project-skills.md)을 따릅니다. 세션에 남은 승인이 있다면 바로 제출합니다. `credential_scope` 응답이면 반환된 인수 그대로 `hub_environment`에 한 번 요청합니다. 대기하는 동안 독립 검사를 계속합니다.
-- 같은 세션에서 `hub_environment`에 `action=status`와 승인 요청 ID인 `request_id`만 보냅니다. 승인된 경우 그 ID를 `permit`으로 보내고, 작업의 `request_id`는 별도로 지정합니다. 거절·만료·결과 미확인일 때 자동으로 재요청하지 않습니다.
+- 같은 세션에서 `hub_environment`에 `action=status`와 승인 요청 ID인 `request_id`만 보냅니다. 승인된 경우 그 ID를 `permit`으로 보내고, 작업의 `request_id`는 별도로 지정합니다. 거절·만료·결과 미확인일 때 자동으로 재요청하지 않습니다. `user_message`가 있으면 그 문구로 결과를 알리세요. 사용자가 먼저 보낸 승인 ID도 답변과 기록에서 제외합니다.
 
 같은 개발 환경을 다시 요청하면 기존 환경을 재사용합니다. 최상위 `session_cleanup`은 이 연결의 지원 여부입니다. 실제 회수 여부는 개별 작업의 `session_cleanup`을 확인하세요. 관리 화면에서 시작한 환경을 stdio에서 재사용해도 해당 세션 종료 시 중지하지 않습니다. 구성에 `keep_running: true`를 명시한 전용 서비스는 직접 중지합니다. 그 밖에는 `seconds`가 지나면 환경이 자동으로 중지됩니다.
 이 시간은 서비스 기본 1시간, 일회성 작업 기본 10분이며 구성에서 바꿀 수 있습니다. 에이전트가 텍스트로

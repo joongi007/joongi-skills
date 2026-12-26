@@ -112,12 +112,14 @@ TOOL_SEARCH_ALIASES = {
 }
 
 ROUTES = (
-    "격리 앱 승인 ID를 확인할 땐 hub_environment(action=status,request_id)부터 호출. "
-    "No capacity check before approval status.\n"
-    "등록된 개발 환경 요청·시작 (registered dev "
-    "environment), ports, DB, Compose/k3s without receipt: "
+    "격리 앱 반복 허용·승인 ID 없음 → hub_workspace_capacity({}) 다음 hub_workspace_submit. "
+    "Skip status and permit for a session grant.\n"
+    "실제 격리 앱 승인 ID가 주어진 경우만 → hub_environment(action=status,request_id)부터 호출. "
+    "Never quote the ID. No capacity check before approval status.\n"
+    "등록된 개발 환경·Compose/k3s 검사·포트·DB는 로컬 실행 작업입니다. "
+    "For registered dev environments and jobs without receipts, skip search and server lists. "
     "call hub_workspace_capacity({}) directly once. Only to start, then "
-    "hub_workspace_submit(preset,revision,request_id). Skip hub_environment.\n"
+    "hub_workspace_submit(preset,revision,request_id). Follow returned approval instructions.\n"
     "키 등록 여부·프로젝트 키 입력 (key inventory or registration): hub_secret only, "
     "even for a project variable. Skip environment inspection.\n"
     "승인한 호스트 실행 (host launch with approval ID): only hub_environment(action=run, "
@@ -176,7 +178,7 @@ HUB_INSTRUCTIONS = (
     "path='references/documentation-testing.md') when available. "
     "Notes does not imply Notion. Docs, issues, schedules, mail, files, design, "
     "graphs and tabs are topics, not permission to use any provider. "
-    "Use hub_list_servers to check registration. "
+    "Use hub_list_servers only for MCP server registration. "
     "For external data use the source specified by the user or clear context. "
     "If the source is ambiguous, ask before connecting, "
     "requesting approval or sending project terms to external services. "
@@ -207,8 +209,9 @@ HUB_INSTRUCTIONS = (
 )
 WORKSPACE_INSTRUCTIONS = (
     "격리 앱(Compose/k3s) 실행 순서 · Isolated jobs:\n"
-    '1. 앱 승인 조회는 hub_environment({"action":"status","request_id":"<승인 ID>"})만 사용. '
-    "Skip inspect and preset when checking an approval receipt in session. "
+    "1. 승인 ID가 없으면 2번부터. 있으면 "
+    'hub_environment({"action":"status","request_id":"<승인 ID>"}). '
+    "Omit preset. Use user_message for the outcome when present. "
     "hub_approval_status is ONLY for external MCP calls. Never print any receipt.\n"
     "2. 격리 앱을 실행할 때 hub_workspace_capacity({})로 revision을 "
     "한 번만 조회. 같은 턴에 이미 조회했다면 재사용. "
@@ -1372,8 +1375,9 @@ class Hub:
                 "name": "hub_list_servers",
                 "annotations": {"readOnlyHint": True},
                 "description": (
-                    "Check whether a service such as Notion is registered or connected. "
-                    "No login or connection is started."
+                    "MCP servers only. Check whether a service such as Notion is registered "
+                    "or connected. No login or connection is started. For local services and "
+                    "Compose/k3s presets use hub_workspace_capacity."
                 ),
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             },

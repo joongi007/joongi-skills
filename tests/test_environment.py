@@ -645,6 +645,14 @@ class EnvironmentTests(unittest.TestCase):
         self.assertFalse(source.exists())
         self.assertEqual(mock.call_args.args[1]["services"]["app"]["secrets"], ["TOKEN"])
 
+    def test_terminal_status_provides_a_public_message_without_any_identifier(self):
+        for status in ("denied", "unavailable", "superseded", "expired"):
+            response = environment.approval_status(status)
+            self.assertEqual(set(response), {"status", "user_message", "next"})
+            self.assertTrue(response["user_message"])
+            self.assertIn("Do not retry", response["next"])
+            self.assertNotIn("submit", response["next"])
+
     def test_workspace_receipt_tracks_image_before_reserving_any_usage(self):
         project, ws = self.m.hub.project, self.hub.workspace
         config = {
