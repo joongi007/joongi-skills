@@ -307,10 +307,10 @@ def preflight(runtime, job, claims=(), secret=False):
             runtime.kube(
                 job,
                 "create",
+                "--raw",
+                f"/apis/{group}.k8s.io/v1/{kind.lower()}s",
                 "-f",
                 "-",
-                "-o",
-                "json",
                 payload={
                     "apiVersion": group + ".k8s.io/v1",
                     "kind": kind,
@@ -319,12 +319,14 @@ def preflight(runtime, job, claims=(), secret=False):
             )
         )["status"]
 
+    stage = "identity"
     try:
         account = review("authentication", "SelfSubjectReview", {})["userInfo"]
         require(
             account["username"] == "system:serviceaccount:" + ns + ":" + ROLE,
             "wrong_service_account",
         )
+        stage = "namespace"
         metadata = get("ns", ns)["metadata"]
         labels = metadata["labels"]
         require(
@@ -335,28 +337,38 @@ def preflight(runtime, job, claims=(), secret=False):
         )
         age = time.time() - float(metadata.get("annotations", {}).get(VERIFIED, 0))
         require(0 <= age <= 30 * 86400, "network_probe_required")
+        stage = "workload_account"
         account = get("sa", RUNNER)
         require(
             account.get("automountServiceAccountToken") is False
             and not account.get("imagePullSecrets"),
             "workload_identity",
         )
+        stage = "rbac"
         verify_rules(review("authorization", "SelfSubjectRulesReview", {"namespace": ns}), expected)
+        stage = "network"
         check_network(get("networkpolicy")["items"])
         for obj in expected[-2:]:
+            stage = "admission_binding" if obj["kind"].endswith("Binding") else "admission"
             live = get(obj["kind"].lower(), obj["metadata"]["name"])
             require(
                 not live["metadata"].get("deletionTimestamp")
                 and policy_matches(live["spec"], obj["spec"]),
                 "admission_unverified",
             )
+        stage = "node_metrics"
         metrics = json.loads(
             runtime.kube(job, "get", "--raw", "/apis/metrics.k8s.io/v1beta1/nodes")
         )["items"]
+        stage = "quota"
+        quotas = get("resourcequota")["items"]
+        stage = "node"
+        nodes = get("nodes")["items"]
+        stage = "budget"
         return check_budget(
             cfg,
-            get("resourcequota")["items"],
-            get("nodes")["items"],
+            quotas,
+            nodes,
             metrics,
             claims=claims,
             secret=secret,
@@ -364,7 +376,7 @@ def preflight(runtime, job, claims=(), secret=False):
     except AdmissionError:
         raise
     except Exception:
-        raise AdmissionError("cluster_policy_unverified") from None
+        raise AdmissionError("kube_" + stage + "_unverified") from None
 
 
 def main():

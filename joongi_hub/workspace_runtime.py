@@ -384,6 +384,7 @@ def kubernetes_model(entry, secrets=None):
         }
         pod = {
             "serviceAccountName": "jh-workload",
+            "terminationGracePeriodSeconds": 5,
             "automountServiceAccountToken": False,
             "enableServiceLinks": False,
             "securityContext": {"seccompProfile": {"type": "RuntimeDefault"}},
