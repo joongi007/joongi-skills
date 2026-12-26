@@ -312,6 +312,14 @@ class LiveWorkspace(unittest.TestCase):
         self.ws.configure(self.svc, {"presets": {"store": cfg}})
         job = self.ws.submit(self.svc, "store")
         self.wait(job, "running")
+        if BACKEND == "k3s":
+            # Cleanup must survive a short-lived operator token rotating mid-job.
+            path = Path(self.backend["kubeconfig"])
+            config = json.loads(path.read_text())
+            config["users"][0]["user"]["token"] = self.cluster.admin(
+                "-n", self.backend["namespace"], "create", "token", "jh-operator", "--duration=10m"
+            )
+            path.write_text(json.dumps(config))
         self.ws.stop(self.svc, job["id"])
         self.wait(job, "stopped")
         if BACKEND == "k3s":

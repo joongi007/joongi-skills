@@ -513,6 +513,10 @@ class EnvironmentTests(unittest.TestCase):
         self.assertEqual(
             self.call("status", preset="other", request_id=other)["status"], "approved"
         )
+        self.assertEqual(self.call("status", request_id=other)["status"], "approved")
+        self.assertEqual(
+            self.call("status", preset="dev", request_id=other)["status"], "unavailable"
+        )
         self.switch("clear")
         self.assertEqual(
             self.call("status", preset="other", request_id=other)["status"], "unavailable"

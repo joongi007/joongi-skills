@@ -2,7 +2,7 @@
 
 문서 ID: OPS-LOCAL · 요구사항: REQ-UI, REQ-REGISTRY, REQ-TASKS
 
-<!-- contract: cli.options = {"run":["--help","--preset","--profile","--skills-dir","--state-dir"],"serve":["--help","--host","--port","--skills-dir","--state-dir"],"stdio":["--fallback","--help","--mode","--profile","--registration","--skills-dir","--state-dir","--url"],"configure":["--direct-http","--fallback","--help","--mode","--profile","--skills-dir","--state-dir","--url"],"start":["--help","--port","--skills-dir","--state-dir"],"stop":["--help","--skills-dir","--state-dir"],"restart":["--help","--port","--skills-dir","--state-dir"],"status":["--help","--skills-dir","--state-dir"],"open":["--help","--port","--skills-dir","--state-dir"],"state":["--help","--import-from","--restore-backup","--skills-dir","--state-dir"],"credentials":["--help","--migrate","--rotate-local","--skills-dir","--state-dir"],"sandbox":["--help","--prepare","--skills-dir","--state-dir"],"browser":["--display","--help","--image","--origin","--prepare","--register","--replace","--skills-dir","--state-dir"],"edge-browser":["--connection-id","--fingerprint","--help","--origin","--prepare","--profile","--register","--replace","--skills-dir","--state-dir","--windows-python"]} -->
+<!-- contract: cli.options = {"run":["--help","--preset","--profile","--skills-dir","--state-dir"],"serve":["--help","--host","--port","--skills-dir","--state-dir"],"stdio":["--fallback","--help","--mode","--profile","--registration","--skills-dir","--state-dir","--url"],"configure":["--direct-http","--fallback","--help","--mode","--profile","--skills-dir","--state-dir","--url"],"start":["--help","--port","--skills-dir","--state-dir"],"stop":["--help","--skills-dir","--state-dir"],"restart":["--help","--port","--skills-dir","--state-dir"],"status":["--help","--skills-dir","--state-dir"],"open":["--help","--port","--skills-dir","--state-dir"],"state":["--help","--import-from","--restore-backup","--skills-dir","--state-dir"],"credentials":["--help","--migrate","--rotate-local","--skills-dir","--state-dir"],"sandbox":["--help","--prepare","--skills-dir","--state-dir"],"browser":["--display","--help","--image","--origin","--prepare","--register","--replace","--skills-dir","--state-dir"],"edge-browser":["--connection-id","--fingerprint","--help","--origin","--prepare","--profile","--register","--replace","--skills-dir","--state-dir","--windows-python"],"workspace":["--help","--state-dir"],"workspace preview":["--help"],"workspace claim":["--help","--release-uid","--revision"]} -->
 
 설치는 [설치 안내](../installation/00-index.md), 기능 경계는
 [호환성 계약](../architecture/02-compatibility.md)을 먼저 확인한다.
@@ -13,6 +13,7 @@
 
 인증·프로젝트별 분리·MCP 스킬 설치는 [인증과 스킬 관리](05-auth-project-skills.md)를 본다.
 개발 서비스와 테스트를 공유 대기열에서 실행하려면 [로컬 개발 환경 실행과 정리](18-local-workspaces.md)를 본다.
+로컬 클러스터를 처음 연결하거나 PVC를 정리할 때는 [k3s 준비와 운영](19-k3s.md)을 따른다.
 
 ## clone에서 실행
 

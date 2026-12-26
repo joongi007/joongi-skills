@@ -1,4 +1,12 @@
 'use strict';
+const tour = document.querySelector('.tour-example');
+if (tour) {
+  const phone = window.matchMedia('(max-width: 720px)');
+  if (phone.matches) tour.open = false;
+  phone.addEventListener('change', (event) => {
+    if (!event.matches) tour.open = true;
+  });
+}
 const base = new URL('./', location.href);
 const shellUrl = new URL('install.sh', base).href;
 const windowsUrl = new URL('install.ps1', base).href;
@@ -76,7 +84,7 @@ for (const button of document.querySelectorAll('[data-copy]'))
       document.querySelector('#copy-notice').textContent =
         `${button.dataset.copy.includes('verified') ? '서명 확인 설치' : '설치'} 명령을 복사했습니다. 터미널에 붙여넣어 실행하세요.`;
       setTimeout(() => {
-        button.textContent = '복사';
+        button.textContent = button.dataset.copy.includes('verified') ? '복사' : '명령 복사';
       }, 2200);
     } catch {
       const range = document.createRange();

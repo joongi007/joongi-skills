@@ -18,7 +18,10 @@ def descriptor(project):
         'Use {"presets":{"dev":{"backend":"compose","kind":"service",'
         '"components":{"api":{"image":"app:dev"}}}}}. '
         "Named presets replace only those names. Use local images and no secrets. "
-        "Preview project YAML with import_file. k3s needs a dedicated guarded namespace. "
+        "Preview local Compose, Kubernetes or Helm YAML with "
+        'import_file={format:"helm", path:"values.yaml"} only. '
+        "This reads supported settings, never saves or runs "
+        "them. k3s needs a dedicated guarded namespace. "
         "release_claim proposes detaching a retained PVC for separate owner review."
         if project
         else 'Use {"policy":{"pause_new":true}} or a partial policy with auto_worker, '
@@ -148,6 +151,7 @@ def request(workspace, project, args):
                 if k not in {"storage_paths", "windows_drives", "maintenance"}
             },
             "capacity": status.get("capacity"),
+            "input_cleanup_pending": status.get("input_cleanup_pending", False),
             "presets": status.get("presets", []) if project else [],
             "jobs": len(status.get("jobs", [])),
             "hub_memory": status.get("hub_memory"),

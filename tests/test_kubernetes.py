@@ -1,5 +1,6 @@
 """Owner configuration, runtime policy, real resource units and data lifecycle invariants."""
 
+import argparse
 import copy
 import json
 import os
@@ -8,6 +9,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from joongi_hub import (
@@ -23,8 +25,14 @@ from joongi_hub import (
 from joongi_hub.errors import RpcError
 from joongi_hub.kube_resources import AdmissionError
 from joongi_hub.service import Hub
-from joongi_hub.workspace import entry, get_preset, tick
-from joongi_hub.workspace_runtime import Runtime, kubernetes_model
+from joongi_hub.workspace import entry, get_preset, register, tick
+from joongi_hub.workspace_runtime import (
+    KubeConfigChanged,
+    Runtime,
+    cluster_binding,
+    kube_credentials,
+    kubernetes_model,
+)
 from tests.test_workspace import sample
 from tests.test_workspace_live import PY
 
@@ -81,6 +89,62 @@ class KubernetesTests(unittest.TestCase):
         job = self.ws.submit(self.project, "smoke")
         with self.ws.db(write=False) as db:
             return entry(self.ws.find(db, self.project, job["id"]))
+
+    def test_kube_token_rotation_only_authorizes_same_cluster_cleanup(self):
+        job = self.case()
+        runtime = Runtime()
+        self.addCleanup(runtime.close)
+        old = job["preset"]
+        _, config = kube_credentials(self.config, "x", self.ns, old["kubeconfig_hash"])
+        pin = {"cluster": cluster_binding(config), "namespace": "ns-1", "account": "sa-1"}
+        job["resource_ids"] = {"cleanup": pin}
+        account = {"uid": "sa-1", "username": "system:serviceaccount:" + self.ns + ":jh-operator"}
+        meta = {"name": self.ns, "uid": "ns-1", "labels": {kube_guard.OWNER: self.owner}}
+        fresh = json.loads(self.config.read_text())
+        fresh["users"][0]["user"]["token"] = "rotated-test-only"
+        self.config.write_text(json.dumps(fresh))
+        calls = []
+
+        def command(argv, payload):
+            if "create" in argv:
+                self.assertEqual(payload["kind"], "SelfSubjectReview")
+                calls.append("who")
+                return json.dumps({"status": {"userInfo": account}})
+            if "ns" in argv:
+                calls.append("ns")
+                return json.dumps({"metadata": meta})
+            self.assertIn("get", argv)
+            self.assertIn("deployments", argv)
+            calls.append("inspect")
+            return ""
+
+        with patch.object(runtime, "command", side_effect=command):
+            runtime.stop(job)
+            self.assertEqual(calls, ["who", "ns", "inspect"])
+            self.assertIs(job["preset"], old)
+            with self.assertRaises(KubeConfigChanged):
+                runtime.kube(job, "get", "pods")
+            for mapping, field in (
+                (meta, "uid"),
+                (account, "uid"),
+                (account, "username"),
+                (meta["labels"], kube_guard.OWNER),
+            ):
+                calls.clear()
+                with (
+                    self.subTest(field=field),
+                    patch.dict(mapping, {field: "different"}),
+                    self.assertRaises(KubeConfigChanged),
+                ):
+                    runtime.stop(job)
+                self.assertNotIn("inspect", calls)
+
+            calls.clear()
+            fresh["clusters"][0]["cluster"]["server"] = "https://127.0.0.1:7443"
+            self.config.write_text(json.dumps(fresh))
+            with self.assertRaises(KubeConfigChanged):
+                runtime.stop(job)
+            self.assertFalse(calls)
 
     def test_policy_bundle_requires_exact_rules_and_binding(self):
         objs = kube_guard.resources(
@@ -512,6 +576,47 @@ class KubernetesTests(unittest.TestCase):
         self.assertEqual(
             kube_metrics.throttle(meta["uid"], info["containerID"], "Burstable", root), 14
         )
+
+    def test_workspace_cli_preview_and_release(self):
+        cli = argparse.ArgumentParser()
+        register(cli.add_subparsers(), self.root)
+        preview = cli.parse_args("workspace preview demo helm charts/values.yaml".split())
+        self.assertEqual(
+            (preview.project, preview.format, preview.path), ("demo", "helm", "charts/values.yaml")
+        )
+        release = cli.parse_args(
+            "workspace claim demo cache db --release-uid abc --revision def".split()
+        )
+        self.assertEqual(
+            (release.preset, release.component, release.release_uid, release.revision),
+            ("cache", "db", "abc", "def"),
+        )
+
+    def test_review_ignores_access_time_but_rechecks_open_file_identity(self):
+        from joongi_hub.workspace_imports import documents
+
+        target = Path(self.project["root"]) / "values.yml"
+        target.write_bytes(b"replicaCount: 2\n")
+        before = target.stat()
+        fields = {
+            k: getattr(before, k)
+            for k in ("st_mode", "st_nlink", "st_dev", "st_ino", "st_size", "st_mtime_ns")
+        }
+
+        def review():
+            return documents(target.parent, target.name, "helm")
+
+        touched = SimpleNamespace(**fields, st_atime=before.st_atime + 1)
+        with patch("joongi_hub.workspace_imports.os.fstat", return_value=touched):
+            self.assertEqual(review(), [{"replicaCount": 2}])
+        for field in ("st_ino", "st_size", "st_mtime_ns", "st_nlink"):
+            changed = SimpleNamespace(**{**fields, field: fields[field] + 1})
+            with (
+                self.subTest(field=field),
+                patch("joongi_hub.workspace_imports.os.fstat", side_effect=(before, changed)),
+                self.assertRaises(ValueError),
+            ):
+                review()
 
     def test_yaml_review_never_executes_or_transfers_credentials(self):
         def preview(kind, path):

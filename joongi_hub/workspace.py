@@ -508,16 +508,18 @@ def preset_revision(config, registration, binding=None):
 def descriptors():
     fields = [
         (
-            "Read workspace presets, resource policy, measured headroom, jobs and wait reasons.",
+            "Read workspace jobs by id and wait reasons. For active service URLs use only "
+            "hub_workspace_capacity. For approval receipts use hub_environment status.",
             {"id": {"type": "string"}},
             [],
         ),
         (
-            "Start or reuse an approved development environment, or queue a test/render job. "
+            "Run or reuse an approved isolated app (격리 앱), service or test/render job. "
             "Pass the preset name and its revision from status. Full jobs need a reason. "
             "Send a fresh request_id per job, reuse on retry. script only "
             "for script_language presets, with no secrets. "
-            "If credential approval required call hub_environment prepare once and check status. "
+            "If credential_scope, call hub_environment(action=prepare,"
+            "preset) once without bindings. "
             "Wait up to 15s for assigned ports. "
             "Only if limits_supported, limits can reduce preset CPU and RAM. "
             "Check session_cleanup and keep_running. Never guess endpoints. "
@@ -526,10 +528,17 @@ def descriptors():
                 "preset": {"type": "string"},
                 "revision": {"type": "string", "pattern": "^[a-f0-9]{24}$"},
                 "reason": {"type": "string"},
-                "request_id": {"type": "string"},
+                "request_id": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9_.-]{1,80}$",
+                    "description": "REQUIRED for credentials, DB clients and scripts. "
+                    "Generate a new ASCII job ID even for an approved app. Not the permit.",
+                },
                 "permit": {
                     "type": "string",
-                    "description": "Private receipt from the owner-reviewed environment.",
+                    "description": "Omit for repeated use in this session. "
+                    "For an explicit approval, pass its hub_environment request_id. "
+                    "Use a separate job request_id.",
                 },
                 "script": {
                     "type": "string",
@@ -1412,8 +1421,8 @@ class Workspace:
                         "reason": "credential_scope",
                         "next_tool": "hub_environment",
                         "arguments": {"action": "prepare", "preset": preset},
-                        "instructions": "Prepare once. Reuse the request_id "
-                        "as permit after approval. " + execution.HOLD,
+                        "instructions": "Send exactly arguments once. No request_id or bindings. "
+                        "Use the returned approval ID as permit after approval. " + execution.HOLD,
                     }
                 config["_grant"] = grant
             if script is not None:

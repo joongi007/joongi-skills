@@ -178,6 +178,47 @@ def kube_credentials(path, context, namespace, expected=None):
     return digest, minimal
 
 
+def cluster_binding(config):
+    # Hash the verified endpoint and trust material, never the replacement token.
+    selection = {k: config[k] for k in ("clusters", "contexts", "current-context")}
+    return sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest()
+
+
+def cleanup_config(runtime, entry):
+    preset = entry["preset"]
+    saved = entry.get("resource_ids", {}).get("cleanup")
+    if not saved:
+        raise KubeConfigChanged("기존 작업의 클러스터 식별 정보를 확인할 수 없습니다.")
+    digest, config = kube_credentials(
+        Path(preset["kubeconfig"]), preset["context"], preset["namespace"]
+    )
+    if cluster_binding(config) != saved["cluster"]:
+        raise KubeConfigChanged("작업을 시작한 클러스터와 다릅니다.")
+    candidate = {**preset, "kubeconfig_hash": digest}
+    probe = {**entry, "preset": candidate}
+    account = kube_guard.subject_review(runtime, probe, "authentication", "SelfSubjectReview", {})[
+        "userInfo"
+    ]
+    namespace = preset["namespace"]
+    if (
+        not saved.get("account")
+        or account.get("uid") != saved["account"]
+        or (account.get("username") != "system:serviceaccount:" + namespace + ":" + kube_guard.ROLE)
+    ):
+        raise KubeConfigChanged("작업을 시작한 서비스 계정과 다릅니다.")
+    meta = json.loads(runtime.kube(probe, "get", "ns", namespace, "-o", "json"))["metadata"]
+    if (
+        not saved.get("namespace")
+        or meta.get("uid") != saved["namespace"]
+        or meta.get("name") != namespace
+        or meta.get("deletionTimestamp")
+        or not preset.get("namespace_owner")
+        or meta.get("labels", {}).get(kube_guard.OWNER) != preset["namespace_owner"]
+    ):
+        raise KubeConfigChanged("작업을 시작한 네임스페이스와 다릅니다.")
+    return candidate
+
+
 def host_sample(directory, policy):
     disks = [directory, *map(Path, policy["storage_paths"])]
     linux_disk = min(shutil.disk_usage(path).free // MIB for path in disks)
@@ -628,6 +669,17 @@ class Runtime:
                 and not kube_volumes.find(self, entry, u["claim"])
             ]
             kube_guard.preflight(self, entry, claims, bool(secrets or preset.get("database")))
+            if entry.get("cleanup_identity"):
+                _, selected = kube_credentials(
+                    Path(preset["kubeconfig"]),
+                    preset["context"],
+                    preset["namespace"],
+                    preset["kubeconfig_hash"],
+                )
+                saved = {**entry["cleanup_identity"], "cluster": cluster_binding(selected)}
+                entry["resource_ids"] = {"cleanup": saved}
+                if remember := entry.get("record_objects"):
+                    remember(entry["resource_ids"])
             if verify:
                 verify()
         for name, unit in preset["components"].items():
@@ -813,17 +865,29 @@ class Runtime:
     def stop(self, entry):
         if entry["preset"]["backend"] == "compose":
             self.docker(entry, "down", "--timeout", "5")
-        else:
-            kube_forward.stop(self, entry["id"])
-            kube_objects.stop(self, entry)
-            cfg = entry["preset"]
-            for name, unit in cfg["components"].items():
-                if name in entry.get("preserved_controllers", ()):
-                    continue
-                if unit.get("pvc_policy") == "temporary":
-                    uid = entry.get("claim_ids", {}).get(unit["claim"])
-                    if uid:
-                        kube_volumes.remove(self, entry, unit, expected_uid=uid)
+            return
+        kube_forward.stop(self, entry["id"])
+        try:
+            self.stop_kubernetes(entry)
+        except KubeConfigChanged:
+            original = entry["preset"]
+            # The replacement digest is never persisted or used for launch, polling or logs.
+            entry["preset"] = cleanup_config(self, entry)
+            try:
+                self.stop_kubernetes(entry)
+            finally:
+                entry["preset"] = original
+
+    def stop_kubernetes(self, entry):
+        kube_objects.stop(self, entry)
+        cfg = entry["preset"]
+        for name, unit in cfg["components"].items():
+            if name in entry.get("preserved_controllers", ()):
+                continue
+            if unit.get("pvc_policy") == "temporary":
+                uid = entry.get("claim_ids", {}).get(unit["claim"])
+                if uid:
+                    kube_volumes.remove(self, entry, unit, expected_uid=uid)
 
     def logs(self, entry):
         if entry["preset"]["backend"] == "compose":

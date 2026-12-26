@@ -35,7 +35,10 @@ RUN_NOTICE = (
 def descriptor():
     return {
         "name": TOOL,
-        "description": "Project environment. inspect once for names only. "
+        "description": "Check app execution approval (격리 앱 승인 "
+        "확인) with action=status, preset and request_id. "
+        "run is for approved HOST launches only. Start isolated apps via hub_workspace_submit. "
+        "Project environment. inspect once for names only. "
         "Never read files or ask for values. "
         "prepare opens owner review. Bind variables to input, dotenv-live, "
         "hub://project/db/password or hub://global/billing/key. "
@@ -53,7 +56,11 @@ def descriptor():
             "required": ["action"],
             "properties": {
                 "action": {"type": "string", "enum": list(ACTIONS)},
-                "preset": LABEL,
+                "preset": {
+                    **LABEL,
+                    "description": "Exact app name. A session may "
+                    "omit it for approval status only.",
+                },
                 "control": {
                     "type": "string",
                     "description": "Private receipt for stateless HTTP process status/stop only.",
@@ -69,7 +76,9 @@ def descriptor():
                 "request_id": {
                     "type": "string",
                     "description": (
-                        "Approval status and run only. Consumed on run. "
+                        "Never send with prepare. For status include the private "
+                        "43-character approval request and preset. Never print this ID. "
+                        "For host run include it once. For isolated apps use it as permit. "
                         "Omit for process status or stop. Never share it."
                     ),
                 },
@@ -294,7 +303,8 @@ class Environments:
                             approval="allowed",
                             remaining=grant["remaining"],
                             expires=grant["expires"],
-                            next="Use hub_workspace_submit with a fresh request_id per new job.",
+                            next="Submit via hub_workspace_submit with a fresh request_id. "
+                            "This session grant needs no permit or new approval.",
                         )
                 if not private:
                     item["auto"] = item["approval"] == "allowed"
@@ -532,6 +542,14 @@ class Environments:
             self.sweep(state)
             if key:
                 row = self.requests.get(key)
+                if (
+                    action == "status"
+                    and "preset" not in args
+                    and row
+                    and row["owner"] == owner
+                    and execution.session(owner)
+                ):
+                    name = row["name"]
                 if action == "status" and (not row or row["owner"] != owner or row["name"] != name):
                     return {"status": "unavailable"}
                 require(
@@ -740,7 +758,8 @@ class Environments:
             "browser_opened": opened,
             "next": (
                 "Owner reviews 비밀 관리 → 프로젝트 환경. Continue independent tasks. "
-                "Keep this preset and request_id for approval status and run. Never ask for keys."
+                "Check hub_environment status with preset and this request_id after approval. "
+                "Only run host commands here. Never ask for keys."
             )
             + review_hint(local),
         }

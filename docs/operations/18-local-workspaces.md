@@ -16,6 +16,10 @@ Hub 웹을 켜 두지 않아도 됩니다.
 `proposal_id`로 결과를 조회합니다. 제안은 15분 후 또는 설정 변경 시 만료됩니다. 비밀은 입력하지 마세요.
 CLI의 configure는 프로젝트 구성 전체를 교체하고 policy는 전체 정책을 교체합니다.
 
+기존 파일은 `joongi-hub workspace preview my-project compose compose.yaml`로 미리 봅니다.
+MCP에서는 `hub_workspace_configure`에 `{"import_file":{"format":"helm","path":"charts/values.yaml"}}`을 보냅니다.
+`compose`, `kubernetes`, `helm`의 이미지와 지원하는 자원 값만 읽습니다. 명령, 포트, 네트워크와 마운트는 검토 후 직접 보완하세요. 결과를 저장하거나 기존 자원을 인수하지 않습니다.
+
 ## 준비하기
 
 1. Hub 관리 화면의 **프로젝트 범위**에서 프로젝트를 추가하고 에이전트에 그 프로젝트 범위의 MCP 연결을 등록합니다.
@@ -100,7 +104,15 @@ Docker에 있는 `example-app:dev`를 사용합니다. 표시된 명령과 포�
 작업 ID, 대기 이유는 **실행 작업** 화면에도 표시됩니다. 터미널에서는
 `joongi-hub workspace status --project my-project`로 확인할 수 있습니다.
 
-`hub_workspace_capacity`에서 프로젝트의 실행 구성과 포트, `active`, `session_cleanup`, `auto_enable`을 먼저 확인합니다. 공용 정책 `agent_sessions`는 관리자 자동 시작과 순수 stdio 세션별 임대를 켭니다. 30초마다 갱신하고 마지막 세션 종료 또는 120초 만료 후 회수합니다. 웹과 HTTP, HTTP 브리지, 세션별 임대를 끈 stdio에서는 같은 프로젝트가 공유 서비스의 사용 기한과 반납 권한을 함께 씁니다. 한 번에 최대 30분이고 서비스 자체의 종료 시간이 더 빠르면 그때 끝납니다. `auto_modules`는 등록한 프로젝트의 순수 stdio에 routing과 observability 활성화만 위임합니다. 두 옵션은 기본 꺼짐입니다.
+`hub_workspace_capacity`에서 실행 구성, 포트, `active`와 `auto_enable`을 먼저 확인합니다. `agent_sessions`를 켜면 관리자를 자동으로 시작하고 일반 작업도 세션별로 회수합니다. stdio는 30초마다 갱신합니다. HTTP는 [전용 연결](06-connection-modes.md)에서 요청이나 ping을 보내야 합니다. 마지막 사용자가 연결을 닫거나 갱신 없이 120초가 지나면 관리자가 회수합니다. MCP에서 공유 서비스를 임대하면 `agent_sessions`와 관계없이 세션별로 갱신합니다. 관리 화면에서 임대한 서비스는 프로젝트 단위로 최대 30분간 사용할 수 있습니다. 서비스 종료 시간이 더 빠르면 그때 끝납니다.
+
+키가 연결된 실행, 격리 스크립트와 DB 접속 앱은 에이전트의 연결을 따로 확인합니다. 공용 정책 `auto_modules`로 위임할 수 있는 기능은 등록한 프로젝트의 순수 stdio에서 포트와 실측 기능을 켜는 일입니다. `agent_sessions`와 `auto_modules`는 기본 꺼짐입니다.
+
+### 승인 없이 다음 작업을 진행하는 범위
+
+- 에이전트가 매번 작성하는 검사는 `script_language`가 `python` 또는 `node`인 quick Job을 등록합니다. digest로 고정한 단일 이미지, 최대 600초, UTF-8 32 KiB 이하 스크립트를 지원합니다. 비밀, 소스, 영속 볼륨, 포트, 외부 네트워크를 연결하지 않습니다. Hub는 임시 입력을 한 번 읽거나 요청이 취소되면 정리합니다. `input_cleanup_pending`이면 정리 상태를 확인하세요.
+- 키가 필요한 고정 앱은 [인증정보 사용 설정](05-auth-project-skills.md)을 따릅니다. 세션에 남은 승인이 있다면 바로 제출합니다. `credential_scope` 응답이면 반환된 인수 그대로 `hub_environment`에 한 번 요청합니다. 대기하는 동안 독립 검사를 계속합니다.
+- `hub_environment`의 `status`에 같은 구성 이름과 승인 요청 ID를 사용합니다. 승인된 경우 그 ID를 `permit`으로 보내고, 작업의 `request_id`는 별도로 지정합니다. 거절·만료·결과 미확인일 때 자동으로 재요청하지 않습니다.
 
 같은 개발 환경을 다시 요청하면 기존 환경을 재사용합니다. 최상위 `session_cleanup`은 이 연결의 지원 여부입니다. 실제 회수 여부는 개별 작업의 `session_cleanup`을 확인하세요. 관리 화면에서 시작한 환경을 stdio에서 재사용해도 해당 세션 종료 시 중지하지 않습니다. 구성에 `keep_running: true`를 명시한 전용 서비스는 직접 중지합니다. 그 밖에는 `seconds`가 지나면 환경이 자동으로 중지됩니다.
 이 시간은 서비스 기본 1시간, 일회성 작업 기본 10분이며 구성에서 바꿀 수 있습니다. 에이전트가 텍스트로
@@ -126,7 +138,7 @@ Compose 실행 전 고정 포트가 이미 사용 중이면 `host_port_in_use`�
 특정 물리 코어를 지정하지 않습니다. 환경에 API와 DB를 함께 넣으면 각 구성요소의 요구량을 합산합니다.
 
 예산이 다른 `test-light`와 `test-full`을 각각 등록하면 에이전트가 현재 여유에 맞는 구성을 선택할 수
-있습니다. `hub_workspace_submit`은 구성 이름을 받습니다. `hub_workspace_status`의 `presets`에서 확인한 `revision`을 함께 전달하면 실행 구성이나 Compose 비밀 연결이 달라진 요청을 거절합니다. 공유 서비스는 `hub_workspace_capacity`의 `shared_services`에서 확인한 `revision`을 `hub_infra_lease`에 전달합니다. 로컬 관리 화면의 `/api/v1/workspace/submit`과 `/api/v1/workspace/lease`에서는 해당 값이 필수입니다. 단일 일반 구성은 `limits`의 `cpu_millicores`와 `memory_mib`로 기존 한도 안에서 배정량을 낮출 수 있습니다. `wait_seconds`는 최대 15초까지 상태를 기다립니다. 한도를 높이려면 설정과 제안에서 수정하거나 등록 파일을 고쳐 다시 등록하세요. 사용 가능한 예산이 부족하면 작업이 대기하고, 실행할 때 Compose 컨테이너에는
+있습니다. `hub_workspace_submit`은 구성 이름을 받습니다. `hub_workspace_status`의 `presets`에서 확인한 `revision`을 함께 전달하면 실행 구성이나 인증정보 연결이 달라진 요청을 거절합니다. 스크립트, 키 또는 DB 접속을 사용하는 에이전트 작업에는 최신 `revision`과 작업별 `request_id`가 필수입니다. 공유 서비스는 `hub_workspace_capacity`의 `shared_services`에서 확인한 `revision`을 `hub_infra_lease`에 전달합니다. 로컬 관리 화면의 `/api/v1/workspace/submit`과 `/api/v1/workspace/lease`에서는 해당 값이 필수입니다. 단일 일반 구성은 `limits`의 `cpu_millicores`와 `memory_mib`로 기존 한도 안에서 배정량을 낮출 수 있습니다. `wait_seconds`는 최대 15초까지 상태를 기다립니다. 한도를 높이려면 설정과 제안에서 수정하거나 등록 파일을 고쳐 다시 등록하세요. 사용 가능한 예산이 부족하면 작업이 대기하고, 실행할 때 Compose 컨테이너에는
 CPU·메모리 한도, k3s Pod에는 리소스 요청값과 한도를 적용합니다.
 [Docker 컨테이너 자원 제한](https://docs.docker.com/engine/containers/resource_constraints/) ·
 [Kubernetes 리소스 관리](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/)
@@ -140,14 +152,9 @@ CPU·메모리 한도, k3s Pod에는 리소스 요청값과 한도를 적용합�
   `source`로 프로젝트의 소스 하위 폴더를 읽기 전용으로 `/workspace`에 연결할 수 있습니다.
   이미지에는 그 폴더의 파일을 읽을 권한이 있으므로 필요한 파일만 담긴 폴더를 선택하세요.
   `environment`는 비밀이 아닌 설정값에 사용하세요.
-- **k3s**는 사용자가 준비한 loopback HTTPS 클러스터와 `joongi-`로 시작하는 전용 namespace를
-  사용합니다. 구성에 `kubeconfig`, `context`, `namespace`를 추가하세요. 해당 context에 같은
-  기본 namespace가 지정되어 있어야 합니다. namespace 전용 권한의 인라인 토큰 또는 인라인 클라이언트
-  인증서와 키가 필요합니다. 실행형 인증 플러그인, 외부 자격증명 파일 참조, TLS 검증 해제는 등록에서
-  차단됩니다. 클러스터의 네트워크 접근은 관리자가 준비한 namespace의 NetworkPolicy로 제한합니다.
-  Hub는 비루트 Pod,
-  Job과 Deployment, ClusterIP 서비스를 생성합니다. `data`를 쓰는 서비스는 기존 PVC 이름을
-  `claim`으로 지정합니다. 브라우저로 열 때는 사용자가 해당 서비스에 포트 포워딩을 설정합니다.
+- **k3s**는 [준비와 운영](19-k3s.md)에 따라 전용 서비스 계정과 네임스페이스를 먼저 준비합니다.
+  각 구성요소에 `requests`와 `limits`를 따로 설정할 수 있습니다. 생략한 요청량은 상한과 같습니다.
+  Job 또는 Deployment, ClusterIP 서비스를 만들고 작업 관리자가 루프백 포트 포워딩을 관리합니다.
 - **WSL**에서는 Windows 드라이브의 실제 여유도 확인합니다. 저장 공간을 확인할 수 없으면 새 작업을
   대기시킵니다. GPU는 기본 0슬롯입니다. `gpu_slots`를 1로 설정하고 단일 구성요소의 `gpu`를 켜면,
   Windows GPU 카운터의 상태를 확인해 배정합니다. 수치가 없으면 GPU 작업을 대기시키며
@@ -157,7 +164,7 @@ CPU·메모리 한도, k3s Pod에는 리소스 요청값과 한도를 적용합�
 
 완료한 작업의 로그 끝부분을 보관하고 작업 리소스를 정리합니다. 파일 산출물 수집은 백로그에 있습니다.
 결과는 최대 7일·512건이고,
-DB 볼륨과 PVC는 중지·정리 때 보존합니다. 공유 Docker 캐시는 기본 정리 범위에서 제외합니다.
+DB 볼륨과 영속 PVC는 중지·정리 때 보존합니다. 임시 PVC를 해제해도 PV와 원본 파일은 남습니다. 공유 Docker 캐시는 기본 정리 범위에서 제외합니다.
 자동 캐시 정리를 원하면 전용 Docker 소켓과 `joongi-`가 앞에 붙은 `docker-container` BuildKit
 빌더를 `policy.maintenance.docker_socket`과 `builder`에 지정합니다. `cache_mib`로 캐시 목표량을
 정하고, `images_after_days`를 설정하면 Hub에서 사용하지 않는 오래된 dangling 이미지 중
@@ -190,10 +197,9 @@ DB 볼륨과 PVC는 중지·정리 때 보존합니다. 공유 Docker 캐시는 
 이 경로가 Git에서 제외돼 있어야 합니다. 새 Compose 서비스는 Hub를 실행한 일반 사용자의 UID/GID로
 데이터 폴더에 접근하므로 해당 권한으로 동작하는 이미지를 사용하세요.
 
-k3s에서는 해당 고정 경로와 일치하는 로컬 PV를 관리자가 먼저 준비합니다. PV의 보존 정책을
-`Retain`으로 설정하고 그 PV를 참조하는 PVC를 `claim`에 적으세요. 시작 전에 Hub가 선택한 PVC가
-`Bound`인지, PV가 같은 PVC와 프로젝트 경로를 가리키는지 확인합니다. 이 검사에는 대상 PVC와
-PV의 읽기 권한이 필요합니다. Hub와 노드가 같은 로컬 파일시스템을 쓰는 구성을 지원합니다.
+k3s는 관리자가 같은 경로에 `Retain` 방식의 로컬 PV를 준비합니다. `claim`과 `pvc_mib`를 지정하고
+기존 PVC 연결, 생성 후 유지, 작업 종료 시 해제 중 하나를 선택합니다. [PVC 해제](19-k3s.md)는
+디스크의 파일을 지우지 않습니다. Hub와 노드가 같은 로컬 파일시스템을 사용해야 합니다.
 
 관리 화면에서 프로젝트를 선택한 뒤 **실행 작업 → 프로젝트 볼륨**을 열어 보세요. 에이전트는
 `hub_workspace_volumes`, 터미널에서는 `joongi-hub workspace volumes --project my-project`로
@@ -224,7 +230,7 @@ PV의 읽기 권한이 필요합니다. Hub와 노드가 같은 로컬 파일시
 [화면과 요청 예시](../../site/docs/modules.md)에서 공용 정책 변경, 포트와 DB 준비 순서를 확인합니다. 정책 키 `observability`, `infrastructure`, `routing`은 모두 기본 false입니다. `hub_module_propose`는 기본적으로 공용 범위의 소유자 검토를 요청합니다. 소유자가 `auto_modules`로 위임한 경우에만 실행 구성이 있는 프로젝트의 순수 stdio 세션에서 `routing`과 `observability`를 바로 켤 수 있습니다.
 
 - Compose의 `host_port: "auto"`는 Docker가 루프백에 동적으로 할당합니다. `hostname: "shop.localhost"`는 표시할 주소입니다.
-- 공유 Compose 서비스의 `share_with`에는 프로젝트 ID 배열을 넣습니다. 승인 당시의 경로와 프로젝트 등록 정보를 함께 확인합니다. 같은 ID와 경로로 다시 등록해도 공유 권한이나 이전 실행 로그를 이어받지 않습니다. 일반 서비스의 계정과 접근 정책은 직접 준비합니다. DB 템플릿은 `database`를 `postgres17` 또는 `valkey8`로 지정하고 단일 `db` 구성요소에 각각 5432와 `/var/lib/postgresql/data`, 6379와 `/data`를 사용합니다. 허용된 프로젝트만 임대합니다. 중지 시 데이터를 지우지 않습니다.
+- 공유 서비스의 `share_with`는 프로젝트 ID 배열입니다. 같은 ID와 경로로 다시 등록해도 이전 권한과 실행 로그를 이어받지 않습니다. 일반 서비스의 계정과 접근 정책은 직접 준비합니다. 두 백엔드 모두 [PostgreSQL 17과 Valkey 8](19-k3s.md)의 프로젝트별 계정, 선택형 RLS 또는 ACL, 앱 연결과 반납을 지원합니다. 제공자와 사용자는 같은 백엔드를 사용합니다. 중지해도 데이터는 남습니다.
 - 작업 관리자 실행 중에는 종료 후 7일이 지난 작업과 오래된 기록을 정리합니다. 종료 기록은 최대 512개이며 작업당 최근 720개 측정값을 보관합니다. 작업 관리자가 꺼져 있으면 다음 처리 시 정리합니다.
 - 같은 프로젝트 경로와 구성 이름으로 진행 중이거나 최근 7일 안에 종료한 작업을 최대 16개까지 조회하고 설정이 일치하는 실행만 집계합니다. CPU 표본 10개와 전체 표본 12개 미만, 실패·CPU 제한·각 실행에 실제로 배정한 메모리의 90%에 도달했을 때 추천을 보류합니다. CPU는 P95 × 1.25와 관측 최대 중 큰 값을 100m 단위로 올리고 메모리는 관측 최대 × 1.3을 64 MiB 단위로 올립니다. 상한은 사용자가 승인한 값입니다.
-- 단일 Compose 구성에 `adaptive: true`를 명시할 때만 실행 직전에 권장량을 적용합니다. 스케줄러는 등록 상한으로 보수적으로 접수합니다. 일반 JVM은 힙 외에도 메모리를 사용합니다. 고정 힙이나 최소 자원 요구가 있으면 자동 조정을 끄세요.
+- Compose와 k3s 모두 구성요소 한 개, 복제본 한 개에 `adaptive: true`를 지정하면 실행 직전 권장량을 적용합니다. 등록한 상한 안에서 k3s의 명시적인 요청량 이상을 할당합니다. JVM은 힙 이외의 메모리도 사용하므로 고정 힙이나 최소 자원 요구가 있으면 자동 조정을 끄세요.

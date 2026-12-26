@@ -159,7 +159,8 @@ HUB_INSTRUCTIONS = (
     "Host launches always need approval. For unattended work use an approved workspace "
     "or a scoped check. Never hand plaintext to the agent for app use. "
     "Only if the user explicitly wants the model to receive a value, hub_secret handoff "
-    "requests fresh owner input and consent. No vault export. "
+    "requests fresh owner input and consent. Use only action=handoff, alias,"
+    " kind, field and purpose. For api_key use field=key. Omit lifetime. No vault export. "
     "After run use preset for process status/stop, plus control if returned. "
     "For MCP provider login use hub_auth_start. "
     "For 'check my Hub', docs or notes, search local skills first (kind=local_skill). "
@@ -197,13 +198,20 @@ HUB_INSTRUCTIONS = (
     "Wait for upstream results before making dependent calls."
 )
 WORKSPACE_INSTRUCTIONS = (
-    " For Compose/k3s requests first call hub_workspace_capacity. To use a service, "
-    "hub_workspace_submit the approved preset even for reuse. Poll by id. "
-    "Use returned endpoints, never guess ports or start another runtime. "
-    "Pass current revision and a new request_id per job. Retry with identical fields only. "
-    "Use script only on a script_language preset with no secrets. "
-    "For credential_scope use hub_environment prepare once. Once approved set permit to its "
-    "request_id. For a shared DB use hub_infra_lease then the approved database_client."
+    "Isolated app (격리 앱, Compose/k3s): run with hub_workspace_capacity then "
+    "hub_workspace_submit(preset,revision,request_id=fresh job id). For an existing "
+    "session grant (반복 허용) submit directly without permit. No approval ID needed. "
+    "For a specific approval receipt check hub_environment(action=status,preset=app name,"
+    "request_id=receipt), never hub_approval_status. On approved pass the receipt as permit. "
+    "Use action=run for host commands only. "
+    "If credential_scope is returned, follow its exact next_tool and arguments once. "
+    "Omit request_id and bindings on prepare. Continue independent tasks. "
+    "Reuse identical job fields on retry. Use script only on script_language presets "
+    "with no secrets. For a shared DB use hub_infra_lease then the approved database_client. "
+    "For current URLs read hub_workspace_capacity.active only. Do not also call "
+    "hub_workspace_status. Never guess endpoints, start another runtime or print receipts. "
+    "Preview Compose/Kubernetes/Helm YAML via hub_workspace_configure("
+    "import_file={format:'compose'|'kubernetes'|'helm',path:relative_path}) only. "
 )
 CONTEXT_INSTRUCTIONS = (
     " Use hub_context_search and hub_context_read when the task needs missing context "
@@ -920,6 +928,7 @@ class Hub:
                 if compact
                 else ""
             )
+            + (WORKSPACE_INSTRUCTIONS if self.workspace.enabled(self.project) else "")
             + ROUTES
             + (COMPACT_ROUTE if compact else SETUP_ROUTE)
             + HUB_INSTRUCTIONS
@@ -937,8 +946,6 @@ class Hub:
                 ' For other hidden actions use hub_search(kind="tool", '
                 'query=exact name, detail="full") then hub_call(name, arguments).'
             )
-        if self.workspace.enabled(self.project):
-            instructions += WORKSPACE_INSTRUCTIONS
         if self.context_shares.received(self.project):
             instructions += CONTEXT_INSTRUCTIONS
         return instructions
@@ -1501,7 +1508,8 @@ class Hub:
         for name, description in (
             (
                 "hub_approval_request",
-                "Confirm the source before opening browser review for a pending approval_id. "
+                "External tool calls only. Confirm the source before "
+                "opening browser review for a pending approval_id. "
                 "Only a local stdio connection can open it. Never approves a call itself. "
                 "Ask the user to review the browser, then hub_approval_status; "
                 "retry a synchronous call only after approved. "
@@ -1509,7 +1517,8 @@ class Hub:
             ),
             (
                 "hub_approval_status",
-                "Check pending/approved/denied/unavailable call consent. "
+                "External MCP tool calls only (40-character approval_id). "
+                "For app execution requests use hub_environment status with preset and request_id. "
                 "Use wait_seconds=20 to wait for the user decision without repeated polling. "
                 "No approval capability is returned. Do not retry a denied call.",
             ),

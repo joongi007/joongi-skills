@@ -38,7 +38,11 @@ SUGGESTIONS = {
         "maxLength": 512,
         "description": "Public HTTPS URL, S3 bucket or image digest. No secrets.",
     },
-    "lifetime": {"type": "string", "enum": list(DURATIONS), "description": "Check grant duration"},
+    "lifetime": {
+        "type": "string",
+        "enum": list(DURATIONS),
+        "description": "Check grant only. Omit on handoff (always one-time).",
+    },
     "expires_at": {
         "type": "integer",
         "description": "Optional Unix seconds when the credential expires",
@@ -95,7 +99,8 @@ def descriptor():
         "account and session. Supply a unique operation_id per check and reuse it on retry. "
         "On hold finish independent tasks. Never bypass with shell. For explicit user requests "
         "to give THIS agent plaintext ONLY, handoff(alias,kind,field,purpose) requests a new "
-        "manual entry. Poll status then receive once. Never use this for an app or stored keys.",
+        "manual entry. For api_key use field=key. Omit lifetime, target, mode. Poll "
+        "status then receive once. Never use this for an app or stored keys.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,

@@ -41,6 +41,8 @@ def matches(registry, kind, item):
 
 def create(runtime, work, objects, verify):
     ids = {"intent": uuid.uuid4().hex}
+    if pin := work.get("resource_ids", {}).get("cleanup"):
+        ids["cleanup"] = pin
     work["resource_ids"] = ids
     remember = work.get("record_objects", lambda _: None)
     remember(ids)

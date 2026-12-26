@@ -99,7 +99,12 @@ async function main() {
       false,
       'Installation overflow at ' + width,
     );
-    assert(await verified.evaluate((node) => node.scrollWidth >= node.clientWidth));
+    for (const id of ['shell-command', 'shell-verified-command']) {
+      assert(
+        await page.locator('#' + id).evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+        id + ' must wrap without clipping at ' + width,
+      );
+    }
     assert(
       await page
         .getByRole('button', { name: 'Bash 간편 설치 명령 복사', exact: true })

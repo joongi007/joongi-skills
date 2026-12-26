@@ -332,6 +332,24 @@ def check_namespace(metadata, ns, owner):
     return expected
 
 
+def subject_review(runtime, job, group, kind, spec):
+    return json.loads(
+        runtime.kube(
+            job,
+            "create",
+            "--raw",
+            f"/apis/{group}.k8s.io/v1/{kind.lower()}s",
+            "-f",
+            "-",
+            payload={
+                "apiVersion": group + ".k8s.io/v1",
+                "kind": kind,
+                **({"spec": spec} if spec else {}),
+            },
+        )
+    )["status"]
+
+
 def preflight(runtime, job, claims=(), secret=False):
     cfg = job["preset"]
     ns = cfg["namespace"]
@@ -341,26 +359,11 @@ def preflight(runtime, job, claims=(), secret=False):
     def get(*parts):
         return json.loads(runtime.kube(job, "get", *parts, "-o", "json"))
 
-    def review(group, kind, spec):
-        return json.loads(
-            runtime.kube(
-                job,
-                "create",
-                "--raw",
-                f"/apis/{group}.k8s.io/v1/{kind.lower()}s",
-                "-f",
-                "-",
-                payload={
-                    "apiVersion": group + ".k8s.io/v1",
-                    "kind": kind,
-                    **({"spec": spec} if spec else {}),
-                },
-            )
-        )["status"]
-
     stage = "identity"
     try:
-        account = review("authentication", "SelfSubjectReview", {})["userInfo"]
+        account = subject_review(runtime, job, "authentication", "SelfSubjectReview", {})[
+            "userInfo"
+        ]
         require(
             account["username"] == "system:serviceaccount:" + ns + ":" + ROLE,
             "wrong_service_account",
@@ -368,6 +371,8 @@ def preflight(runtime, job, claims=(), secret=False):
         stage = "namespace"
         metadata = get("ns", ns)["metadata"]
         expected = check_namespace(metadata, ns, owner)
+        if metadata.get("uid") and account.get("uid"):
+            job["cleanup_identity"] = {"namespace": metadata["uid"], "account": account["uid"]}
         stage = "workload_account"
         account = get("sa", RUNNER)
         require(
@@ -376,7 +381,12 @@ def preflight(runtime, job, claims=(), secret=False):
             "workload_identity",
         )
         stage = "rbac"
-        verify_rules(review("authorization", "SelfSubjectRulesReview", {"namespace": ns}), expected)
+        verify_rules(
+            subject_review(
+                runtime, job, "authorization", "SelfSubjectRulesReview", {"namespace": ns}
+            ),
+            expected,
+        )
         stage = "network"
         check_network(get("networkpolicy")["items"], expected)
         for obj in expected[-2:]:

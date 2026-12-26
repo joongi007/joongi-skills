@@ -57,6 +57,13 @@ RISK = {
 }
 
 
+def identity(info):
+    # Access time may change on open, including between stat and fstat on Windows.
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        raise ValueError
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
 def documents(root, path, kind):
     if (
         not isinstance(path, str)
@@ -66,19 +73,20 @@ def documents(root, path, kind):
     ):
         raise ValueError
     target = root / path
-    if target.resolve(strict=True) != target or not target.is_file() or target.stat().st_nlink != 1:
+    if target.resolve(strict=True) != target:
         raise ValueError
+    before = identity(target.stat())
     fd = os.open(target, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     with os.fdopen(fd, "rb") as src:
-        info = os.fstat(fd)
+        if identity(os.fstat(fd)) != before or target.resolve(strict=True) != target:
+            raise ValueError
+        text = src.read(65537)
         if (
-            not stat.S_ISREG(info.st_mode)
-            or info.st_nlink != 1
-            or target.stat() != info
+            identity(os.fstat(fd)) != before
+            or identity(target.stat()) != before
             or target.resolve(strict=True) != target
         ):
             raise ValueError
-        text = src.read(65537)
     if len(text) > 65536:
         raise ValueError
     # Disallow aliases, explicit tags, merge keys and duplicate keys before constructing objects.

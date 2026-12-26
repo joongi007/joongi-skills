@@ -146,9 +146,12 @@ def runtime_snapshot(root):
         "sandbox",
         "browser",
         "edge-browser",
+        "workspace",
+        "workspace preview",
+        "workspace claim",
     ):
         command = subprocess.run(
-            [sys.executable, "-B", "-m", "joongi_hub", name, "--help"],
+            [sys.executable, "-B", "-m", "joongi_hub", *name.split(), "--help"],
             cwd=root,
             capture_output=True,
             text=True,

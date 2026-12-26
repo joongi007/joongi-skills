@@ -56,6 +56,9 @@ Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설
 [첫 사용 안내](docs/getting-started/00-index.md) · [인증과 호출 승인](docs/operations/05-auth-project-skills.md).
 [프로젝트 등록과 첫 실행](site/docs/start.md#프로젝트를-한-번에-등록하고-실행하기)은 공용 연결에서 요청할 수 있습니다. 현재 폴더와 실행 명령, 환경변수에 연결할 키, 예상 비용을 한 화면에서 확인하고 승인하세요. 기존 `.env`와 에이전트 설정은 그대로 둡니다. 키를 보관하려면 [비밀 관리](site/docs/secrets.md)를 켜세요.
 
+자리를 비울 때는 [비밀 관리에서 실행 모드](site/docs/secrets.md#자리를-비울-때)를 확인하세요. 허용한 앱과 같은 조회만 정해진 범위에서 반복합니다. 호스트 프로그램은 실행마다 확인하고, 에이전트에 원문을 보낼 때는 매번 따로 승인합니다.
+[키 없는 검사와 개발 DB](site/docs/workspace.md)는 Docker Compose 또는 [준비한 로컬 k3s](docs/operations/19-k3s.md)에서 선택해 사용할 수 있습니다.
+
 다른 PC로 옮길 때는 [MCP 설정 옮기기](site/docs/mcp.md#mcp-설정-옮기기)에서 인증 비밀을 제외한 HTTPS 등록 정보를 내보낼 수 있습니다.
 
 ## 함께 설치되는 스킬

@@ -198,6 +198,15 @@ def invoke(workspace, project, name, args, *, actor=None):
             for j in jobs
             if j["finished"] is None
         ]
+        if any(
+            p.get("credential_delivery") or p.get("script_language") or p.get("database_client")
+            for p in status["presets"]
+        ):
+            status["submit_required"] = (
+                "For scripts, DB clients and credential_delivery always include preset, "
+                "revision and a fresh ASCII request_id you generate. Reuse on retry. "
+                "Session grant: submit now without permit. Specific approval: add permit."
+            )
         status["next_tool"] = (
             "hub_workspace_submit" if status["presets"] else "hub_workspace_configure"
         )
