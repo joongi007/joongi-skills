@@ -179,7 +179,10 @@
         "--skills-dir",
         "--state-dir",
         "--windows-python"
-      ]
+      ],
+      "workspace": ["--help", "--state-dir"],
+      "workspace preview": ["--help"],
+      "workspace claim": ["--help", "--release-uid", "--revision"]
     },
     "protocol.modernCapabilities": {
       "tools": {},

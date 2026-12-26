@@ -25,11 +25,13 @@ async function main() {
     });
     child.once('error', reject);
   });
+  const connection = require('node:crypto').randomBytes(32).toString('base64url');
   const mcp = async (name, args) => {
     const response = await fetch(fixture.url + '/mcp/projects/web', {
       method: 'POST',
       headers: {
         Authorization: 'Bearer ' + fixture.mcp_token,
+        'X-Joongi-Connection': connection,
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
       },
@@ -222,7 +224,7 @@ async function main() {
     )),
   );
   await first.getByText('거절', { exact: true }).click();
-  await page.getByText('dev 실행 준비', { exact: true }).waitFor();
+  await page.getByText('dev 실행 준비 · 세션', { exact: false }).waitFor();
   const recipe = page
     .locator('.vault-section')
     .filter({ hasText: 'dev 실행 준비' })
@@ -273,7 +275,7 @@ async function main() {
   await recipe.getByLabel('BILLING_KEY 값').fill('dev-dummy');
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   await recipe.getByText('이 구성 승인', { exact: true }).click();
-  await page.getByText('dev 실행 준비', { exact: true }).waitFor({ state: 'hidden' });
+  await page.getByText('dev 실행 준비 · 세션', { exact: false }).waitFor({ state: 'hidden' });
   await page.getByText('dev · 실행 전', { exact: true }).waitFor();
   await page.getByText('이번 승인 회수', { exact: true }).waitFor();
   assert.equal(await page.getByText('모두 회수', { exact: true }).count(), 1);
@@ -546,7 +548,9 @@ async function main() {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   await page.setViewportSize({ width: 1336, height: 1000 });
   const queued = (await mcp('hub_workspace_status', {})).jobs[0];
-  await mcp('hub_workspace_stop', { id: queued.id });
+  const denied = await mcp('hub_workspace_stop', { id: queued.id });
+  assert(denied.code < 0, "An MCP session cannot stop the owner's job");
+  await jobs.getByRole('button', { name: '작업 취소' }).click();
   await jobs.getByText('취소됨', { exact: true }).waitFor();
   assert(await page.locator('details[open]').getByText('프로젝트 볼륨').isVisible());
 
@@ -633,6 +637,7 @@ async function main() {
       fullPage: true,
     });
   }
+  await require('./browser_delegation.cjs')({ page, directory, mcp });
   assert.deepEqual(errors, []);
   console.log('Workspace panel and project-scoped MCP controls passed.');
 }

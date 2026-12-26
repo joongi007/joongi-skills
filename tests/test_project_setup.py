@@ -2,7 +2,6 @@
 
 import io
 import json
-import os
 import sys
 import tempfile
 import threading
@@ -571,7 +570,13 @@ class ProjectSetupTests(unittest.TestCase):
 
     def test_stdio_bridge_intercepts_both_versions_and_uses_actual_cwd(self):
         for version in ("2025-11-25", "2026-07-28"):
-            self.flow.close("stdio-" + str(os.getpid()))
+            observed = []
+            close = self.hub.close_session
+
+            def ending(owner, observed=observed, close=close):
+                observed.extend(self.flow.view()["requests"])
+                close(owner)
+
             args = {"name": TOOL, "arguments": {"action": "propose", "intent": "run"}}
             params = args if version.startswith("2025") else {"name": "hub_call", "arguments": args}
             msg = {
@@ -586,8 +591,10 @@ class ProjectSetupTests(unittest.TestCase):
                 patch("sys.stdin", incoming),
                 patch("sys.stdout", output),
                 patch.object(Path, "cwd", return_value=self.root),
+                patch.object(self.hub, "close_session", side_effect=ending),
             ):
                 serve_stdio(self.hub, SimpleNamespace(version=version))
             self.assertNotIn("error", json.loads(output.getvalue()))
-            self.assertEqual(self.flow.view()["requests"][0]["root"], str(self.root))
+            self.assertEqual(observed[0]["root"], str(self.root))
+            self.assertFalse(self.flow.view()["requests"])
             self.assertNotIn(str(self.root), output.getvalue())

@@ -261,6 +261,81 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.workspace.configure(self.a, self.config)
 
+    def test_inactive_http_clients_cannot_extend_or_inherit_a_local_lease(self):
+        from joongi_hub.workspace_sessions import TTL, Session, current
+
+        self.config["presets"]["dev"]["share_with"] = ["beta"]
+        self.workspace.configure(self.a, self.config)
+        self.workspace.apply_policy({"infrastructure": True})
+        self.workspace.lease(self.b, "alpha/dev", "acquire")
+        session = Session(self.workspace, remote=True)
+        with patch.object(self.workspace, "wake"):
+            token = current.set(session)
+            try:
+                self.assertNotIn("expires", self.workspace.shared(self.b)[0])
+                self.workspace.lease(self.b, "alpha/dev", "acquire")
+                self.assertIn("expires", self.workspace.shared(self.b)[0])
+                start = time.time()
+                with patch("time.time", return_value=start + TTL - 10):
+                    session.touch()
+                with patch("time.time", return_value=start + TTL + 1):
+                    session.refresh(False)
+                    self.assertIn("expires", self.workspace.shared(self.b)[0])
+                with patch("time.time", return_value=start + 2 * TTL + 1):
+                    session.touch()
+                    session.refresh(False)
+                self.assertNotIn("expires", self.workspace.shared(self.b)[0])
+            finally:
+                current.reset(token)
+                session.close()
+        self.assertIn("expires", self.workspace.shared(self.b)[0])
+
+    @unittest.skipUnless(os.name == "posix", "Private spool requires POSIX")
+    def test_changed_scripts_are_idempotent_and_clear_on_cancel_without_worker(self):
+        from joongi_hub.workspace_sessions import Session, current
+        from tests.test_workspace_live import PY
+
+        cfg = {
+            "backend": "compose",
+            "kind": "job",
+            "script_language": "python",
+            "components": {"check": {"image": PY}},
+        }
+        self.workspace.configure(self.a, {"presets": {"lint": cfg}})
+        session = Session(self.workspace, pure_stdio=True)
+        token = current.set(session)
+        try:
+            with patch.object(self.workspace, "wake"):
+                args = {
+                    "preset": "lint",
+                    "actor": "writer",
+                    "request_id": "id0",
+                    "script": "assert True",
+                }
+                with self.assertRaises(RpcError):
+                    self.workspace.submit(self.a, **args)
+                args["revision"] = self.workspace.status(self.a)["presets"][0]["revision"]
+                for i in range(100):
+                    args.update(request_id=f"check-{i}", script=f"assert {i}>=0")
+                    accepted = self.workspace.submit(self.a, **args)
+                    self.assertEqual(accepted["state"], "queued")
+                    self.assertEqual(self.workspace.submit(self.a, **args)["id"], accepted["id"])
+                    self.assertEqual(
+                        self.workspace.stop(self.a, accepted["id"])["state"], "cancelled"
+                    )
+                stale = self.workspace.submit(self.a, **{**args, "request_id": "stale"})
+                with patch("joongi_hub.workspace_inputs.sweep", side_effect=PermissionError):
+                    result = self.workspace.stop(self.a, stale["id"])
+                    self.assertEqual(result["state"], "cancelled")
+                    self.assertTrue(self.workspace.status(self.a)["input_cleanup_pending"])
+                self.workspace.submit(self.a, **{**args, "request_id": "leaving"})
+                self.assertFalse(self.workspace.status(self.a)["input_cleanup_pending"])
+                session.close()
+                self.assertFalse(list((self.workspace.directory / "inputs").iterdir()))
+        finally:
+            current.reset(token)
+            session.close()
+
     def test_lease_revocation_and_distinct_browser_owner(self):
         from joongi_hub.workspace_sessions import Session, current
 
@@ -307,6 +382,65 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.workspace.submit(self.a, "dev", limits={"memory_mib": 150})
 
+    def test_tightening_limits_checks_all_reserved_jobs_before_create(self):
+        from joongi_hub.kube_resources import AdmissionError
+        from joongi_hub.workspace import before_create, reserve_launches
+
+        self.workspace.configure(self.a, self.config)
+        self.workspace.apply_policy({"parallel": 2, "per_project": 2})
+        self.workspace.submit(self.a, "dev")
+        self.workspace.submit(self.a, "test", "full validation")
+        reserved = reserve_launches(self.workspace, sample(), {"alpha": self.a["root"]}, 2)
+        self.assertEqual(len(reserved), 2)
+        for job in reserved:
+            before_create(self.workspace, job)
+        self.workspace.apply_policy({"parallel": 1, "per_project": 1})
+        for job in reserved:
+            with self.assertRaisesRegex(AdmissionError, "policy_changed"):
+                before_create(self.workspace, job)
+
+    def test_managed_bridges_keep_local_work_until_stdio_closes(self):
+        from joongi_hub.__main__ import serve_stdio
+        from joongi_hub.workspace_sessions import TTL, current
+
+        hub = self.hub.scoped("alpha")
+        self.workspace.apply_policy({"agent_sessions": True, "auto_modules": True})
+        self.workspace.configure(self.a, self.config)
+        held = []
+
+        def exchange(scope, bridge, profile, owner):
+            session = current.get()
+            held.append(session)
+            self.assertFalse(session.remote)
+            result = scope.invoke("hub_workspace_capacity", {}, actor=owner)
+            self.assertNotIn("auto_enable", json.loads(result["content"][0]["text"]))
+            job = self.workspace.submit(self.a, "dev", actor=owner)
+            held.append(job["id"])
+            session.last_request -= TTL + 1
+            session.refresh(False)
+            with self.workspace.db(write=False) as db:
+                holders = self.workspace.setting(db, "agent:" + job["id"])
+                self.assertTrue(holders.get("alpha:" + session.id, 0) > time.time())
+
+        with (
+            patch.object(self.workspace, "wake"),
+            patch("joongi_hub.__main__._serve_stdio", side_effect=exchange),
+        ):
+            serve_stdio(hub, object(), "alpha")
+        self.assertTrue(held[0].done.is_set())
+        self.assertIsNone(current.get())
+        with self.workspace.db(write=False) as db:
+            self.assertFalse(self.workspace.setting(db, "agent:" + held[1]))
+
+    def test_protected_session_does_not_enable_worker_implicitly(self):
+        self.workspace.configure(self.a, self.config)
+        job = self.workspace.submit(self.a, "dev")
+        with self.workspace.db() as db:
+            self.workspace.save(db, "agent:" + job["id"], {"alpha:fixture": time.time() + 60})
+        with patch("joongi_hub.workspace.subprocess.Popen") as start:
+            self.workspace.wake()
+            start.assert_not_called()
+
     def test_session_owners_and_auto_port(self):
         from joongi_hub.workspace_sessions import Session, current
 
@@ -321,7 +455,7 @@ class WorkspaceTests(unittest.TestCase):
 
         self.assertNotIn("auto_enable", call("hub_workspace_capacity"))
         with patch.object(self.workspace, "wake"):
-            a, b = Session(self.workspace), Session(self.workspace)
+            a, b = Session(self.workspace, pure_stdio=True), Session(self.workspace)
             token = current.set(a)
             try:
                 self.assertIn("routing", call("hub_workspace_capacity")["auto_enable"])
@@ -350,6 +484,29 @@ class WorkspaceTests(unittest.TestCase):
                 current.reset(token)
                 a.close()
                 b.close()
+
+    def test_http_sessions_cannot_inherit_stdio_or_stop_owner_work(self):
+        hub = self.hub.scoped("alpha")
+        self.workspace.configure(self.a, self.config)
+        self.workspace.apply_policy({"auto_modules": True})
+
+        def call(actor, name, **args):
+            return json.loads(hub.invoke(name, args, actor=actor)["content"][0]["text"])
+
+        self.assertNotIn("auto_enable", call("http-a", "hub_workspace_capacity"))
+        self.assertEqual(
+            call("http-a", "hub_module_propose", module="routing", enabled=True)["status"],
+            "pending",
+        )
+        owner = self.workspace.submit(self.a, "dev")
+        self.assertEqual(call("http-a", NAMES[1], preset="dev")["id"], owner["id"])
+        with self.assertRaises(RpcError):
+            call("http-a", NAMES[2], id=owner["id"])
+        self.workspace.stop(self.a, owner["id"])
+        job = call("http-a", NAMES[1], preset="dev")
+        with self.assertRaises(RpcError):
+            call("http-b", NAMES[2], id=job["id"])
+        self.assertEqual(call("http-a", NAMES[2], id=job["id"])["state"], "cancelled")
 
     def test_expired_session_and_kept_service(self):
         from joongi_hub.workspace_sessions import Session, current
@@ -678,6 +835,7 @@ class WorkspaceTests(unittest.TestCase):
         self.runtime.unavailable = False
         self.run_tick()
         self.assertEqual(self.status(dev)["state"], "stopped")
+        self.assertEqual(self.status(dev)["note"], "")
         self.assertEqual(self.runtime.started, [dev["id"], other["id"]])
 
     def test_job_requires_reason_is_idempotent_and_records_result_after_restart(self):
@@ -875,15 +1033,18 @@ class WorkspaceTests(unittest.TestCase):
 
             def capture(arguments, _payload):
                 snapshots.append(Path(arguments[arguments.index("--kubeconfig") + 1]).read_text())
+                return "created" if "create" in arguments else ""
 
             command.side_effect = capture
             runtime = Runtime(command)
-            runtime.start(internal)
+            with patch("joongi_hub.kube_guard.preflight") as check:
+                runtime.start(internal)
+                check.assert_called_once()
             runtime.stop(internal)
             stop = command.call_args.args[0]
-            self.assertIn("deployment,job,service", stop)
+            self.assertIn("jobs", stop)
             self.assertIn("joongi-test", stop)
-            self.assertIn(f"{LABEL}={job['id']}", stop)
+            self.assertIn(f"jh-{job['id']}-test", stop)
             self.assertEqual(json.loads(snapshots[0])["users"][0]["name"], "workspace")
             self.assertFalse(Path(stop[stop.index("--kubeconfig") + 1]).exists())
             insecure = json.loads(kubeconfig.read_text())
@@ -1197,5 +1358,22 @@ class WorkspaceHttpSecurity(unittest.TestCase):
             {"Authorization": "Bearer " + token},
         )
         self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["error"]["code"], -32043)
+        self.assertEqual(json.loads(raw)["error"]["data"]["status"], "connection_required")
+        status, _, raw = self.request(
+            "POST",
+            "/mcp/projects/beta",
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": NAMES[2],
+                    "arguments": body,
+                    "_meta": {"io.modelcontextprotocol/protocolVersion": MODERN},
+                },
+            },
+            {"Authorization": "Bearer " + token, "X-Joongi-Connection": "A" * 43},
+        )
         self.assertEqual(json.loads(raw)["error"]["code"], -32602)
         self.assertEqual(self.hub.workspace.status(alpha, job["id"])["state"], "queued")

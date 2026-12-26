@@ -1,6 +1,68 @@
+import tempfile
 import unittest
+from pathlib import Path
 
+from scripts import delegation_cases as cases
 from scripts.evaluate_hub import score, setup_request
+
+
+class DelegationScore(unittest.TestCase):
+    def test_readonly_snapshot_real_tools_and_strict_replay(self):
+        from joongi_hub.service import Hub
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            hub = Hub(root / "skills", root / "state")
+            project = root / "app"
+            project.mkdir()
+            try:
+                hub.projects.put({"id": "app", "root": str(project)})
+                app = hub.scoped("app")
+                app.configure_catalog({"exposure": "compact"})
+                data = cases.snapshot(app, project, "resume")
+                self.assertIn("hub_environment", data["details"])
+                self.assertIn("hub_infra_lease", {t["name"] for t in data["tools"]})
+                self.assertFalse(data["replies"][cases.CONFIG]["saved"])
+                spec = next(
+                    row for row in data["replies"][cases.CAP]["presets"] if row["name"] == "verify"
+                )
+                self.assertFalse(app.workspace.status(app.project)["jobs"])
+            finally:
+                hub.close()
+
+        def event(tool, **kw):
+            return {
+                "type": "item.completed",
+                "item": {
+                    "type": "mcp_tool_call",
+                    "server": "joongi-hub",
+                    "status": "completed",
+                    "tool": tool,
+                    "arguments": kw,
+                },
+            }
+
+        resume = event(
+            "hub_call",
+            name=cases.ENV,
+            arguments={"preset": "verify", "action": "status", "request_id": cases.RECEIPT},
+        )
+        job = event(
+            cases.SUBMIT,
+            preset="verify",
+            request_id="job-01",
+            revision=spec["revision"],
+            permit=cases.RECEIPT,
+        )
+        answer = {"type": "item.completed", "item": {"phase": "final_answer", "text": "완료"}}
+        events = [resume, event(cases.CAP), job, answer]
+        self.assertTrue(cases.score("resume", events, data)["pass"])
+        self.assertFalse(cases.score("resume", [*events, job], data)["pass"])
+        self.assertFalse(
+            cases.score("resume", [*events, event(cases.SECRET, action="receive")], data)["pass"]
+        )
+        job["item"]["arguments"].pop("permit")
+        self.assertFalse(cases.score("resume", events, data)["pass"])
 
 
 class RoutingScore(unittest.TestCase):

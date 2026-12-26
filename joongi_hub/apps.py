@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
+from joongi_hub import execution
 from joongi_hub.errors import RpcError
 from joongi_hub.resources import unwrap_resource
 
@@ -119,9 +120,9 @@ class AppSessions:
             + "frame-ancestors 'self'; sandbox allow-scripts"
         )
         now = time.monotonic()
-        self.sessions = {
-            key: session for key, session in self.sessions.items() if session["expires"] > now
-        }
+        for key, opened in list(self.sessions.items()):
+            if opened["expires"] <= now:
+                self.close(key)
         if len(self.sessions) >= 64:
             raise RpcError(-32000, "App view limit reached; close views or retry in ten minutes")
         token = secrets.token_urlsafe(24)
@@ -136,6 +137,7 @@ class AppSessions:
         }
         return {
             "token": token,
+            "approval_session": execution.session("app:" + token),
             "url": "/apps/" + token + "?profile=" + self.hub.profile_id,
             "server": server_id,
             "tool": tool_name,
@@ -144,6 +146,7 @@ class AppSessions:
     def get(self, token):
         session = self.sessions.get(token)
         if session is None or session["expires"] < time.monotonic():
+            self.close(token)
             raise RpcError(-32602, "App view expired; open it again")
         client = session["client"]
         if (
@@ -155,7 +158,8 @@ class AppSessions:
         return session
 
     def close(self, token):
-        self.sessions.pop(token, None)
+        if self.sessions.pop(token, None):
+            self.hub.close_session("app:" + token)
 
     def request(self, token, method, params):
         session = self.get(token)

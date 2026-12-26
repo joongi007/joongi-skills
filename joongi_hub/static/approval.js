@@ -17,8 +17,8 @@
     pollBusy = false;
   const labels = {
     once: '이 호출 한 번 승인',
-    hour: '이 도구 1시간 허용',
-    always: '이 도구 항상 허용',
+    session: '세션 동안 같은 조회 허용',
+    exact_hour: '1시간 같은 조회 허용',
   };
   const message = (text, error = false) => {
     node('status').textContent = text;
@@ -77,6 +77,8 @@
       node('extra').hidden = !Object.values(row.continuation || {}).some((v) => v != null);
       node('expiry').textContent = new Date(row.expires_at * 1000).toLocaleTimeString();
       node('scope').value = 'once';
+      for (const item of node('scope').options)
+        if (item.value !== 'once') item.disabled = item.hidden = !row.repeatable;
       node('approve').textContent = labels.once;
       node('scope-note').textContent = '현재 도구와 인수 조합에 한 번 적용합니다.';
     }
@@ -167,8 +169,8 @@
         : approved
           ? {
               once: '한 번 승인했습니다.',
-              hour: '이 도구를 1시간 허용했습니다.',
-              always: '이 도구를 항상 허용했습니다.',
+              session: '같은 세션과 인수에 한해 허용했습니다.',
+              exact_hour: '같은 세션과 인수로 1시간 허용했습니다.',
             }[decisions[0].scope || 'once']
           : '거절했습니다.';
     for (const row of decisions) selected.delete(row.approval_id);
@@ -266,7 +268,7 @@
     node('scope-note').textContent =
       node('scope').value === 'once'
         ? '현재 도구와 인수 조합에 한 번 적용합니다.'
-        : '같은 프로젝트·MCP 연결의 이 도구를 반복 허용합니다. 다른 인수와 페이지도 포함하며 관리 화면에서 취소할 수 있습니다.';
+        : '같은 세션에서 같은 계정·대상·인수로 최대 20번 조회합니다. 세션 허용은 최장 8시간이며 관리 화면에서 회수할 수 있습니다.';
   });
   node('keep-open').addEventListener('click', () => {
     node('auto-close').checked = false;

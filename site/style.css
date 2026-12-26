@@ -293,7 +293,9 @@ footer a:hover {
 .install-panel pre {
   max-height: 28rem;
   overflow: auto;
-  overflow-wrap: normal;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  word-break: normal;
   margin: var(--space-2) 0;
   padding: var(--space-3);
   border: 1px solid var(--border-soft);
@@ -718,8 +720,86 @@ body {
   letter-spacing: -0.04em;
   font-weight: 750;
 }
+.quick-settings a {
+  white-space: nowrap;
+}
 .hero h1 span {
   color: var(--accent);
+}
+.tour-example {
+  min-width: 0;
+}
+.tour-example > summary {
+  display: none;
+}
+@media (max-width: 720px) {
+  .tour-example > summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    list-style: none;
+    padding: 12px 16px;
+    min-height: 46px;
+    font-weight: 600;
+    color: var(--accent);
+    background: #f0efff;
+    border-radius: 12px;
+    cursor: pointer;
+  }
+  .tour-example > summary::-webkit-details-marker {
+    display: none;
+  }
+  .tour-example > summary::after {
+    content: '';
+    width: 8px;
+    height: 8px;
+    margin-inline-end: 4px;
+    flex-shrink: 0;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-2px) rotate(45deg);
+  }
+  .tour-example[open] > summary::after {
+    transform: translateY(2px) rotate(225deg);
+  }
+  .tour-example[open] .walkthrough {
+    margin-top: 12px;
+  }
+  .hero {
+    padding-block: 28px 24px;
+    gap: 16px;
+  }
+  .hero-actions {
+    column-gap: 16px;
+  }
+  .hero-actions .text-link {
+    font-size: 0.925rem;
+  }
+  .install-tabs {
+    gap: 0;
+    padding-inline: 12px;
+    font-size: 0.9rem;
+  }
+  .install-tabs button {
+    flex: 1 1 auto;
+    padding-inline: 6px;
+  }
+  .install .section-intro {
+    display: contents;
+  }
+  .install {
+    gap: 12px;
+  }
+  .install .section-intro p {
+    margin: 0;
+  }
+  .install .section-intro p:not(:first-of-type) {
+    order: 1;
+  }
+  .install .install-box {
+    margin-block: 4px;
+  }
 }
 .hero-actions .primary {
   box-shadow: 0 5px 12px -4px #5146d852;

@@ -9,6 +9,7 @@ import time
 from contextlib import nullcontext
 from pathlib import Path
 
+from joongi_hub import execution, workspace_access
 from joongi_hub import project_env as env
 from joongi_hub.errors import RpcError
 from joongi_hub.secret_manager import (
@@ -24,6 +25,14 @@ from joongi_hub.secret_use import FIELDS, require
 from joongi_hub.workspace_volumes import require_ignored
 
 TOOL = "hub_environment"
+ISOLATED = (
+    "Never use action=run for this app. Check hub_workspace_capacity then submit "
+    "via hub_workspace_submit. If approval_required follow the returned arguments."
+)
+REUSE = (
+    "Use hub_workspace_capacity then hub_workspace_submit(preset,"
+    "revision,request_id=new job ID). Omit permit."
+)
 ACTIONS = ("inspect", "prepare", "run", "status", "stop")
 RUN_NOTICE = (
     "신뢰하는 코드만 실행하세요. 프로그램과 하위 프로세스가 선택한 값을 읽습니다. "
@@ -31,27 +40,74 @@ RUN_NOTICE = (
 )
 
 
+def approval_status(status, grant=None):
+    if grant:
+        return {
+            "status": "approved" if grant["remaining"] else "exhausted",
+            "remaining": grant["remaining"],
+            "expires": grant["expires"],
+            "next": (
+                "Only if asked to run, reuse this turn's hub_workspace_capacity revision "
+                "or call it once if missing. Then "
+                "hub_workspace_submit(preset,revision,request_id=new job ID,permit=approval ID). "
+                "Keep IDs private."
+            )
+            if grant["remaining"]
+            else execution.HOLD,
+        }
+    messages = {
+        "denied": "실행 요청이 거절됐습니다.",
+        "unavailable": "승인 결과를 확인할 수 없습니다.",
+        "superseded": "새 요청으로 교체돼 이전 승인을 사용할 수 없습니다.",
+        "expired": "승인 요청이 만료됐습니다.",
+    }
+    if status in messages:
+        return {
+            "status": status,
+            "user_message": messages[status],
+            "next": "Do not retry. Report only user_message for this approval. "
+            "Never echo IDs, even when supplied by the user. Continue independent work.",
+        }
+    return {"status": status}
+
+
 def descriptor():
     return {
         "name": TOOL,
-        "description": "Project environment. inspect once for names only. "
+        "description": "For repeat app grants without a receipt, "
+        "skip this tool. Use hub_workspace_capacity. "
+        "Check app execution approval (격리 앱 승인 "
+        '확인) in session: {"action":"status","request_id":"<approval ID>"} only. '
+        "run is for approved HOST launches only. Start isolated apps via hub_workspace_submit. "
+        "For registered dev environments start with hub_workspace_capacity. "
+        "For API key registration or inventory use only hub_secret. "
+        "To check variable bindings inspect once for names only. "
         "Never read files or ask for values. "
         "prepare opens owner review. Bind variables to input, dotenv-live, "
         "hub://project/db/password or hub://global/billing/key. "
         "Only if requested, ?fallback=dotenv reads .env at launch when the alias was absent "
         "at approval. Key changes need new approval. No values in MCP. "
         "Local code and child processes can read keys. No sandbox or full source check. "
-        "Same session: use preset and request_id for approval status and run. "
-        "Run only on explicit launch. Run without request_id only for a saved auto preset "
-        "with no new request. After run, use preset alone for process status/stop. "
-        "For Compose use hub_workspace_submit.",
+        "For host run send preset and request_id. "
+        "Each host launch needs owner consent. After run use "
+        "preset for status/stop, plus control if returned. "
+        "For approved pinned Compose or k3s use hub_workspace_submit. "
+        "When pending continue independent checks. Never bypass via shell.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
             "required": ["action"],
             "properties": {
                 "action": {"type": "string", "enum": list(ACTIONS)},
-                "preset": LABEL,
+                "preset": {
+                    **LABEL,
+                    "description": "Exact app name. A session may "
+                    "omit it for approval status only.",
+                },
+                "control": {
+                    "type": "string",
+                    "description": "Private receipt for stateless HTTP process status/stop only.",
+                },
                 "bindings": {
                     "type": "object",
                     "maxProperties": 32,
@@ -63,7 +119,9 @@ def descriptor():
                 "request_id": {
                     "type": "string",
                     "description": (
-                        "Approval status and run only. Consumed on run. "
+                        "Never send with prepare. For status include the private "
+                        "43-character approval ID. Omit preset for session approval checks. "
+                        "For host run include it once. For isolated apps use it as permit. "
                         "Omit for process status or stop. Never share it."
                     ),
                 },
@@ -215,7 +273,7 @@ def single_use(row, preset):
 
 def current_command(root, plan):
     try:
-        return env.binding(root, plan["command"]) == plan["binding"]
+        return env.setup_binding(root, plan["command"]) == plan["binding"]
     except (RpcError, OSError, ValueError):
         return False
 
@@ -244,7 +302,7 @@ class Environments:
             )
             return {r["name"]: json.loads(r["config"]) for r in rows}
 
-    def inspect(self, state, private=False):
+    def inspect(self, state, private=False, owner=None):
         if not self.root:
             return {
                 "project_required": True,
@@ -256,18 +314,65 @@ class Environments:
         data = {
             "project": self.hub.profile_id,
             "enabled": state["enabled"],
+            "automation": execution.settings(self.hub.state_dir)["mode"],
             "variables": names(keys, raw),
             "presets": {k: dict(v) for k, v in state.get("environments", {}).items()}
             if state["enabled"]
             else {},
             "running": list(self.jobs),
         }
-        for item in data["presets"].values():
+        supported = (
+            self.presets()
+            if private
+            or any(item["mode"] in workspace_access.BACKENDS for item in data["presets"].values())
+            else {}
+        )
+        actor = execution.session(owner)
+        for name, item in data["presets"].items():
+            if item["mode"] in workspace_access.BACKENDS:
+                config = supported.get(name)
+                item["approval"] = "owner_review"
+                if not private:
+                    item["next"] = ISOLATED
+                if not reviewed_app(item, config):
+                    item.update(auto=False, needs_review=True)
+                if actor and item["auto"] and data["automation"] in ("auto", "away", "manual"):
+                    token = workspace_access.permission(self.vault, state, name, owner, item["ref"])
+                    if token:
+                        grant = state["execution_grants"][token]
+                        item.update(
+                            approval="allowed",
+                            remaining=grant["remaining"],
+                            expires=grant["expires"],
+                            next=REUSE,
+                        )
+                if not private:
+                    item["auto"] = item["approval"] == "allowed"
+            if item["mode"] in ("process", "file"):
+                item.update(auto=False, approval="each_host_launch")
             try:
                 check_references(self.vault, state, item)
             except (RpcError, OSError, ValueError, KeyError):
-                item.update(auto=False, needs_review=True)
+                item.update(auto=False, needs_review=True, approval="owner_review")
+                for key in ("remaining", "expires", "next"):
+                    item.pop(key, None)
+            if not private:
+                if data["automation"] == "paused":
+                    item.update(approval="paused", auto=False, next=execution.PAUSED_NEXT)
+                elif owner == "http-local" and item["mode"] in workspace_access.BACKENDS:
+                    item.update(
+                        approval="connection_required",
+                        next=execution.connection_required()["instructions"],
+                    )
+                elif item.get("needs_review"):
+                    item["next"] = "Configuration changed. Ask the owner to review it before use."
         if not private:
+            if actor:
+                data["pending"] = [
+                    r["name"]
+                    for r in self.requests.values()
+                    if r["owner"] == owner and r["status"] == "pending"
+                ]
             for item in data["presets"].values():
                 item.pop("ref", None)
                 item.pop("aliases", None)
@@ -276,7 +381,9 @@ class Environments:
         if private:
             for name, item in data["presets"].items():
                 item["verified"] = self.verified.get(name) == item["ref"]
-            data["results"] = dict(self.results)
+            data["results"] = {
+                k: {i: j for i, j in v.items() if i != "control"} for k, v in self.results.items()
+            }
             if state["enabled"]:
                 common = shared_vault(self.vault).state()
                 data["global_enabled"] = common["enabled"]
@@ -295,7 +402,7 @@ class Environments:
                 try:
                     plan = open_plan(self.vault, state, name)
                     item["command"] = plan["command"]
-                    if plan["mode"] != "compose" and not current_command(self.root, plan):
+                    if plan["mode"] in ("process", "file") and not current_command(self.root, plan):
                         item.update(auto=False, needs_review=True, command_changed=True)
                 except Exception:
                     item.update(auto=False, needs_review=True)
@@ -313,10 +420,24 @@ class Environments:
                     for key, row in self.requests.items()
                     if single_use(row, state.get("environments", {}).get(row["name"]))
                 ],
+                grants=[
+                    {
+                        "id": key,
+                        "name": v["name"],
+                        "expires": v["expires"],
+                        "remaining": v["remaining"],
+                        "lifetime": v["lifetime"],
+                        "recipient": (v["actor"] or "stateless")[:12],
+                    }
+                    for key, v in workspace_access.prune(state).items()
+                ],
                 requests=[
                     {
                         "id": key,
                         "name": r["name"],
+                        "once_only": not execution.session(r["owner"]),
+                        "host_only": r["owner"] == "http-local",
+                        "recipient": (execution.session(r["owner"]) or "stateless")[:12],
                         "command": r.get("command"),
                         "bindings": r["bindings"],
                     }
@@ -326,21 +447,47 @@ class Environments:
                 compose={
                     k: {
                         "image": next(iter(v["components"].values()))["image"],
+                        "backend": v["backend"],
+                        "revision": configuration_id(v),
                         "network": v.get("network"),
+                        "seconds": v["seconds"],
+                        "limits": {
+                            key: next(iter(v["components"].values())).get(key)
+                            for key in ("cpu_millicores", "memory_mib")
+                        },
                         "command": next(iter(v["components"].values())).get("command", []),
                     }
-                    for k, v in self.presets().items()
+                    for k, v in supported.items()
                     if eligible(v)
                 },
             )
         return data
 
     def sweep(self, state):
+        grants = workspace_access.bound(self.vault, state)
+        before = set(grants)
+        try:
+            current = execution.binding(self.hub) if self.requests else None
+        except (RpcError, OSError, ValueError):
+            current = None
+
+        def invalidate(key):
+            grants.pop(key, None)
+            self.drop(key)
+
         for key, row in list(self.requests.items()):
-            if row["epoch"] != state.get("env_epoch", 0) or row["deadline"] <= time.monotonic():
-                self.drop(key)
+            if (
+                row["epoch"] != state.get("env_epoch", 0)
+                or row["deadline"] <= time.monotonic()
+                or not current
+                or row.get("project") != current
+            ):
+                invalidate(key)
                 continue
             if row["status"] != "approved":
+                continue
+            if row.get("workspace") and key not in workspace_access.prune(state):
+                invalidate(key)
                 continue
             try:
                 require(state["enabled"])
@@ -351,7 +498,9 @@ class Environments:
                     require(refs and row.get("ref") == refs["ref"])
                 check_references(self.vault, state, refs)
             except (RpcError, OSError, ValueError, KeyError):
-                self.drop(key)
+                invalidate(key)
+        if before != set(grants):
+            self.vault.commit(state, "invalidate")
 
     def watch(self):
         while not self.vault.stopped.wait(2):
@@ -370,9 +519,21 @@ class Environments:
 
     def close(self, owner=None):
         with self.lock:
+            removing = []
             for key, row in list(self.requests.items()):
                 if owner is None or owner == row["owner"]:
+                    if row.get("workspace"):
+                        removing.append(key)
                     self.drop(key)
+            if removing:
+                try:
+                    with self.vault.lock:
+                        state = self.vault.state()
+                        for key in removing:
+                            state.get("execution_grants", {}).pop(key, None)
+                        self.vault.commit(state, "disconnect")
+                except (OSError, RpcError, ValueError):
+                    pass
             jobs = [
                 j
                 for j in (*self.jobs.values(), *self.setup_jobs.values())
@@ -397,11 +558,21 @@ class Environments:
         if action == "inspect":
             require(set(args) == {"action"})
             with self.lock, self.vault.lock:
-                return self.inspect(self.vault.state())
+                return self.inspect(self.vault.state(), owner=owner)
         if not self.root:
             env.fail("프로젝트 전용 Hub 연결을 사용하세요.")
         name = args.get("preset", "dev")
         require(isinstance(name, str) and re.fullmatch(LABEL["pattern"], name))
+        control = args.get("control")
+        if control is not None:
+            require(
+                owner == "http-local"
+                and action in ("status", "stop")
+                and isinstance(control, str)
+                and len(control) == 43
+                and "request_id" not in args
+            )
+            args = {k: v for k, v in args.items() if k != "control"}
         require(
             set(args)
             <= (
@@ -422,8 +593,16 @@ class Environments:
             self.sweep(state)
             if key:
                 row = self.requests.get(key)
+                if (
+                    action == "status"
+                    and "preset" not in args
+                    and row
+                    and row["owner"] == owner
+                    and execution.session(owner)
+                ):
+                    name = row["name"]
                 if action == "status" and (not row or row["owner"] != owner or row["name"] != name):
-                    return {"status": "unavailable"}
+                    return approval_status("unavailable")
                 require(
                     row
                     and row["epoch"] == state.get("env_epoch", 0)
@@ -431,14 +610,33 @@ class Environments:
                     and row["name"] == name
                 )
                 if action == "status":
+                    if row["status"] == "approved" and row.get("workspace"):
+                        grant = workspace_access.prune(state).get(key)
+                        if not grant or not reviewed_app(
+                            state.get("environments", {}).get(name), self.presets().get(name)
+                        ):
+                            return approval_status("unavailable")
+                        if grant["remaining"] and (
+                            hold := execution.held_approval(
+                                self.hub.state_dir, repeated=grant["lifetime"] != "once"
+                            )
+                        ):
+                            return hold
+                        return approval_status("approved", grant)
                     if row["status"] == "approved":
+                        if hold := execution.held_approval(self.hub.state_dir):
+                            return hold
                         return {
                             "status": "approved",
                             "next": (
                                 "Only if launch was requested, run with this preset and request_id."
                             ),
                         }
-                    return {"status": row["status"]}
+                    return approval_status(row["status"])
+            if not key and action in ("status", "stop") and owner == "http-local":
+                job = self.jobs.get(name) or self.results.get(name)
+                if not control or not job or job.get("control") != digest(control):
+                    return {"status": "unavailable"}
             if action == "prepare":
                 suggested = args.get("bindings", {})
                 require(isinstance(suggested, dict) and len(suggested) <= 32)
@@ -460,12 +658,41 @@ class Environments:
                                 (not saved and match[4])
                                 or (usable(saved) and match[3] in FIELDS[saved["kind"]])
                             )
+                saved = state.get("environments", {}).get(name)
+                isolated = saved and saved["mode"] in workspace_access.BACKENDS
+                if owner == "http-local" and (
+                    isolated
+                    or (
+                        not saved
+                        and not command
+                        and (candidate := self.presets().get(name))
+                        and eligible(candidate)
+                    )
+                ):
+                    return execution.connection_required()
+                if (
+                    isolated
+                    and not suggested
+                    and not command
+                    and reviewed_app(saved, self.presets().get(name))
+                    and workspace_access.permission(self.vault, state, name, owner, saved["ref"])
+                ):
+                    check_references(self.vault, state, saved)
+                    user_plan = self.inspect(state, owner=owner)["presets"][name]
+                    return {
+                        "status": "approved",
+                        "remaining": user_plan["remaining"],
+                        "expires": user_plan["expires"],
+                        "preset": name,
+                        "next": REUSE,
+                    }
                 if owner != "http-local":
                     for pending in self.requests.values():
                         if (
                             pending["name"] == name
                             and pending["owner"] == owner
                             and pending["status"] == "pending"
+                            and pending.get("project") == execution.binding(self.hub)
                             and pending["epoch"] == state.get("env_epoch", 0)
                             and pending.get("command") == command
                             and pending["bindings"] == suggested
@@ -475,15 +702,27 @@ class Environments:
                                 "request_id": pending["receipt"],
                                 "next": (
                                     "Wait for owner input. "
-                                    "Keep this preset and request_id for approval status and run."
+                                    "Check status with request_id only. For "
+                                    "host run keep both preset and request_id."
                                 )
                                 + review_hint(local),
                             }
                 reserve_request(self.requests, 16)
+                if workspace_access.supersede(state, name, owner):
+                    self.vault.commit(state, "review", name)
+                for pending in self.requests.values():
+                    if (
+                        pending["name"] == name
+                        and pending["owner"] == owner
+                        and pending["status"] in ("pending", "approved")
+                    ):
+                        pending.pop("plan", None)
+                        pending["status"] = "superseded"
                 receipt = secrets.token_urlsafe(32)
                 key = digest(receipt)
                 self.requests[key] = {
                     "name": name,
+                    "project": execution.binding(self.hub),
                     "owner": owner,
                     "epoch": state.get("env_epoch", 0),
                     "deadline": time.monotonic() + 600,
@@ -504,14 +743,20 @@ class Environments:
                 return (
                     {"status": "running"}
                     if name in self.jobs
-                    else self.results.get(name, {"status": "idle"})
+                    else {
+                        k: v
+                        for k, v in self.results.get(name, {"status": "idle"}).items()
+                        if k != "control"
+                    }
                 )
             else:
+                execution.allowed(self.hub.state_dir)
                 require(state["enabled"] and not self.vault.stopped.is_set())
                 if key:
                     require(row["status"] == "approved")
                     plan = row.get("plan")
-                    self.drop(key)
+                    if not row.get("workspace"):
+                        self.drop(key)
                     if not plan:
                         plan = open_plan(self.vault, state, name)
                         require(plan["ref"] == row["ref"])
@@ -531,25 +776,47 @@ class Environments:
                         }
                     if name not in state.get("environments", {}):
                         return {"status": "approval_required", "next": "prepare"}
-                    if owner != "web" and not state["environments"][name]["auto"]:
-                        return {"status": "approval_required", "next": "prepare"}
+                    if owner != "web" and (
+                        not state["environments"][name]["auto"]
+                        or state["environments"][name]["mode"] in ("process", "file")
+                    ):
+                        return {
+                            "status": "approval_required",
+                            "reason": "mutable_host",
+                            "next": "prepare once. Host code requires review. " + execution.HOLD,
+                        }
                     plan = open_plan(self.vault, state, name)
                     if owner == "web":
                         require(plan["ref"] == web_ref)
                     if not plan["auto"] and owner != "web":
                         return {"status": "approval_required", "next": "prepare"}
-                if plan["mode"] == "compose":
+                if plan["mode"] in ("compose", "k3s"):
+                    if owner == "http-local":
+                        return execution.connection_required()
                     return {"status": "workspace", "next": "hub_workspace_submit", "preset": name}
                 if command and command != plan["command"]:
                     return {"status": "approval_required", "next": "prepare"}
                 require(name not in self.jobs and self.has_capacity())
                 if not key and owner != "web" and not current_command(self.root, plan):
                     return {"status": "approval_required", "next": "prepare"}
-                self.launch(state, name, owner, plan)
+                token = secrets.token_urlsafe(32) if owner == "http-local" else None
+                job = self.launch(state, name, owner, plan, limit=3600 if token else None)
+                if token:
+                    job["control"] = digest(token)
                 return {
+                    **(
+                        {
+                            "control": token,
+                            "next_control": "Include control for process status/stop.",
+                        }
+                        if token
+                        else {}
+                    ),
                     "status": "running",
                     "preset": name,
-                    "next": "Check status in this session with preset only. Omit request_id.",
+                    "next": "Use preset and control for status/stop. Omit request_id."
+                    if token
+                    else "Check status in this session with preset only. Omit request_id.",
                 }
         opened = open_review(self.hub, local)
         return {
@@ -557,8 +824,13 @@ class Environments:
             "request_id": receipt,
             "browser_opened": opened,
             "next": (
-                "Owner reviews 비밀 관리 → 프로젝트 환경. Wait. "
-                "Keep this preset and request_id for approval status and run. Never ask for keys."
+                "Owner reviews 비밀 관리 → 프로젝트 환경. Continue independent tasks. "
+                + (
+                    "Check hub_environment status with preset and request_id. "
+                    if owner == "http-local"
+                    else "Check hub_environment status with request_id only. "
+                )
+                + "Keep both preset and request_id for host run only. Never ask for keys."
             )
             + review_hint(local),
         }
@@ -568,6 +840,10 @@ class Environments:
 
     def launch(self, state, name, owner, plan, *, setup=False, limit=None):
         """Start an already reviewed plan under the environment and vault locks."""
+        execution.allowed(self.hub.state_dir)
+        check_project(self.vault)
+        if not current_command(self.root, plan):
+            env.fail("실행 파일이나 프로젝트 설정이 변경됐습니다. 다시 승인하세요.")
         pool = self.setup_jobs if setup else self.jobs
         require(name not in pool and self.has_capacity())
         require(not self.vault.stopped.is_set() and self.root and str(self.root) == plan["root"])
@@ -644,7 +920,10 @@ class Environments:
                         "exit_code": child.returncode,
                     }
                     if not job["setup"]:
-                        self.results[name] = job["result"]
+                        self.results[name] = {
+                            **job["result"],
+                            **({"control": job["control"]} if "control" in job else {}),
+                        }
                     if len(self.results) > 64:
                         self.results.pop(next(iter(self.results)))
                     job["finished_at"] = time.monotonic()
@@ -661,7 +940,11 @@ class Environments:
             )
         if action == "stop":
             return self.call({"action": action, "preset": name}, "web", False)
-        presets = self.presets() if body.get("mode") == "compose" else {}
+        presets = (
+            self.presets()
+            if action == "allow" or body.get("mode") in workspace_access.BACKENDS
+            else {}
+        )
         with self.lock, self.vault.lock:
             state = self.vault.state()
             self.sweep(state)
@@ -670,6 +953,13 @@ class Environments:
             key = body.get("id")
             require(key is None or isinstance(key, str))
             row = self.requests.get(key) if key else None
+            if action == "cancel_grant":
+                granted = workspace_access.prune(state)
+                require(key in granted and granted[key]["name"] == name)
+                del granted[key]
+                self.drop(key)
+                self.vault.commit(state, "release", name)
+                return {"ok": True}
             if action == "cancel_approval":
                 require(row and row["name"] == name and single_use(row, old))
                 self.drop(key)
@@ -677,6 +967,7 @@ class Environments:
             if key:
                 require(
                     row
+                    and row.get("project") == execution.binding(self.hub)
                     and row["epoch"] == state.get("env_epoch", 0)
                     and row["name"] == name
                     and row["status"] == "pending"
@@ -684,6 +975,8 @@ class Environments:
             if action == "deny":
                 require(row)
                 row["status"] = "denied"
+                workspace_access.supersede(state, name, row["owner"])
+                self.vault.commit(state, "deny", name)
                 return {"ok": True}
             require(state["enabled"])
             if action == "edit":
@@ -718,8 +1011,18 @@ class Environments:
                         self.vault.commit(state, "cleanup", name)
                     elif action == "allow":
                         require(row and (not row["command"] or plan["command"] == row["command"]))
-                        require(not row["bindings"] and plan["mode"] != "compose")
+                        require(not row["bindings"])
                         check_references(self.vault, state, references(plan["links"]))
+                        if plan["mode"] in workspace_access.BACKENDS:
+                            require(
+                                old["auto"]
+                                and eligible(plan["binding"])
+                                and presets.get(name) == plan["binding"]
+                                and configuration_id(presets[name]) == old.get("workspace_revision")
+                            )
+                            workspace_access.issue(self.vault, state, row, key, body, old["ref"])
+                            self.vault.commit(state, "allow", name)
+                            return {"ok": True}
                         if not current_command(self.root, plan):
                             env.fail("실행 파일이나 프로젝트 설정이 변경됐습니다. 다시 승인하세요.")
                         row.update(status="approved", ref=old["ref"], once=True)
@@ -732,7 +1035,7 @@ class Environments:
                 return {"ok": True}
             require(action == "configure" and (old["ref"] if old else None) == body.get("ref"))
             mode = body.get("mode")
-            require(mode in ("process", "file", "compose"))
+            require(mode in ("process", "file", "compose", "k3s"))
             maps = body.get("variables")
             require(isinstance(maps, dict) and 1 <= len(maps) <= 128)
             _, raw, _ = env.scan(self.root)
@@ -781,11 +1084,19 @@ class Environments:
             command = body.get("command", [])
             remember = body.get("remember") is True
             auto = body.get("auto") is True and remember
-            if mode == "compose":
-                require(auto and name in presets and eligible(presets[name]) and not command)
+            if mode in ("compose", "k3s"):
+                require(
+                    auto
+                    and name in presets
+                    and eligible(presets[name])
+                    and presets[name]["backend"] == mode
+                    and body.get("workspace_revision") == configuration_id(presets[name])
+                    and not command
+                )
                 binding = presets[name]
             else:
-                binding = env.binding(self.root, command)
+                auto = False
+                binding = env.setup_binding(self.root, command)
             require(not row or not row["command"] or command == row["command"])
             plan = {
                 "name": name,
@@ -816,10 +1127,17 @@ class Environments:
                     "auto": auto,
                     "ref": ref,
                     "variables": list(maps),
+                    **(
+                        {"workspace_revision": configuration_id(binding)}
+                        if mode in workspace_access.BACKENDS
+                        else {}
+                    ),
                     "imported": "source_hash" in plan,
                     **references(links),
                 }
                 try:
+                    if row and mode in workspace_access.BACKENDS:
+                        workspace_access.issue(self.vault, state, row, key, body, ref)
                     self.vault.commit(state, "configure", name, retire=[old] if old else [])
                 except Exception:
                     self.vault.store(ref).save({})
@@ -832,12 +1150,41 @@ class Environments:
             return {"ok": True}
 
 
+def configuration_id(preset):
+    return hashlib.sha256(json.dumps(preset, sort_keys=True).encode()).hexdigest()
+
+
+def reviewed_app(item, config):
+    return bool(
+        item
+        and config
+        and eligible(config)
+        and item.get("workspace_revision") == configuration_id(config)
+    )
+
+
 def eligible(config):
     return (
-        config["backend"] == "compose"
+        config["backend"] in workspace_access.BACKENDS
+        and config.get("network", "none") == "none"
         and len(config["components"]) == 1
         and not any(
-            config.get(k) for k in ("database", "adaptive", "share_with", "peers", "keep_running")
+            k in next(iter(config["components"].values()))
+            for k in ("source", "data", "claim", "port", "host_port")
+        )
+        and next(iter(config["components"].values())).get("replicas", 1) == 1
+        and not any(
+            config.get(k)
+            for k in (
+                "database",
+                "adaptive",
+                "share_with",
+                "peers",
+                "keep_running",
+                "gpu",
+                "script_language",
+                "database_client",
+            )
         )
         and bool(
             re.search(r"@sha256:[0-9a-f]{64}$", next(iter(config["components"].values()))["image"])
@@ -869,12 +1216,14 @@ def workspace_vault(directory, project):
     )
 
 
-def workspace_ref(directory, project, name):
+def workspace_ref(directory, project, name, *, config=None):
     vault = workspace_vault(directory, project)
     state = vault.state()
     item = state.get("environments", {}).get(name)
-    if item and item["mode"] == "compose":
+    if item and item["mode"] in workspace_access.BACKENDS:
         require(state["enabled"] and item["auto"])
+        if config is not None and not reviewed_app(item, config):
+            env.fail("고정 앱 구성이 바뀌었습니다. 인증정보 연결을 다시 검토하세요.")
         check_references(vault, state, item)
         return [item["ref"], state.get("env_epoch", 0)]
     return None
@@ -887,7 +1236,13 @@ def workspace_values(directory, work):
         plan = open_plan(vault, state, work["name"])
         preset = dict(work["preset"])
         ref = preset.pop("_env_ref")
-        require(ref == [plan["ref"], state.get("env_epoch", 0)] and plan["mode"] == "compose")
+        preset.pop("_grant", None)
+        workspace_access.valid(vault, state, work, starting=True)
+        execution.allowed(vault.hub.state_dir)
+        require(
+            ref == [plan["ref"], state.get("env_epoch", 0)]
+            and plan["mode"] in workspace_access.BACKENDS
+        )
         require(
             plan["binding"] == preset
             and eligible(preset)
@@ -924,7 +1279,12 @@ def cli(args, hub):
     outcome = invoke("run") if enabled else {"status": "approval_required"}
     if outcome["status"] == "approval_required":
         ticket = invoke("prepare")
-        if not ticket["browser_opened"]:
+        if not ticket.get("browser_opened"):
+            if not execution.interactive(app.hub):
+                env.fail(
+                    "자리 비움 모드입니다. 비밀 관리에서 자동 "
+                    "또는 수동으로 바꾼 뒤 다시 요청하세요."
+                )
             env.fail("입력 창을 열 수 없습니다. 로컬 관리 화면에서 실행 구성을 먼저 등록하세요.")
         print("비밀 관리에서 실행 구성을 확인하세요.", file=sys.stderr)
         while True:
@@ -938,7 +1298,7 @@ def cli(args, hub):
             env.fail("요청이 만료되거나 회수됐습니다. 명령을 실행하지 않았습니다.")
         outcome = invoke("run", request_id=ticket["request_id"])
     if outcome["status"] != "running":
-        env.fail("실행 작업에서 Compose 구성을 시작하세요.")
+        env.fail("실행 작업에서 Compose 또는 k3s 구성을 시작하세요.")
     print("실행 중입니다. 원문 보호를 위해 프로세스 출력을 수집하지 않습니다.", file=sys.stderr)
     while True:
         with app.lock:

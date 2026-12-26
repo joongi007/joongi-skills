@@ -15,7 +15,15 @@ from hashlib import sha256
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from joongi_hub import workspace_databases
+from joongi_hub import (
+    kube_forward,
+    kube_guard,
+    kube_objects,
+    kube_resources,
+    kube_volumes,
+    workspace_databases,
+    workspace_inputs,
+)
 from joongi_hub._vendor import yaml
 from joongi_hub.workspace_volumes import checked_directory, require_ignored, volume_path
 
@@ -23,23 +31,23 @@ MIB = 1024**2
 LABEL = "io.joongi.workspace"
 
 
+def client_environment(kube):
+    result = {
+        k: os.environ[k]
+        for k in ("PATH", "HOME", "LANG", "USER", "DOCKER_CONFIG", "XDG_RUNTIME_DIR")
+        if k in os.environ
+    }
+    if kube:
+        result.update(KUBERC="off", KUBECTL_KUBERC="false")
+    return result
+
+
 def run(args, payload=None, timeout=20, limit=256 * 1024):
-    with tempfile.TemporaryFile() as source:
+    with tempfile.TemporaryFile(dir="/dev/shm" if Path("/dev/shm").is_dir() else None) as source:
         if payload is not None:
             source.write(json.dumps(payload).encode())
             source.seek(0)
-        environment = {
-            key: value
-            for key, value in os.environ.items()
-            if key not in {"DOCKER_HOST", "DOCKER_CONTEXT"}
-        }
-        if args[0] == "kubectl":
-            environment = {
-                key: value
-                for key, value in environment.items()
-                if key.upper() not in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}
-            }
-            environment.update(KUBERC="off", KUBECTL_KUBERC="false")
+        environment = client_environment(args[0] == "kubectl")
         with (
             subprocess.Popen(
                 args,
@@ -170,6 +178,47 @@ def kube_credentials(path, context, namespace, expected=None):
     return digest, minimal
 
 
+def cluster_binding(config):
+    # Hash the verified endpoint and trust material, never the replacement token.
+    selection = {k: config[k] for k in ("clusters", "contexts", "current-context")}
+    return sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest()
+
+
+def cleanup_config(runtime, entry):
+    preset = entry["preset"]
+    saved = entry.get("resource_ids", {}).get("cleanup")
+    if not saved:
+        raise KubeConfigChanged("기존 작업의 클러스터 식별 정보를 확인할 수 없습니다.")
+    digest, config = kube_credentials(
+        Path(preset["kubeconfig"]), preset["context"], preset["namespace"]
+    )
+    if cluster_binding(config) != saved["cluster"]:
+        raise KubeConfigChanged("작업을 시작한 클러스터와 다릅니다.")
+    candidate = {**preset, "kubeconfig_hash": digest}
+    probe = {**entry, "preset": candidate}
+    account = kube_guard.subject_review(runtime, probe, "authentication", "SelfSubjectReview", {})[
+        "userInfo"
+    ]
+    namespace = preset["namespace"]
+    if (
+        not saved.get("account")
+        or account.get("uid") != saved["account"]
+        or (account.get("username") != "system:serviceaccount:" + namespace + ":" + kube_guard.ROLE)
+    ):
+        raise KubeConfigChanged("작업을 시작한 서비스 계정과 다릅니다.")
+    meta = json.loads(runtime.kube(probe, "get", "ns", namespace, "-o", "json"))["metadata"]
+    if (
+        not saved.get("namespace")
+        or meta.get("uid") != saved["namespace"]
+        or meta.get("name") != namespace
+        or meta.get("deletionTimestamp")
+        or not preset.get("namespace_owner")
+        or meta.get("labels", {}).get(kube_guard.OWNER) != preset["namespace_owner"]
+    ):
+        raise KubeConfigChanged("작업을 시작한 네임스페이스와 다릅니다.")
+    return candidate
+
+
 def host_sample(directory, policy):
     disks = [directory, *map(Path, policy["storage_paths"])]
     linux_disk = min(shutil.disk_usage(path).free // MIB for path in disks)
@@ -278,7 +327,16 @@ def compose_model(entry, check_source=True):
             "logging": {"driver": "json-file", "options": {"max-size": "2m", "max-file": "2"}},
             "labels": {LABEL: entry["id"]},
         }
-        if unit.get("command"):
+        if preset.get("script_language"):
+            service.update(
+                user="65534:65534",
+                entrypoint=workspace_inputs.command(preset),
+                command=[],
+                logging={"driver": "none"},
+                pids_limit=64,
+                network_mode="none",
+            )
+        elif unit.get("command"):
             service["entrypoint"] = [value.replace("$", "$$") for value in unit["command"]]
             service["command"] = []
         if unit.get("environment"):
@@ -328,28 +386,35 @@ def compose_model(entry, check_source=True):
         if preset.get("database"):
             workspace_databases.configure(service, entry)
         services[name] = service
-    return {"services": services, "volumes": volumes}
+    model = {"services": services, "volumes": volumes}
+    if preset.get("database"):
+        model["networks"] = {
+            "default": {"driver_opts": {"com.docker.network.bridge.enable_ip_masquerade": "false"}},
+            "clients": {"internal": True},
+        }
+    if preset.get("database_client"):
+        service = next(iter(services.values()))
+        service.pop("network_mode", None)
+        model["networks"] = {
+            "default": {"external": True, "name": "jh-" + preset["_provider"] + "_clients"}
+        }
+    return model
 
 
-def kubernetes_model(entry):
+def kubernetes_model(entry, secrets=None):
     preset = entry["preset"]
     objects = []
     for name, unit in preset["components"].items():
         identity = f"jh-{entry['id']}-{name}"
         labels = {LABEL: entry["id"], "app.kubernetes.io/name": identity}
+        if preset.get("database") or preset.get("database_client"):
+            labels[kube_guard.TARGET] = preset.get("database_client", entry["name"]).split("/")[-1]
         metadata = {"name": identity, "namespace": preset["namespace"], "labels": labels}
-        limits = {
-            "cpu": f"{unit['cpu_millicores']}m",
-            "memory": f"{unit['memory_mib']}Mi",
-            "ephemeral-storage": f"{preset['disk_mib']}Mi",
-        }
-        if preset.get("gpu"):
-            limits["nvidia.com/gpu"] = "1"
         container = {
             "name": name,
             "image": unit["image"],
-            "imagePullPolicy": "IfNotPresent",
-            "resources": {"requests": limits, "limits": limits},
+            "imagePullPolicy": "Never",
+            "resources": kube_resources.requirements(unit, preset),
             "securityContext": {
                 "allowPrivilegeEscalation": False,
                 "readOnlyRootFilesystem": True,
@@ -360,19 +425,53 @@ def kubernetes_model(entry):
             "volumeMounts": [{"name": "scratch", "mountPath": "/tmp"}],
         }
         pod = {
+            "serviceAccountName": "jh-workload",
+            "terminationGracePeriodSeconds": 5,
             "automountServiceAccountToken": False,
             "enableServiceLinks": False,
             "securityContext": {"seccompProfile": {"type": "RuntimeDefault"}},
             "containers": [container],
             "volumes": [{"name": "scratch", "emptyDir": {"sizeLimit": "64Mi"}}],
         }
-        if unit.get("command"):
+        if preset.get("script_language"):
+            container["command"] = workspace_inputs.command(preset)
+        elif unit.get("command"):
             container["command"] = unit["command"]
         if unit.get("environment"):
             container["env"] = [
                 {"name": key, "value": value} for key, value in unit["environment"].items()
             ]
+        if secrets:
+            if len(preset["components"]) != 1 or any(
+                not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", key) for key in secrets
+            ):
+                raise ValueError("전용 컨테이너와 유효한 키 이름을 사용하세요.")
+            # No env, generated manifests on disk, token mounts or extra containers.
+            secret_name = identity + "-input"
+            objects.append(
+                {
+                    "apiVersion": "v1",
+                    "kind": "Secret",
+                    "immutable": True,
+                    "type": "Opaque",
+                    "metadata": {**metadata, "name": secret_name},
+                    "stringData": secrets,
+                }
+            )
+            pod["securityContext"]["fsGroup"] = 1000
+            pod["volumes"].append(
+                {"name": "jh-input", "secret": {"secretName": secret_name, "defaultMode": 0o440}}
+            )
+            container["volumeMounts"].append(
+                {"name": "jh-input", "mountPath": "/run/secrets", "readOnly": True}
+            )
+            if preset.get("database"):
+                workspace_databases.kubernetes(pod, container, entry)
         if unit.get("data"):
+            # Match the owner of the previously verified local PV. Never run as host root.
+            uid = getattr(os, "getuid", lambda: 1000)() or 1000
+            container["securityContext"].update(runAsUser=uid, runAsGroup=uid)
+            pod["securityContext"]["fsGroup"] = uid
             container["volumeMounts"].append({"name": "data", "mountPath": unit["data"]})
             pod["volumes"].append(
                 {"name": "data", "persistentVolumeClaim": {"claimName": unit["claim"]}}
@@ -381,7 +480,9 @@ def kubernetes_model(entry):
             port = unit["port"]
             container["ports"] = [{"containerPort": port}]
             if preset["kind"] == "service":
-                container["readinessProbe"] = {"tcpSocket": {"port": port}, "periodSeconds": 2}
+                container.setdefault(
+                    "readinessProbe", {"tcpSocket": {"port": port}, "periodSeconds": 2}
+                )
                 objects.append(
                     {
                         "apiVersion": "v1",
@@ -414,16 +515,69 @@ def kubernetes_model(entry):
                     "spec": {
                         "selector": {"matchLabels": labels},
                         "template": template,
-                        "replicas": 1,
+                        "replicas": unit.get("replicas", 1),
+                        "strategy": {"type": "Recreate"},
                     },
                 }
             )
     return {"apiVersion": "v1", "kind": "List", "items": objects}
 
 
+def matching_controller(entry, obj):
+    cfg = entry["preset"]
+    name = obj["metadata"]["name"]
+    spec = obj.get("spec", {}).get("template", {}).get("spec", {})
+    containers = spec.get("containers", [])
+    if len(containers) != 1 or spec.get("initContainers"):
+        return False
+    container = containers[0]
+    component = container.get("name", "")
+    unit = cfg["components"].get(component)
+    if (
+        not unit
+        or name != f"jh-{entry['id']}-{component}"
+        or spec.get("automountServiceAccountToken") is not False
+        or spec.get("serviceAccountName") != kube_guard.RUNNER
+        or container.get("image") != unit["image"]
+        or container.get("imagePullPolicy") != "Never"
+        or container.get("args")
+        or container.get("envFrom")
+    ):
+        return False
+    if (
+        cfg.get("database")
+        or cfg.get("database_client")
+        or cfg.get("_env_ref")
+        or cfg.get("_script_digest")
+    ):
+        template = next(
+            item
+            for item in kubernetes_model(entry, {"CHECK": "placeholder"})["items"]
+            if item["kind"] in ("Deployment", "Job") and item["metadata"]["name"] == name
+        )
+        required = template["spec"]["template"]["spec"]
+        target = required["containers"][0]
+        if (
+            spec.get("volumes") != required.get("volumes")
+            or container.get("volumeMounts") != target.get("volumeMounts")
+            or container.get("env", []) != target.get("env", [])
+        ):
+            return False
+    expected = unit.get("command", [])
+    if cfg.get("script_language"):
+        expected = workspace_inputs.command(cfg)
+    if cfg.get("database") == "valkey8":
+        expected = workspace_databases.VALKEY
+    return container.get("command", []) == expected
+
+
 class Runtime:
     def __init__(self, command=run):
         self.command = command
+        self.forwards = {}
+
+    def close(self):
+        kube_forward.stop(self)
 
     def docker(self, entry, *args, secrets=None):
         model = compose_model(entry, check_source=args[0] == "up")
@@ -446,7 +600,12 @@ class Runtime:
                     # Private 0700 parent on host. The container may run as a different UID.
                     path.chmod(0o444)
                     model["secrets"][key] = {"file": str(path)}
-                service["secrets"] = list(secrets)
+                service["secrets"] = [
+                    {"source": k, "target": workspace_databases.SQL_FILE}
+                    if k == "JH_BOOTSTRAP" and entry["preset"].get("database")
+                    else k
+                    for k in secrets
+                ]
                 return self.compose(entry, model, args)
         return self.compose(entry, model, args)
 
@@ -471,7 +630,7 @@ class Runtime:
             model,
         )
 
-    def kube(self, entry, *args, payload=None):
+    def kube(self, entry, *args, payload=None, forward=None):
         preset = entry["preset"]
         _, config = kube_credentials(
             Path(preset["kubeconfig"]),
@@ -479,46 +638,75 @@ class Runtime:
             preset["namespace"],
             preset["kubeconfig_hash"],
         )
-        with tempfile.TemporaryDirectory(prefix="joongi-kube-") as directory:
+        with tempfile.TemporaryDirectory(
+            prefix="joongi-kube-", dir="/dev/shm" if Path("/dev/shm").is_dir() else None
+        ) as directory:
             compiled = Path(directory) / "config.json"
             descriptor = os.open(compiled, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
             with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
                 json.dump(config, stream)
-            return self.command(
-                [
-                    "kubectl",
-                    "--kubeconfig",
-                    str(compiled),
-                    "--context",
-                    preset["context"],
-                    "--namespace",
-                    preset["namespace"],
-                    "--request-timeout=12s",
-                    *args,
-                ],
-                payload,
-            )
+            base = [
+                "kubectl",
+                "--kubeconfig",
+                str(compiled),
+                "--context",
+                preset["context"],
+                "--namespace",
+                preset["namespace"],
+            ]
+            if forward is not None:
+                return kube_forward.start([*base, *args], client_environment(True), forward)
+            return self.command([*base, "--request-timeout=12s", *args], payload)
 
-    def start(self, entry, *, secrets=None):
+    def start(self, entry, *, secrets=None, verify=None):
         preset = entry["preset"]
-        if preset["backend"] == "compose":
-            check_fixed_ports(preset)
+        check_fixed_ports(preset)
+        if preset["backend"] == "k3s":
+            claims = [
+                u["pvc_mib"]
+                for u in preset["components"].values()
+                if u.get("pvc_policy") in ("temporary", "retain")
+                and not kube_volumes.find(self, entry, u["claim"])
+            ]
+            kube_guard.preflight(self, entry, claims, bool(secrets or preset.get("database")))
+            if entry.get("cleanup_identity"):
+                _, selected = kube_credentials(
+                    Path(preset["kubeconfig"]),
+                    preset["context"],
+                    preset["namespace"],
+                    preset["kubeconfig_hash"],
+                )
+                saved = {**entry["cleanup_identity"], "cluster": cluster_binding(selected)}
+                entry["resource_ids"] = {"cleanup": saved}
+                if remember := entry.get("record_objects"):
+                    remember(entry["resource_ids"])
+            if verify:
+                verify()
         for name, unit in preset["components"].items():
-            if unit.get("data_scope") == "project":
+            if preset["backend"] == "k3s" and unit.get("data"):
+                kube_volumes.ensure(self, entry, name, unit)
+            elif unit.get("data_scope") == "project":
                 root = Path(entry["root"])
                 target = volume_path(root, entry["profile"], entry["name"], name)
-                checked_directory(root, target, create=preset["backend"] == "compose")
-                if preset["backend"] == "k3s":
-                    require_ignored(root, target)
-                    self.check_project_pvc(entry, unit["claim"], target)
-        if entry["preset"]["backend"] == "compose":
-            if preset.get("database"):
-                workspace_databases.prepare(entry)
+                require_ignored(root, target)
+                checked_directory(root, target, create=True)
+        if verify:
+            verify()
+        if callable(secrets):
+            secrets = secrets()
+        if preset.get("database"):
+            secrets = workspace_databases.prepare(entry)
+        if verify and secrets:
+            verify()
+        if preset["backend"] == "compose":
             self.docker(entry, "up", "--detach", "--no-build", "--pull", "never", secrets=secrets)
         else:
-            self.kube(entry, "create", "-f", "-", payload=kubernetes_model(entry))
+            payload = kubernetes_model(entry, secrets)
+            kube_objects.create(self, entry, payload["items"], verify)
+            if preset.get("database"):
+                workspace_databases.check_target(self, entry)
 
-    def check_project_pvc(self, entry, claim, target):
+    def check_project_pvc(self, entry, claim, target, storage_mib=None):
         if not target.is_dir():
             raise ValueError("로컬 PV 경로를 프로젝트에 먼저 준비하세요.")
         pvc = json.loads(self.kube(entry, "get", "pvc", claim, "-o", "json"))
@@ -542,10 +730,17 @@ class Runtime:
             or volume.get("local", {}).get("path") != str(target)
             or volume.get("persistentVolumeReclaimPolicy") != "Retain"
             or pv["metadata"].get("deletionTimestamp")
+            or (
+                storage_mib is not None
+                and kube_resources.quantity(volume["capacity"]["storage"], "storage", upper=False)
+                != storage_mib
+            )
         ):
             raise ValueError("PVC는 이 프로젝트 경로의 Retain 로컬 PV에 연결해야 합니다.")
 
     def ports(self, entry):
+        if entry["preset"]["backend"] == "k3s":
+            return kube_forward.service(self, entry)
         ports = {}
         for name, unit in entry["preset"]["components"].items():
             if unit.get("host_port") == "auto":
@@ -588,6 +783,17 @@ class Runtime:
             ):
                 return "running"
             return "starting"
+        try:
+            state = self.cluster_state(entry)
+        except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+            kube_forward.stop(self, entry["id"])
+            raise
+        if state != "running":
+            kube_forward.stop(self, entry["id"])
+        return state
+
+    def cluster_state(self, entry):
+        preset = entry["preset"]
         kind = "job" if preset["kind"] == "job" else "deployment"
         found = json.loads(
             self.kube(entry, "get", kind, "-l", f"{LABEL}={entry['id']}", "-o", "json")
@@ -598,29 +804,90 @@ class Runtime:
             raise ValueError("Invalid Kubernetes state")
         if not found:
             return "missing"
+        expected = {
+            "jh-" + entry["id"] + "-" + key: unit.get("replicas", 1)
+            for key, unit in preset["components"].items()
+        }
+        if (
+            len(found) != len(expected)
+            or {obj["metadata"]["name"] for obj in found} != set(expected)
+            or any(obj["metadata"].get("deletionTimestamp") for obj in found)
+        ):
+            return "starting"
+        if entry.get("resource_ids") and any(
+            not kube_objects.matches(
+                entry["resource_ids"], "Job" if kind == "job" else "Deployment", item
+            )
+            for item in found
+        ):
+            return "failed"
+        try:
+            if preset.get("database"):
+                workspace_databases.check_target(self, entry)
+            elif kind == "deployment":
+                kube_objects.check_services(self, entry)
+        except (KubeConfigChanged, json.JSONDecodeError):
+            raise
+        except (ValueError, TypeError, KeyError):
+            return "failed"
         if kind == "job":
             for condition in found[0].get("status", {}).get("conditions", []):
                 if condition["status"] == "True" and condition["type"] in {"Complete", "Failed"}:
                     return "succeeded" if condition["type"] == "Complete" else "failed"
-            return "running" if found[0].get("status", {}).get("active") else "starting"
-        ready = len(found) == len(preset["components"]) and all(
-            obj.get("status", {}).get("availableReplicas", 0) == 1 for obj in found
+            if not found[0].get("status", {}).get("active"):
+                return "starting"
+            pods = json.loads(
+                self.kube(entry, "get", "pods", "-l", f"{LABEL}={entry['id']}", "-o", "json")
+            )["items"]
+            running = any(
+                pod.get("status", {}).get("phase") == "Running"
+                and not pod["metadata"].get("deletionTimestamp")
+                and any(
+                    r.get("uid") == found[0]["metadata"]["uid"] and r.get("controller")
+                    for r in pod["metadata"].get("ownerReferences", [])
+                )
+                for pod in pods
+            )
+            return "running" if running else "starting"
+        if any(not matching_controller(entry, obj) for obj in found):
+            return "failed"
+        ready = all(
+            obj["spec"].get("replicas", 1) == expected[obj["metadata"]["name"]]
+            and obj.get("status", {}).get("observedGeneration") == obj["metadata"]["generation"]
+            and all(
+                obj["status"].get(field, 0) == expected[obj["metadata"]["name"]]
+                for field in ("updatedReplicas", "readyReplicas", "availableReplicas")
+            )
+            for obj in found
         )
         return "running" if ready else "starting"
 
     def stop(self, entry):
         if entry["preset"]["backend"] == "compose":
             self.docker(entry, "down", "--timeout", "5")
-        else:
-            self.kube(
-                entry,
-                "delete",
-                "deployment,job,service",
-                "-l",
-                f"{LABEL}={entry['id']}",
-                "--ignore-not-found",
-                "--timeout=10s",
-            )
+            return
+        kube_forward.stop(self, entry["id"])
+        try:
+            self.stop_kubernetes(entry)
+        except KubeConfigChanged:
+            original = entry["preset"]
+            # The replacement digest is never persisted or used for launch, polling or logs.
+            entry["preset"] = cleanup_config(self, entry)
+            try:
+                self.stop_kubernetes(entry)
+            finally:
+                entry["preset"] = original
+
+    def stop_kubernetes(self, entry):
+        kube_objects.stop(self, entry)
+        cfg = entry["preset"]
+        for name, unit in cfg["components"].items():
+            if name in entry.get("preserved_controllers", ()):
+                continue
+            if unit.get("pvc_policy") == "temporary":
+                uid = entry.get("claim_ids", {}).get(unit["claim"])
+                if uid:
+                    kube_volumes.remove(self, entry, unit, expected_uid=uid)
 
     def logs(self, entry):
         if entry["preset"]["backend"] == "compose":

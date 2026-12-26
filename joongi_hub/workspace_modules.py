@@ -6,16 +6,16 @@ from joongi_hub.workspace import DEFAULTS, fail, shape
 MODULES = {
     "observability": (
         "상태 조회 시 현재 Hub의 RSS도 읽습니다. "
-        "Compose 작업의 CPU·메모리·디스크 I/O를 주기적으로 읽고 최근 7일치를 "
+        "Compose·k3s의 CPU와 메모리, Compose 디스크 I/O를 측정해 최근 7일치를 "
         "집계합니다. 로컬 저장·측정 비용이 듭니다. JVM 힙이나 개별 프로세스는 "
-        "측정하지 않고 컨테이너 구성 전체를 집계합니다."
+        "측정하지 않습니다. k3s에서는 Pod별 사용량도 봅니다."
     ),
     "infrastructure": (
-        "승인한 프로젝트끼리 Compose 서비스를 공유합니다. CPU·메모리·포트를 "
+        "승인한 프로젝트끼리 Compose 또는 k3s 서비스를 공유합니다. CPU·메모리·포트를 "
         "사용하며 데이터 접근 권한은 서비스에서 별도로 설정해야 합니다."
     ),
     "routing": (
-        "Compose 서비스에 자동으로 루프백 포트를 배정하고 .localhost 주소를 "
+        "Compose·k3s 서비스에 루프백 포트와 .localhost 주소를 "
         "제공합니다. 로컬의 다른 프로세스도 접속할 수 있습니다."
     ),
 }
@@ -24,6 +24,7 @@ CAPACITY = "hub_workspace_capacity"
 PLAN = "hub_module_propose"
 INSIGHTS = "hub_workspace_insights"
 LEASE = "hub_infra_lease"
+LEASE_FIELDS = "hub_infra_lease(action=acquire, service, revision). Return via action=release."
 TOOLS = (CAPACITY, PLAN, INSIGHTS, LEASE)
 
 
@@ -48,9 +49,13 @@ def catalog(workspace, project):
     yield descriptor(
         CAPACITY,
         (
-            "For managed container jobs, ports and presets. Local project setup uses "
-            "hub_project_setup. "
-            "When explaining monitoring always mention Compose totals, not JVM heap, "
+            "등록된 개발 환경 요청·시작은 이 도구부터 호출. "
+            "프로젝트 등록·첫 실행 비용·호스트 명령·키 등록에는 사용하지 마세요. "
+            "승인 ID를 확인할 때는 hub_environment status가 먼저입니다. "
+            "Check capacity once per turn for registered "
+            "dev environments, jobs, ports and shared DBs. "
+            "Check presets and pass the selected revision to hub_workspace_submit. "
+            "When explaining monitoring mention Compose totals and k3s pods, not JVM heap, "
             "storage cost and consent. "
             "Use next_tool and session_cleanup. Reports Hub RSS, not proof of a leak. "
             "First call for JVM sizing, monitoring, automatic ports or shared DB requests. "
@@ -91,7 +96,7 @@ def catalog(workspace, project):
             INSIGHTS,
             (
                 "Check memory_growth for sustained growth, not a confirmed leak. "
-                "Read measured Compose CPU, memory and disk I/O statistics, peak "
+                "Read Compose and k3s CPU, memory, per-pod health and Compose I/O, peak "
                 "and P95. Use before sizing a project preset. No samples means "
                 "unknown."
             ),
@@ -102,9 +107,11 @@ def catalog(workspace, project):
         yield descriptor(
             LEASE,
             (
-                "Lease approved service for managed stdio session or 30 minutes, or "
-                "release its lease. See shared_services in "
-                "hub_workspace_capacity and pass its revision. Credentials are not returned."
+                "공유 PostgreSQL·Valkey 등 기존 서비스 임대. "
+                "Direct lease: action=acquire, service, revision "
+                "from hub_workspace_capacity.shared_services. "
+                "Return via action=release. For DB use a "
+                "matching approved database_client preset. No raw credentials."
             ),
             "공용 인프라 PostgreSQL Redis Valkey 임대 반환",
             False,
@@ -117,7 +124,7 @@ def catalog(workspace, project):
         )
 
 
-def invoke(workspace, project, name, args):
+def invoke(workspace, project, name, args, *, actor=None):
     if name == PLAN:
         if "proposal_id" in args:
             shape(args, ("proposal_id",))
@@ -134,7 +141,7 @@ def invoke(workspace, project, name, args):
             project
             and args["enabled"]
             and module in ("routing", "observability")
-            and workspace_sessions.current.get()
+            and getattr(workspace_sessions.current.get(), "pure_stdio", False)
             and workspace.path.is_file()
         ):
             with workspace.db() as db:
@@ -162,7 +169,7 @@ def invoke(workspace, project, name, args):
         return result
     if name == LEASE:
         shape(args, ("service", "action", "revision"), ("service", "action"))
-        return workspace.lease(project, **args)
+        return workspace.lease(project, **args, actor=actor)
     shape(args, ())
     status = workspace_settings.request(workspace, project, {})
     policy = status["policy"]
@@ -197,6 +204,15 @@ def invoke(workspace, project, name, args):
             for j in jobs
             if j["finished"] is None
         ]
+        if any(
+            p.get("credential_delivery") or p.get("script_language") or p.get("database_client")
+            for p in status["presets"]
+        ):
+            status["submit_required"] = (
+                "For scripts, DB clients and credential_delivery always include preset, "
+                "revision and a fresh ASCII request_id you generate. Reuse on retry. "
+                "Session grant: submit now without permit. Specific approval: add permit."
+            )
         status["next_tool"] = (
             "hub_workspace_submit" if status["presets"] else "hub_workspace_configure"
         )
@@ -210,7 +226,13 @@ def invoke(workspace, project, name, args):
     )
     if project and policy.get("infrastructure"):
         status["shared_services"] = workspace.shared(project)
-    if policy.get("auto_modules") and status.get("presets") and workspace_sessions.current.get():
+        if status["shared_services"]:
+            status["lease_fields"] = LEASE_FIELDS
+    if (
+        policy.get("auto_modules")
+        and status.get("presets")
+        and getattr(workspace_sessions.current.get(), "pure_stdio", False)
+    ):
         status["auto_enable"] = ["routing", "observability"]
         status["activation"] = (
             "Delegated modules may use hub_module_propose. Other changes require review."

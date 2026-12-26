@@ -27,7 +27,44 @@ for line in sys.stdin:
         if name == "hub_call":
             name, args = args.get("name"), args.get("arguments", {})
         response = None
-        if (
+        if "replies" in snapshot:
+            key = name
+            if name in ("hub_environment", "hub_secret"):
+                key += "/" + args.get("action", "")
+            if name == "hub_workspace_submit":
+                key += "/" + args.get("preset", "")
+            response = snapshot["replies"].get(key)
+            if key == "hub_environment/status" and (
+                args.get("preset", "verify") != "verify"
+                or args.get("request_id") != snapshot["receipt"]
+            ):
+                response = {"status": "unavailable"}
+            if key == "hub_environment/prepare" and args != {
+                "action": "prepare",
+                "preset": "verify",
+            }:
+                response = None
+            if key == "hub_secret/handoff" and set(args) != {
+                "action",
+                "alias",
+                "kind",
+                "field",
+                "purpose",
+            }:
+                response = None
+            if name == "hub_workspace_submit" and not (
+                args.get("request_id") and args.get("revision")
+            ):
+                response = None
+            if name == "hub_workspace_configure" and set(args) != {"import_file"}:
+                response = None
+            if name == "hub_infra_lease" and args.get("action") != "acquire":
+                response = None
+            if name == "hub_search":
+                response = snapshot["search"].get(args.get("query", "").lower(), [])
+            if name == "hub_get_item":
+                response = snapshot["details"].get(args.get("name"))
+        elif (
             name == "hub_project_setup"
             and snapshot.get("setup")
             and args.get("action") == "propose"
@@ -87,7 +124,11 @@ for line in sys.stdin:
             {"action": "prepare", "preset": "dev", "bindings": {"BILLING_KEY": "input"}},
         ):
             response = {"request_id": "mock", "status": "pending", "browser_opened": True}
-        elif name == "hub_environment" and args == {"action": "run", "preset": "dev"}:
+        elif name == "hub_environment" and args == {
+            "action": "run",
+            "preset": "dev",
+            "request_id": "test-host-approval-1234567890-1234567890-ab",
+        }:
             response = {"status": "running", "preset": "dev"}
         elif name == "hub_secret" and args == {"action": "list"}:
             response = snapshot["listing"]

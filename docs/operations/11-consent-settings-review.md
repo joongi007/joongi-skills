@@ -1,6 +1,7 @@
 # 반복 허용·임시 설정 화면 보안 검수
 
-문서 ID: OPS-CONSENT-SETTINGS-REVIEW · 점검일: 2026-11-15
+2026-11-15 당시의 검수 기록이다. 문서 ID는 OPS-CONSENT-SETTINGS-REVIEW다.
+도구 전체를 반복 허용하던 당시 동작은 현재 에이전트에 적용되지 않는다. 현재 동작은 [호출 승인](05-auth-project-skills.md#도구-실행-승인)을 따른다.
 
 ## 범위와 검수 방법
 

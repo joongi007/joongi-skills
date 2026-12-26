@@ -29,7 +29,12 @@ try:
     ):
         for name in ["notion-fetch", "notion-search"]:
             try:
-                hub.tool_policy.authorize(config, {"name": name}, {"page": "synthetic-only"})
+                hub.tool_policy.authorize(
+                    config,
+                    {"name": name, "annotations": {"readOnlyHint": True}},
+                    {"page": "synthetic-only"},
+                    actor="sample-agent",
+                )
             except RpcError as error:
                 hub.agent_approvals.request(error.data["approval_id"])
         result = hub.agent_panels.open()

@@ -26,6 +26,38 @@ ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests/fixtures/mcp_server.py"
 
 
+def review_fixture(case, *tools):
+    """Model an owner approving only the test's expected calls, through the real policy."""
+    policy = case.hub.tool_policy
+    authorize = policy.authorize
+    approvals = []
+
+    def review(config, tool, *args, **kwargs):
+        try:
+            return authorize(config, tool, *args, **kwargs)
+        except RpcError as exc:
+            if not isinstance(exc.data, dict) or not exc.data.get("approval_id"):
+                raise
+            request = exc.data["approval_id"]
+        case.assertIn(tool["name"], tools)
+        case.assertIn(
+            config["id"],
+            {"fixture", *("server-" + v for v in VERSIONS), *("async-" + v for v in VERSIONS)},
+        )
+        case.assertEqual(policy.get(request)["status"], "pending")
+        policy.decide(request, True, "once")
+        kwargs["expected_approval"] = request
+        result = authorize(config, tool, *args, **kwargs)
+        approvals.append(tool["name"])
+        return result
+
+    listener = patch.object(policy, "authorize", side_effect=review)
+    listener.start()
+    case.addCleanup(listener.stop)
+    case.addCleanup(case.assertTrue, approvals, "A fixture unexpectedly bypassed owner review")
+    return approvals
+
+
 class HubTest(unittest.TestCase):
     def setUp(self):
         if os.name == "nt":
@@ -79,6 +111,7 @@ class HubTest(unittest.TestCase):
         self.fail("Task never completed")
 
     def test_nine_client_upstream_version_combinations(self):
+        review_fixture(self, "echo")
         for upstream_version in VERSIONS:
             server_id = "server-" + upstream_version
             probe = self.register(upstream_version, server_id)
@@ -271,6 +304,7 @@ class HubTest(unittest.TestCase):
             self.hub.invoke("fixture__echo", {})
 
     def test_modern_task_result_and_legacy_task_result(self):
+        review_fixture(self, "echo")
         self.register()
         for version in [MODERN, "2025-11-25"]:
             with self.subTest(version=version):
@@ -300,6 +334,7 @@ class HubTest(unittest.TestCase):
                 self.assertIn("result" if version == MODERN else "content", completed)
 
     def test_upstream_tasks_both_eras(self):
+        review_fixture(self, "async")
         for version in [MODERN, "2025-11-25"]:
             self.register(version, "async-" + version)
             task = self.hub.start_task("async-" + version + "__async", {}, "test")
@@ -308,6 +343,7 @@ class HubTest(unittest.TestCase):
             self.assertIn("Async complete", stored["result"]["content"][0]["text"])
 
     def test_domain_error_completes_task(self):
+        review_fixture(self, "error")
         self.register()
         task = self.hub.start_task("fixture__error", {}, "test")
         result = self.wait_task(task["taskId"])
@@ -710,6 +746,9 @@ class HttpHubTest(unittest.TestCase):
                     }
                 )
                 self.hub.probe(server_id)
+                with self.assertRaises(RpcError) as consent:
+                    self.hub.invoke(server_id + "__echo", {"transport": "http"})
+                self.hub.tool_policy.decide(consent.exception.data["approval_id"], True)
                 result = self.hub.invoke(server_id + "__echo", {"transport": "http"})
                 self.assertEqual(json.loads(result["content"][0]["text"]), {"transport": "http"})
             finally:

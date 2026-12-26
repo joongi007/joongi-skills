@@ -103,6 +103,7 @@ class CatalogBoundaries(unittest.TestCase):
             self.hub.catalog_item("tool", "fixture__private_form")
         with self.assertRaises(RpcError):
             self.hub.invoke("hub_call", {"name": "fixture__private_form", "arguments": {}})
+        hub_fixtures.review_fixture(self, "private_form")
         result = self.hub.rpc(
             modern("tools/call", {"name": "fixture__private_form", "arguments": {}}), {}
         )

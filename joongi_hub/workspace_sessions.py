@@ -1,4 +1,4 @@
-"""Lease only work acquired by a local stdio process. The worker reaps crashed clients."""
+"""Track leases held by individual stdio and HTTP connections. The worker reaps crashed clients."""
 
 import json
 import sqlite3
@@ -12,14 +12,25 @@ TTL = 120
 
 
 class Session:
-    def __init__(self, workspace):
+    def __init__(self, workspace, *, pure_stdio=False, remote=False):
+        self.remote = remote
+        self.last_request = time.time()
+        self.pure_stdio = pure_stdio
         self.workspace = workspace
         self.id = uuid.uuid4().hex
         self.done = threading.Event()
         self.thread = None
         self.lock = threading.Lock()
 
+    def touch(self):
+        self.last_request = time.time()
+        # The worker can reap a lease between a ping and the next 30-second heartbeat.
+        if self.remote and self.thread is not None and not self.done.is_set():
+            self.refresh(False)
+
     def activate(self):
+        # Called inside the transaction that assigns this lease.
+        self.last_request = time.time()
         with self.lock:
             if self.done.is_set():
                 from joongi_hub.workspace import fail
@@ -48,10 +59,11 @@ class Session:
                     changed = False
                     for who, until in list(holders.items()):
                         if who.endswith(":" + self.id):
-                            if release or until <= now:
+                            deadline = (self.last_request if self.remote else now) + TTL
+                            if release or min(until, deadline) <= now:
                                 del holders[who]
                             else:
-                                holders[who] = expires(row, now + TTL)
+                                holders[who] = expires(row, deadline)
                             changed = True
                             active = True
                     if changed:
@@ -103,9 +115,13 @@ def attach(workspace, db, row, project, policy, new=False, task_id=None):
     spec = json.loads(row["config"])
     if row["finished"]:
         return
+    session = current.get()
+    if new and session:
+        workspace.save(db, "start:" + row["id"], session.id)
     who = project["id"]
     if not spec.get("keep_running") and (new or holders is not None):
-        who = holder(policy, project, holders)
+        guarded = any(k in spec for k in ("_env_ref", "_script_digest", "database_client"))
+        who = holder({**policy, "agent_sessions": True} if guarded else policy, project, holders)
     tasks_key = "owner:" + row["id"]
     if ":" not in who:
         if holders is not None:

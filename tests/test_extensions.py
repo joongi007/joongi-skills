@@ -138,6 +138,7 @@ class TaskExtensions(unittest.TestCase):
         self.assertEqual(response["error"]["code"], -32602)
 
     def test_interactive_task_update_and_result(self):
+        reviewed = fixtures.review_fixture(self, "ask")
         fixtures.HubTest.register(self)
         result = fixtures.HubTest.call(
             self,
@@ -177,6 +178,7 @@ class TaskExtensions(unittest.TestCase):
         task = fixtures.HubTest.wait_task(self, task_id)
         self.assertEqual(task["status"], "completed")
         self.assertIn("Joongi", task["result"]["content"][0]["text"])
+        self.assertEqual(reviewed, ["ask", "ask"])
 
     def test_modern_cancel_returns_empty_ack(self):
         task = self.hub.tasks.create("pending", "test")
@@ -191,6 +193,7 @@ class TaskExtensions(unittest.TestCase):
         self.assertEqual(self.hub.tasks.get(task["taskId"])["status"], "cancelled")
 
     def test_synchronous_multi_round_trip_preserves_opaque_request_state(self):
+        reviewed = fixtures.review_fixture(self, "confirm")
         fixtures.HubTest.register(self)
         initial = fixtures.HubTest.call(
             self,
@@ -210,8 +213,10 @@ class TaskExtensions(unittest.TestCase):
             },
         )
         self.assertEqual(final["content"][0]["text"], "Confirmed True")
+        self.assertEqual(reviewed, ["confirm", "confirm"])
 
     def test_input_before_remote_task_creation_is_exposed_through_local_task(self):
+        reviewed = fixtures.review_fixture(self, "confirm")
         fixtures.HubTest.register(self)
         task = self.hub.start_task("fixture__confirm", {}, "test")
         deadline = time.monotonic() + 5
@@ -229,6 +234,7 @@ class TaskExtensions(unittest.TestCase):
         final = fixtures.HubTest.wait_task(self, task["taskId"])
         self.assertEqual(final["status"], "completed")
         self.assertEqual(final["result"]["content"][0]["text"], "Confirmed True")
+        self.assertEqual(reviewed, ["confirm", "confirm"])
 
 
 class AppExtensions(unittest.TestCase):
@@ -262,6 +268,7 @@ class AppExtensions(unittest.TestCase):
         self.assertEqual(self.hub.tasks.list(), [])
 
     def test_app_task_lifecycle_and_view_ownership(self):
+        fixtures.review_fixture(self, "delay")
         view = self.apps.prepare("fixture", "app")["token"]
         other = self.apps.prepare("fixture", "app")["token"]
         created = self.apps.request(
@@ -317,6 +324,7 @@ class AppExtensions(unittest.TestCase):
         self.assertIn("app-echo", session["html"])
 
     def test_original_tool_calls_scoped_to_own_server_even_with_collisions(self):
+        fixtures.review_fixture(self, "echo")
         fixtures.HubTest.register(self, server_id="other")
         view = self.apps.prepare("fixture", "app")
         result = self.apps.request(

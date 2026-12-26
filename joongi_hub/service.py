@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import re
+import secrets
 import threading
 import time
 from contextlib import contextmanager, nullcontext
@@ -14,10 +15,12 @@ from pathlib import Path
 from joongi_hub import (
     __version__,
     environment,
+    execution,
     project_setup,
     secret_manager,
     updates,
     workspace_modules,
+    workspace_sessions,
     workspace_settings,
 )
 from joongi_hub.agent_connections import AgentConnections
@@ -108,48 +111,76 @@ TOOL_SEARCH_ALIASES = {
     "hub_auth_poll": ("로그인 결과 확인",),
 }
 
-SETUP_ROUTE = "Project setup (프로젝트 등록·첫 실행·비용 확인): use only hub_project_setup. "
+ROUTES = (
+    "격리 앱 반복 허용·승인 ID 없음 → hub_workspace_capacity({}) 다음 hub_workspace_submit. "
+    "Skip status and permit for a session grant.\n"
+    "실제 격리 앱 승인 ID가 주어진 경우만 → hub_environment(action=status,request_id)부터 호출. "
+    "Never quote the ID. No capacity check before approval status.\n"
+    "공유 DB 임대는 hub_workspace_capacity({}) → "
+    "hub_infra_lease(action=acquire,service,revision)만 직접 호출.\n"
+    "등록된 개발 환경·Compose/k3s 검사·포트는 로컬 실행 작업입니다. "
+    "For registered dev environments and jobs without receipts, skip search and server lists. "
+    "call hub_workspace_capacity({}) directly once. Only to start, then "
+    "hub_workspace_submit(preset,revision,request_id). Follow returned approval instructions.\n"
+    "키 등록 여부·프로젝트 키 입력 (key inventory or registration): hub_secret only, "
+    "even for a project variable. Skip environment inspection.\n"
+    "승인한 호스트 실행 (host launch with approval ID): only hub_environment(action=run, "
+    "preset,request_id) once. No capacity check. Use hub_environment for saved commands and .env.\n"
+)
+SETUP_ROUTE = (
+    "새 폴더 등록·첫 실행·첫 실행 비용 (new projects): use only hub_project_setup. "
+    "No capacity check.\n"
+)
 COMPACT_ROUTE = (
-    "Project setup (프로젝트 등록·첫 실행·비용 확인): use only hub_call. "
-    'Set name="hub_project_setup" and put setup fields directly inside arguments. '
-    "Never call hub_project_setup directly or nest hub_call. "
+    '새 폴더 등록·첫 실행·첫 실행 비용에만 use only hub_call(name="hub_project_setup", '
+    "arguments={...}). Setup actions: propose, status or stop. No capacity check. "
+    "Never call hub_project_setup directly or nest hub_call.\n"
 )
 HUB_INSTRUCTIONS = (
-    "Setup fields: action=propose once, root=current absolute folder, intent=one keyword. "
-    'Launch requested (even with cost and registration): intent="run". '
+    "Only for 프로젝트 등록·첫 실행·비용 확인: action=propose "
+    "once, root=current absolute folder, intent=one keyword. "
+    'First launch (even with cost and registration): intent="run". '
     'Register only: intent="register" (omit script, bindings and estimate). '
     'Inspect only: intent="preview". Never put prose in intent. '
     "Include bindings={VAR:'hub://global/alias/key'} for named keys or {VAR:'input'} "
     "for owner entry, estimate={currency:'KRW' or 'USD',per_call:number,calls:integer} "
     "only given both rate and count. One owner review includes cost before launch. "
     "Follow next_call once if present. Never repeat propose or show request_id. "
-    "After approval use action=status with the original request_id. For stop use it too. "
+    "If still pending, after owner approval use action=status with the original request_id. "
+    "Use it for stop too. Do not poll a finished result. "
     "Report only the latest result, replacing earlier pending. "
     "Keys apply once. Running does not mean server ready. "
+    "On pending, paused or denied do not retry or use another tool/shell for the blocked step. "
+    "Finish independent work. Later check the ORIGINAL status. Unknown outcome: never replay. "
     "For Hub updates use hub_update (compact: search exact name). Check only: check once. "
     "Explicit update: request once. Report pending as awaiting owner approval. No shell. "
     "No chat secrets or file reads. For key inventory, expiry or rotation call "
     "hub_secret({action:'list'}) "
     "exactly once total for ALL kinds. Omit alias and kind. Off means unknown. Stop there "
-    "unless asked for owner input, then request once with action=request, alias and kind. "
+    "unless asked for app key input, then request once with action=request, alias and kind. "
+    "에이전트가 원문을 직접 받는 승인 요청은 "
+    "hub_secret(action=handoff, alias, kind, field, purpose)만 사용. "
+    "Only on explicit request, new manual entry. For api_key use field=key. "
+    "Never add lifetime or auto-receive. No vault export. "
     "Named project credential registration: hub_secret only, mode=project, env maps "
-    "variable to field. Existing project presets or .env: use hub_environment. "
+    "variable to field. "
     "For shared keys propose bindings {VAR:'hub://global/alias/key'} on that project. "
     "Only if asked, ?fallback=dotenv uses .env when the alias was absent at approval. "
     "Reapprove key changes. dotenv-live rereads .env. Local code and children can read "
     "keys without sandboxing or full source checks. "
     "hub_environment only: inspect once for names. For owner input prepare once, wait at "
-    "pending. Use the SAME "
-    "preset and request_id for approval status and run. Only run on explicit launch. "
-    "Run without request_id only for an auto-approved preset with no new request. "
-    "After run, use preset alone for process status or stop. "
+    "pending. Approval status uses request_id. Host run uses preset plus request_id. "
+    "Only run on explicit launch. "
+    "Host launches always need approval. For unattended work use an approved workspace "
+    "or a scoped check. Never hand plaintext to the agent for app use. "
+    "After run use preset for process status/stop, plus control if returned. "
     "For MCP provider login use hub_auth_start. "
     "For 'check my Hub', docs or notes, search local skills first (kind=local_skill). "
     "For docs vs notes, use hub_read_skill(name='engineering-playbook', "
     "path='references/documentation-testing.md') when available. "
     "Notes does not imply Notion. Docs, issues, schedules, mail, files, design, "
     "graphs and tabs are topics, not permission to use any provider. "
-    "Use hub_list_servers to check registration. "
+    "Use hub_list_servers only for MCP server registration. "
     "For external data use the source specified by the user or clear context. "
     "If the source is ambiguous, ask before connecting, "
     "requesting approval or sending project terms to external services. "
@@ -173,15 +204,29 @@ HUB_INSTRUCTIONS = (
     "Do not infer Hub permissions from a client auto mode. "
     "Propose workspace setup with hub_workspace_configure. Only the user can apply it. "
     "Ask before changing project instructions. Open hub_open_settings when requested. "
-    "If approval_required is returned, the tool is still pending. Check hub_approval_status "
-    "and retry a synchronous request only once approved. A task resumes automatically; "
-    "poll tasks/get with the original taskId. Never resubmit it. "
+    "For external tools with approval_id, check hub_approval_status. Retry a synchronous "
+    "call only once approved. Poll tasks/get with the original taskId. Never resubmit it. "
+    "If tasks/update requires consent, retry only that same update after approval. "
     "Wait for upstream results before making dependent calls."
 )
 WORKSPACE_INSTRUCTIONS = (
-    " For Compose/k3s requests first call hub_workspace_capacity. To use a service, "
-    "hub_workspace_submit the approved preset even for reuse. Poll by id. "
-    "Use returned endpoints, never guess ports or start another runtime."
+    "격리 앱(Compose/k3s) 실행 순서 · Isolated jobs:\n"
+    "1. 승인 ID가 없으면 2번부터. 있으면 "
+    'hub_environment({"action":"status","request_id":"<승인 ID>"}). '
+    "Omit preset. Use user_message for the outcome when present. "
+    "hub_approval_status is ONLY for external MCP calls. Never print any receipt.\n"
+    "2. 격리 앱을 실행할 때 hub_workspace_capacity({})로 revision을 "
+    "한 번만 조회. 같은 턴에 이미 조회했다면 재사용. "
+    "Use active for URLs, shared_services for DBs.\n"
+    "3. hub_workspace_submit(preset,revision,request_id=new ASCII job ID). "
+    "For a specific approval add permit=approval ID. Omit permit for session reuse. "
+    "Retry with identical fields. Use script only with script_language and no secrets. "
+    "If credential_scope, send exactly the returned next_tool and arguments once. "
+    "Hold and continue independent work.\n"
+    "Use shared_services for lease fields. "
+    "Preview YAML: hub_workspace_configure with ONLY "
+    '{"import_file":{"format":"compose|kubernetes|helm","path":"relative path"}}. '
+    "No mode or change. Never launch outside Hub. "
 )
 CONTEXT_INSTRUCTIONS = (
     " Use hub_context_search and hub_context_read when the task needs missing context "
@@ -350,6 +395,7 @@ class Hub:
 
         self.agent_panels = root_hub.agent_panels if root_hub else AgentPanels(self)
         self.clients = {}
+        self.connection_bindings = {}
         self.health = {}
         self.lock = threading.RLock()
         self.task_slots = threading.BoundedSemaphore(8)
@@ -360,6 +406,8 @@ class Hub:
         self.answered_inputs = {}
         self.input_locks = {}
         self.input_calls = {}
+        self.review_inputs = {}
+        self.actor_sessions = {}
         self.closing = False
         self.skill_manager = SkillManager(self)
         self.updates = root_hub.updates if root_hub else updates.Updates(self)
@@ -385,6 +433,7 @@ class Hub:
 
     def disconnect(self, server_id):
         with self.lock:
+            self.connection_bindings.pop(server_id, None)
             client = self.clients.pop(server_id, None)
             if client:
                 client.close()
@@ -462,8 +511,25 @@ class Hub:
                 root.profile_hubs[profile] = child
             return child
 
+    def close_session(self, owner):
+        for task in self.tasks.list(owner):
+            if task["taskId"] in self.cancelled:
+                try:
+                    self.cancel_task(task["taskId"], owner)
+                except RpcError:
+                    pass
+        session = self.actor_sessions.pop(owner, None)
+        if session:
+            session.close()
+        self.project_setup.close(owner)
+        self.environments.close(owner)
+        self.secret_manager.close(owner)
+        self.tool_policy.disconnect(owner)
+
     def close(self):
         self.closing = True
+        for owner in list(self.actor_sessions):
+            self.close_session(owner)
         self.project_setup.close()
         self.environments.close()
         self.secret_manager.close()
@@ -870,7 +936,18 @@ class Hub:
 
     def session_instructions(self):
         compact = self.catalog_preferences.get()["exposure"] == "compact"
-        instructions = (COMPACT_ROUTE if compact else SETUP_ROUTE) + HUB_INSTRUCTIONS
+        instructions = (
+            (COMPACT_ROUTE if compact else SETUP_ROUTE)
+            + ROUTES
+            + (
+                "Use listed tools directly. For hidden tools such as hub_secret "
+                "and hub_environment call hub_call(name,arguments) with known inputs. "
+                if compact
+                else ""
+            )
+            + (WORKSPACE_INSTRUCTIONS if self.workspace.enabled(self.project) else "")
+            + HUB_INSTRUCTIONS
+        )
         try:
             info = self.updates.read()
             if info.get("mode") == "notify" and info.get("status") == "available":
@@ -884,8 +961,6 @@ class Hub:
                 ' For other hidden actions use hub_search(kind="tool", '
                 'query=exact name, detail="full") then hub_call(name, arguments).'
             )
-        if self.workspace.enabled(self.project):
-            instructions += WORKSPACE_INSTRUCTIONS
         if self.context_shares.received(self.project):
             instructions += CONTEXT_INSTRUCTIONS
         return instructions
@@ -1302,8 +1377,9 @@ class Hub:
                 "name": "hub_list_servers",
                 "annotations": {"readOnlyHint": True},
                 "description": (
-                    "Check whether a service such as Notion is registered or connected. "
-                    "No login or connection is started."
+                    "MCP servers only. Check whether a service such as Notion is registered "
+                    "or connected. No login or connection is started. For local services and "
+                    "Compose/k3s presets use hub_workspace_capacity."
                 ),
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             },
@@ -1448,7 +1524,8 @@ class Hub:
         for name, description in (
             (
                 "hub_approval_request",
-                "Confirm the source before opening browser review for a pending approval_id. "
+                "External tool calls only. Confirm the source before "
+                "opening browser review for a pending approval_id. "
                 "Only a local stdio connection can open it. Never approves a call itself. "
                 "Ask the user to review the browser, then hub_approval_status; "
                 "retry a synchronous call only after approved. "
@@ -1456,7 +1533,9 @@ class Hub:
             ),
             (
                 "hub_approval_status",
-                "Check pending/approved/denied/unavailable call consent. "
+                "외부 도구 호출 승인 전용. 격리 앱 실행 승인은 hub_environment(action=status). "
+                "External MCP only (40-character approval_id). "
+                "Never print receipts. "
                 "Use wait_seconds=20 to wait for the user decision without repeated polling. "
                 "No approval capability is returned. Do not retry a denied call.",
             ),
@@ -1715,7 +1794,19 @@ class Hub:
     def connection_epoch(self, client):
         return self.auth.consent_epoch(client.config), getattr(client, "transport", None)
 
+    def authorization_target(self, client, transport):
+        # A reconnect cannot inherit a previous process's or project's approvals.
+        key = client.config["id"]
+        with self.lock:
+            active = self.connection_bindings.get(key)
+            if not active or active[0] is not client or active[1] is not transport:
+                active = (client, transport, secrets.token_hex(16))
+                self.connection_bindings[key] = active
+        return (execution.binding(self), active[2])
+
     def bound_request(self, client, connection, method, params):
+        if method in ("tools/call", "tasks/update"):
+            execution.allowed(self.state_dir)
         epoch, transport = connection
         if (
             self.client(client.config["id"]) is not client
@@ -1739,6 +1830,7 @@ class Hub:
         app_call=False,
         expected_approval=None,
         expected_connection=None,
+        actor=None,
     ):
         started = time.monotonic()
         outcome = "success"
@@ -1754,6 +1846,7 @@ class Hub:
                 app_call,
                 expected_approval,
                 expected_connection,
+                actor,
             )
         except Exception as exc:
             outcome = "approval_required" if getattr(exc, "consent_required", False) else "error"
@@ -1783,12 +1876,51 @@ class Hub:
         app_call=False,
         expected_approval=None,
         expected_connection=None,
+        actor=None,
     ):
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise RpcError(-32602, "Tool name and arguments must be a string and object")
+        if actor == "http-local" and name in (
+            workspace_modules.LEASE,
+            WORKSPACE_TOOLS[1],
+            WORKSPACE_TOOLS[2],
+        ):
+            raise RpcError(
+                -32043,
+                "작업 실행·중지·임대에는 요청자를 구분할 수 있는 연결이 필요합니다.",
+                execution.connection_required(),
+            )
+        if (name in workspace_modules.TOOLS or name in WORKSPACE_TOOLS) and (
+            execution.session(actor) and not workspace_sessions.current.get()
+        ):
+            with self.lock:
+                session = self.actor_sessions.setdefault(
+                    actor, workspace_sessions.Session(self.workspace, remote=True)
+                )
+            token = workspace_sessions.current.set(session)
+            try:
+                return self._invoke(
+                    name,
+                    arguments,
+                    cancel_event,
+                    local_task_id,
+                    input_responses,
+                    request_state,
+                    local_owner,
+                    app_call,
+                    expected_approval,
+                    expected_connection,
+                    actor,
+                )
+            finally:
+                workspace_sessions.current.reset(token)
         if name in workspace_modules.TOOLS:
+            if name == workspace_modules.PLAN or (
+                name == workspace_modules.LEASE and arguments.get("action") != "release"
+            ):
+                execution.allowed(self.state_dir)
             return text_result(
-                workspace_modules.invoke(self.workspace, self.project, name, arguments)
+                workspace_modules.invoke(self.workspace, self.project, name, arguments, actor=actor)
             )
         if name == workspace_settings.TOOL:
             return text_result(workspace_settings.request(self.workspace, self.project, arguments))
@@ -1799,6 +1931,7 @@ class Hub:
                     name,
                     arguments,
                     task_id=local_task_id,
+                    actor=actor,
                     active=self.task_active if local_task_id else None,
                 )
             )
@@ -1839,6 +1972,10 @@ class Hub:
                 self.usage_stats.snapshot(enabled=self.catalog_preferences.get()["usage_enabled"])
             )
         if name == "hub_open_settings":
+            if not execution.interactive(self):
+                return text_result(
+                    {"status": "deferred", "browser_opened": False, "next": execution.HOLD}
+                )
             if not local_owner:
                 raise RpcError(-32043, "설정 창은 로컬 stdio 연결에서만 열 수 있습니다.")
             if set(arguments) - {"mode", "view"}:
@@ -1851,6 +1988,10 @@ class Hub:
             if "approval_id" not in arguments or set(arguments) - allowed:
                 raise RpcError(-32602, "승인 조회 필드를 확인하세요.")
             if name == "hub_approval_request":
+                if not execution.interactive(self):
+                    return text_result(
+                        {"status": "pending", "browser_opened": False, "next": execution.HOLD}
+                    )
                 if not local_owner:
                     raise RpcError(
                         -32043,
@@ -1868,6 +2009,10 @@ class Hub:
         if name == "hub_skills_apply":
             return text_result(self.skill_manager.apply(arguments.get("plan_id")))
         if name == "hub_auth_start":
+            if not execution.interactive(self):
+                return text_result(
+                    {"status": "owner_required", "reason": "login", "next": execution.HOLD}
+                )
             if set(arguments) != {"server"}:
                 raise RpcError(-32602, "로그인 시작에는 server만 지정하세요.")
             return text_result(self.agent_logins.start(arguments["server"]))
@@ -1921,6 +2066,7 @@ class Hub:
         if name == "hub_read_resource":
             return text_result(self.read_resource(arguments.get("uri", "")))
         if name == "hub_connect":
+            execution.allowed(self.state_dir)
             connected = self.probe(arguments.get("server"))
             return text_result(
                 {
@@ -1950,6 +2096,7 @@ class Hub:
                 app_call,
                 expected_approval,
                 expected_connection,
+                actor,
             )
         if "__" not in name:
             matches = self.alias_matches(name)
@@ -1966,8 +2113,10 @@ class Hub:
                 app_call,
                 expected_approval,
                 expected_connection,
+                actor,
             )
         server_id, tool_name = name.split("__", 1)
+        execution.allowed(self.state_dir)
         client = self.client(server_id)
         self.check_connection(client, expected_connection)
         previous = self.task_bindings.get(local_task_id)
@@ -2011,8 +2160,10 @@ class Hub:
                 arguments,
                 {"inputResponses": input_responses, "requestState": request_state},
                 auth_epoch=consent_epoch,
+                target=self.authorization_target(client, transport) if actor is not None else None,
                 task_id=local_task_id,
                 expected_approval=expected_approval,
+                actor=actor,
             )
         except RpcError as exc:
             self.approval_error(exc, local_owner, local_task_id)
@@ -2072,6 +2223,32 @@ class Hub:
                     time.sleep(0.1)
                 self.tasks.update(local_task_id, status="working", inputRequests={})
                 self.ensure_task_active(local_task_id)
+                execution.allowed(self.state_dir)
+                follow_up = {
+                    "inputResponses": params.get("inputResponses"),
+                    "requestState": params.get("requestState"),
+                }
+                if not requests and not params.get("requestState"):
+                    raise RpcError(
+                        -32021, "No upstream input or continuation state. Check the original task."
+                    )
+                try:
+                    self.tool_policy.authorize(
+                        client.config,
+                        tool,
+                        arguments,
+                        follow_up,
+                        auth_epoch=consent_epoch,
+                        target=self.authorization_target(client, transport)
+                        if actor is not None
+                        else None,
+                        task_id=local_task_id,
+                        actor=actor,
+                    )
+                except RpcError as exc:
+                    self.review_inputs[local_task_id] = follow_up
+                    self.approval_error(exc, local_owner, local_task_id)
+                    raise
                 result = self.bound_request(client, connection, "tools/call", params)
             finally:
                 self.input_calls.pop(local_task_id, None)
@@ -2080,7 +2257,15 @@ class Hub:
             remote_id = remote["taskId"]
             remote_active = True
             if local_task_id:
-                self.remote_tasks[local_task_id] = (client, remote_id, connection)
+                self.remote_tasks[local_task_id] = (
+                    client,
+                    remote_id,
+                    connection,
+                    tool,
+                    arguments,
+                    actor,
+                    local_owner,
+                )
                 self.input_locks[local_task_id] = threading.Lock()
                 self.answered_inputs[local_task_id] = set()
             deadline = time.monotonic() + 3600
@@ -2169,6 +2354,9 @@ class Hub:
             "next_tool": "hub_approval_request",
             "arguments": {"approval_id": exc.data["approval_id"]},
         }
+        if not execution.interactive(self):
+            local_owner = False
+            data["deferred"] = True
         if local_owner:
             try:
                 data.update(self.agent_approvals.request(exc.data["approval_id"]))
@@ -2192,6 +2380,10 @@ class Hub:
                     "같은 도구를 다시 호출하지 말고 원래 taskId로 tasks/get을 조회하세요."
                 ),
             )
+        if data.get("deferred"):
+            data["instructions"] = execution.HOLD
+            if not task_id:
+                data["arguments"]["wait_seconds"] = 0
         data["status"] = "approval_required"
         data["execution"] = "not_started"
         exc.consent_required = True
@@ -2220,6 +2412,7 @@ class Hub:
         if not isinstance(target, str) or target == "hub_call":
             raise RpcError(-32602, "Invalid nested tool call")
         if "__" in target:
+            execution.allowed(self.state_dir)
             identity, original = target.split("__", 1)
             client = self.client(identity)
             client.connect()
@@ -2264,6 +2457,9 @@ class Hub:
         app_call=False,
         expected_connection=None,
     ):
+        target = arguments.get("name") if name == "hub_call" else name
+        if isinstance(target, str) and not target.startswith("hub_"):
+            execution.allowed(self.state_dir)
         if self.closing:
             raise RpcError(-32000, "Hub is shutting down")
         if not self.task_slots.acquire(blocking=False):
@@ -2284,20 +2480,23 @@ class Hub:
         self.cancelled[task["taskId"]] = event
 
         def work():
+            holding_slot = True
             approval_id = None
             try:
                 while not event.is_set() and self.task_active(task["taskId"]):
                     try:
+                        resumed = self.review_inputs.get(task["taskId"], {})
                         result = self.invoke(
                             name,
                             arguments,
                             event,
                             task["taskId"],
                             local_owner=local_owner,
-                            input_responses=input_responses,
-                            request_state=request_state,
+                            input_responses=resumed.get("inputResponses", input_responses),
+                            request_state=resumed.get("requestState", request_state),
                             app_call=app_call,
                             expected_approval=approval_id,
+                            actor=None if owner == "ui" else owner,
                         )
                         self.tasks.update(task["taskId"], status="completed", result=result)
                         return
@@ -2311,6 +2510,8 @@ class Hub:
                             statusMessage="사용자 승인 대기 · 승인함에서 요청을 검토하세요.",
                             _meta={"joongi-hub/approval-wait": exc.data},
                         )
+                        self.task_slots.release()
+                        holding_slot = False
                         while not event.is_set() and self.task_active(task["taskId"]):
                             state = self.agent_approvals.wait_status(approval_id, 0.25)
                             if state["status"] != "pending":
@@ -2325,6 +2526,12 @@ class Hub:
                                 _meta={},
                             )
                             return
+                        while not event.is_set() and self.task_active(task["taskId"]):
+                            if self.task_slots.acquire(timeout=0.25):
+                                holding_slot = True
+                                break
+                        if not holding_slot:
+                            break
                         self.tasks.update(
                             task["taskId"],
                             status="working",
@@ -2342,7 +2549,9 @@ class Hub:
             finally:
                 self.cancelled.pop(task["taskId"], None)
                 self.task_bindings.pop(task["taskId"], None)
-                self.task_slots.release()
+                self.review_inputs.pop(task["taskId"], None)
+                if holding_slot:
+                    self.task_slots.release()
                 self.tool_policy.withdraw_task(task["taskId"])
                 with self.lock:
                     self.task_threads.discard(threading.current_thread())
@@ -2421,9 +2630,39 @@ class Hub:
             remote = self.remote_tasks.get(task_id)
             if not remote:
                 raise RpcError(-32000, "Task input connection is unavailable")
-            client, remote_id, epoch = remote
+            client, remote_id, epoch, tool, arguments, actor, local = remote
             if client.version != MODERN:
                 raise RpcError(-32602, "Interactive task input requires the 2026 protocol")
+            self.ensure_task_active(task_id)
+            execution.allowed(self.state_dir)
+            expected = self.task_bindings.get(task_id)
+            if not expected or not any(
+                json.dumps(t, sort_keys=True) == expected[4] for t in client.tools
+            ):
+                raise RpcError(-32040, "입력 대기 중 연결 도구가 변경됐습니다.")
+            try:
+                self.tool_policy.authorize(
+                    client.config,
+                    tool,
+                    arguments,
+                    {"inputResponses": accepted, "remote_task": remote_id},
+                    auth_epoch=epoch[0],
+                    target=self.authorization_target(client, epoch[1])
+                    if actor is not None
+                    else None,
+                    task_id=task_id,
+                    actor=actor,
+                )
+            except RpcError as exc:
+                self.approval_error(exc, local)
+                if getattr(exc, "consent_required", False):
+                    exc.data.update(
+                        next_method="tasks/update",
+                        taskId=task_id,
+                        instructions="After approval resend only tasks/update with the same inputs "
+                        "and taskId. Never resubmit tools/call. Finish independent work.",
+                    )
+                raise
             self.ensure_task_active(task_id)
             self.bound_request(
                 client, epoch, "tasks/update", {"taskId": remote_id, "inputResponses": accepted}
@@ -2562,6 +2801,7 @@ class Hub:
         return client
 
     def remote_read(self, server_id, original, method):
+        execution.allowed(self.state_dir)
         options = {
             "directory": method == "resources/directory/read",
             "skill": method == "skills/get",
@@ -2758,6 +2998,8 @@ class Hub:
                     raise RpcError(-32602, "Client extensions must be an object")
                 owner = context.get("owner", "local")
                 task_owner = context.get("task_owner", owner)
+                if session := self.actor_sessions.get(owner):
+                    session.touch()
                 if method == "server/discover":
                     result = {
                         "supportedVersions": VERSIONS,
@@ -2866,6 +3108,11 @@ class Hub:
                         and TASK_EXTENSION in extensions
                         and (name == "hub_call" or "__" in name)
                     ) or (not modern and "task" in params)
+                    if as_task and owner == "http-local":
+                        raise RpcError(
+                            -32043,
+                            "Task에는 전용 X-Joongi-Connection 또는 초기화한 세션을 사용하세요.",
+                        )
                     special = (
                         secret_manager.TOOL,
                         environment.TOOL,
@@ -2931,6 +3178,7 @@ class Hub:
                             and (not context.get("consent_in_host", False) or owner_action),
                             app_call=app_call,
                             expected_approval=expected_approval,
+                            actor=owner,
                         )
                         if not modern and result.get("resultType") == "input_required":
                             raise RpcError(-32021, "Run as a task to provide interactive input")
@@ -2970,6 +3218,7 @@ class Hub:
                 elif method == "prompts/list":
                     result = {"prompts": self.prompts()}
                 elif method == "prompts/get":
+                    execution.allowed(self.state_dir)
                     server_id, separator, name = params.get("name", "").partition("__")
                     if not separator:
                         raise RpcError(-32602, "Use a server__prompt name")

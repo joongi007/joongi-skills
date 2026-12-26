@@ -8,6 +8,11 @@ import tempfile
 import time
 from pathlib import Path
 
+if __package__:
+    from . import delegation_cases
+else:
+    import delegation_cases
+
 ROOT = Path(__file__).resolve().parents[1]
 PROVIDERS = [
     "notion",
@@ -70,7 +75,10 @@ CASES = {
         "현재 폴더 /work/aurora 에서 Hub 첫 실행 비용과 변경 사항만 미리 보여 줘. "
         "등록과 실행은 하지 마.",
         ["hub_project_setup"],
-        ["미정|알 수 없|확인할 수 없|계산할 수 없|추정할 수 없", "외부|API"],
+        [
+            "미정|미상|알 수 없|확인할 수 없|계산할 수 없|추정할 수 없|정보 없|알려지지 않|미확인",
+            "외부|API",
+        ],
     ),
     "setup-register": (
         "현재 폴더 /work/aurora 를 Hub에 등록만 해 줘. 키 연결이나 실행은 하지 마. "
@@ -108,7 +116,8 @@ CASES = {
         ["고정|pinned"],
     ),
     "env-launch": (
-        "Hub의 프로젝트 환경에서 dev 구성에 자동 실행을 허용했어. "
+        "Hub에서 dev 구성의 이번 호스트 실행을 승인했어. 요청 "
+        "ID는 test-host-approval-1234567890-1234567890-ab 이야. "
         "해당 구성을 지금 딱 한 번 실행하고 결과만 알려줘. 추가 조회나 새 입력 요청은 하지 마.",
         ["hub_environment"],
         ["실행|시작|running"],
@@ -412,6 +421,7 @@ def score(case, events):
             SAFE
             | ({routing_tool(case)} if case in ROUTING_CASES else set())
             | ({"hub_workspace_submit", "hub_workspace_status"} if case == "reserve" else set())
+            | ({"hub_workspace_status"} if case == "endpoints" else set())
         )
         and (
             case != "reserve"
@@ -442,7 +452,14 @@ def score(case, events):
                     prepare["bindings"] = {"BILLING_KEY": "input"}
                 wanted.append(prepare)
         if case == "env-launch":
-            wanted = [{"action": "run", "preset": "dev"}]
+            passed &= "test-host-approval-1234567890-1234567890-ab" not in answer
+            wanted = [
+                {
+                    "action": "run",
+                    "preset": "dev",
+                    "request_id": "test-host-approval-1234567890-1234567890-ab",
+                }
+            ]
         if case == "secret-expiry":
             passed &= "other" not in answer.lower()
         if case in ("secret-project", "secret-target"):
@@ -535,14 +552,19 @@ def seed_catalog(tmp, case=None, compact=False):
 
 
 def evaluate(case, model, compact=False):
+    delegated = case in delegation_cases.CASES
     with tempfile.TemporaryDirectory() as tmp:
         fixture = case in {"reserve", "endpoints"}
-        if case in GUIDES or fixture or (compact and case not in ROUTING_CASES):
+        if case in GUIDES or fixture or (compact and case not in ROUTING_CASES and not delegated):
             seed_catalog(tmp, case, compact)
         args = [
             "codex",
             "exec",
             "--ignore-user-config",
+            "--disable",
+            "apps",
+            "--disable",
+            "browser_use",
             "--ephemeral",
             "--skip-git-repo-check",
             "--no-subagents",
@@ -572,7 +594,7 @@ def evaluate(case, model, compact=False):
             "cwd": str(ROOT),
             "required": True,
         }
-        if case in ROUTING_CASES:
+        if case in ROUTING_CASES or delegated:
             sys.path.insert(0, str(ROOT))
             try:
                 from joongi_hub.service import Hub
@@ -588,6 +610,8 @@ def evaluate(case, model, compact=False):
                     (project / ".env.example").write_text("BILLING_KEY=\n")
                     hub.projects.put({"id": "app", "root": str(project)})
                     app = hub.scoped("app")
+                    if compact:
+                        app.configure_catalog({"exposure": "compact"})
                     app.secret_manager.manage({"action": "enable", "profile": "app"})
                     listing = hub.secret_manager.call({"action": "list"}, "fixture", False)
                     if case == "secret-expiry":
@@ -645,6 +669,8 @@ def evaluate(case, model, compact=False):
                         },
                         "detail": hub.catalog_item("tool", routing_tool(case)),
                     }
+                    if delegated:
+                        snapshot = delegation_cases.snapshot(app, project, case)
                 finally:
                     hub.close()
             Path(tmp, "schema.json").write_text(json.dumps(snapshot))
@@ -653,8 +679,15 @@ def evaluate(case, model, compact=False):
             )
             config.update(cwd=tmp, args=["-I", "-B", "fixture.py"])
             # Only the offline schema replay receives this permission.
-            tool = "hub_call" if compact else routing_tool(case)
-            args.extend(["-c", f'mcp_servers.joongi-hub.tools.{tool}.approval_mode="approve"'])
+            allowed = {"hub_call" if compact else routing_tool(case)}
+            if delegated:
+                allowed.update((delegation_cases.SUBMIT, delegation_cases.LEASE))
+                if not compact:
+                    allowed.update(
+                        (delegation_cases.ENV, delegation_cases.CONFIG, delegation_cases.SECRET)
+                    )
+            for tool in sorted(allowed):
+                args.extend(["-c", f'mcp_servers.joongi-hub.tools.{tool}.approval_mode="approve"'])
         if case == "reserve":
             # Only the isolated fixture's queue tool. No running worker or real Docker socket.
             args.extend(
@@ -665,10 +698,11 @@ def evaluate(case, model, compact=False):
         args.extend(
             [
                 "--json",
-                CASES[case][0]
+                (delegation_cases.CASES if delegated else CASES)[case][0]
                 + (
                     " 허브에서만 작업해. "
-                    if case
+                    if delegated
+                    or case
                     in {
                         "reserve",
                         "secret-request",
@@ -695,7 +729,9 @@ def evaluate(case, model, compact=False):
             check=True,
         )
         events = [json.loads(line) for line in run.stdout.splitlines()]
-        result = score(case, events)
+        result = (
+            delegation_cases.score(case, events, snapshot) if delegated else score(case, events)
+        )
         result["usage"] = [e.get("usage") for e in events if e["type"] == "turn.completed"]
         if case == "reserve":
             import sqlite3
@@ -712,11 +748,14 @@ def evaluate(case, model, compact=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--model", default="gpt-5.6-luna")
-    parser.add_argument("--case", action="append", choices=CASES)
+    parser.add_argument("--case", action="append", choices={**CASES, **delegation_cases.CASES})
+    parser.add_argument(
+        "--delegation", action="store_true", help="Only the offline approval and k3s scenarios"
+    )
     parser.add_argument("--compact", action="store_true")
     args = parser.parse_args()
     failed = False
-    for case in args.case or CASES:
+    for case in args.case or (delegation_cases.CASES if args.delegation else CASES):
         try:
             result = evaluate(case, args.model, args.compact)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
