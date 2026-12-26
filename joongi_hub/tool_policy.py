@@ -187,6 +187,7 @@ class ToolPolicy:
         task_id=None,
         expected_approval=None,
         actor=None,
+        target=None,
     ):
         mode = execution.allowed(self.path.parent)
         policy = config.get("policy", {})
@@ -219,6 +220,8 @@ class ToolPolicy:
         }
         if scoped:
             payload["session"] = session
+            if target is not None:
+                payload["target"] = target
             payload["repeatable"] = bool(
                 session
                 and mode in ("away", "auto")

@@ -403,7 +403,11 @@ class Environments:
 
     def sweep(self, state):
         for key, row in list(self.requests.items()):
-            if row["epoch"] != state.get("env_epoch", 0) or row["deadline"] <= time.monotonic():
+            if (
+                row["epoch"] != state.get("env_epoch", 0)
+                or row["deadline"] <= time.monotonic()
+                or row.get("project") != execution.binding(self.hub)
+            ):
                 self.drop(key)
                 continue
             if row["status"] != "approved":
@@ -591,6 +595,7 @@ class Environments:
                             pending["name"] == name
                             and pending["owner"] == owner
                             and pending["status"] == "pending"
+                            and pending.get("project") == execution.binding(self.hub)
                             and pending["epoch"] == state.get("env_epoch", 0)
                             and pending.get("command") == command
                             and pending["bindings"] == suggested
@@ -605,6 +610,15 @@ class Environments:
                                 + review_hint(local),
                             }
                 reserve_request(self.requests, 16)
+                if workspace_access.revoke(state, name, owner):
+                    self.vault.commit(state, "review", name)
+                for pending in self.requests.values():
+                    if (
+                        pending["name"] == name
+                        and pending["owner"] == owner
+                        and pending["status"] == "pending"
+                    ):
+                        pending["status"] = "superseded"
                 receipt = secrets.token_urlsafe(32)
                 key = digest(receipt)
                 self.requests[key] = {
@@ -853,10 +867,7 @@ class Environments:
             if action == "deny":
                 require(row)
                 row["status"] = "denied"
-                grants = workspace_access.prune(state)
-                for permit, g in list(grants.items()):
-                    if g["name"] == name and g["actor"] == execution.session(row["owner"]):
-                        grants.pop(permit)
+                workspace_access.revoke(state, name, row["owner"])
                 self.vault.commit(state, "deny", name)
                 return {"ok": True}
             require(state["enabled"])

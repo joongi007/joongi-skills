@@ -330,6 +330,55 @@ def validate(workspace, work):
         return provider(workspace, db, {"id": work["profile"]}, cfg, cfg["_holder"])
 
 
+def cluster_target(runtime, db):
+    from joongi_hub import kube_guard
+    from joongi_hub.workspace_runtime import matching_controller
+
+    host = "jh-" + db["id"] + "-db"
+    port = ENGINES[db["preset"]["database"]][0]
+    labels = {
+        kube_guard.LABEL: db["id"],
+        "app.kubernetes.io/name": host,
+        kube_guard.TARGET: db["name"],
+    }
+    uids = {}
+    for kind in ("deployment", "svc"):
+        obj = json.loads(runtime.kube(db, "get", kind, host, "-o", "json"))
+        meta = obj["metadata"]
+        if (
+            not meta.get("uid")
+            or meta.get("deletionTimestamp")
+            or meta["name"] != host
+            or meta.get("namespace") != db["preset"]["namespace"]
+            or any(meta.get("labels", {}).get(k) != v for k, v in labels.items())
+        ):
+            raise ValueError("Database workload changed")
+        uids[kind] = meta["uid"]
+        spec = obj["spec"]
+        if kind == "deployment":
+            if (
+                not matching_controller(db, obj)
+                or spec.get("replicas") != 1
+                or spec["selector"].get("matchLabels") != labels
+                or spec["template"]["metadata"]["labels"] != labels
+            ):
+                raise ValueError("Database controller changed")
+        else:
+            ports = spec["ports"]
+            if (
+                spec.get("type") != "ClusterIP"
+                or spec.get("selector") != labels
+                or len(ports) != 1
+                or ports[0].get("protocol") != "TCP"
+                or ports[0].get("port") != port
+                or ports[0].get("targetPort") != port
+                or spec.get("externalIPs")
+            ):
+                raise ValueError("Database service changed")
+            address = str(ipaddress.ip_address(spec["clusterIP"]))
+    return uids, address
+
+
 def client_values(workspace, work, runtime):
     from joongi_hub.workspace_runtime import kube_credentials
 
@@ -355,20 +404,16 @@ def client_values(workspace, work, runtime):
             ns = json.loads(runtime.kube(local, "get", "ns", cfg["namespace"], "-o", "json"))[
                 "metadata"
             ]
-            if ns["labels"].get(kube_guard.OWNER) != cfg["namespace_owner"]:
-                raise ValueError("Namespace changed")
-            rules = kube_guard.approved(ns, cfg["namespace"], cfg["namespace_owner"])
+            rules = kube_guard.check_namespace(ns, cfg["namespace"], cfg["namespace_owner"])
             live = json.loads(runtime.kube(local, "get", "networkpolicy", "-o", "json"))["items"]
             kube_guard.check_network(live, rules)
             if not any(item["metadata"]["name"] == policy_name for item in live):
                 raise ValueError("Missing database network link")
-        svc = json.loads(runtime.kube(db, "get", "svc", host, "-o", "json"))
-        if (
-            svc["metadata"]["labels"].get("io.joongi.workspace") != db["id"]
-            or svc["spec"].get("type") != "ClusterIP"
-        ):
-            raise ValueError("Database service changed")
-        host = str(ipaddress.ip_address(svc["spec"]["clusterIP"]))
+        uids, host = cluster_target(runtime, db)
+        with workspace.db(write=False) as conn:
+            if uids != workspace.setting(conn, "kuids:" + db["id"]):
+                raise ValueError("Database was replaced")
+        validate(workspace, work)
     account = protected(db)["accounts"][work["profile"]]
     return {
         "DB_HOST": host,

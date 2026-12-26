@@ -2,6 +2,7 @@
 
 import json
 import time
+import uuid
 from pathlib import Path
 
 from joongi_hub.kube_guard import LABEL, OWNER
@@ -59,6 +60,12 @@ def ensure(runtime, job, name, unit):
                     "resources": {"requests": {"storage": str(unit["pvc_mib"]) + "Mi"}},
                 },
             }
+            if mode == "temporary":
+                intent = uuid.uuid4().hex
+                model["metadata"]["annotations"] = {"hub.joongi.io/intent": intent}
+                if callback := job.get("record_claim"):
+                    callback(claim, {"intent": intent})
+            job["admitted"] = True
             created = json.loads(
                 runtime.kube(job, "create", "-f", "-", "-o", "json", payload=model)
             )
@@ -93,6 +100,17 @@ def remove(runtime, job, unit, expected_uid=None):
     meta = pvc["metadata"]
     labels = meta.get("labels", {})
     mode = unit["pvc_policy"]
+    if mode == "temporary" and isinstance(expected_uid, dict):
+        # Recover a committed create whose reply was lost. Never adopt a namesake.
+        intent = expected_uid.get("intent")
+        if (
+            not intent
+            or meta.get("annotations", {}).get("hub.joongi.io/intent") != intent
+            or meta.get("namespace") != cfg["namespace"]
+            or meta.get("name") != unit["claim"]
+        ):
+            return
+        expected_uid = meta.get("uid")
     if mode == "temporary" and (not expected_uid or meta.get("uid") != expected_uid):
         # A conflicting or recreated claim belongs to another run.
         return

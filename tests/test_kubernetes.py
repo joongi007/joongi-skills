@@ -3,6 +3,7 @@
 import copy
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from datetime import datetime, timezone
@@ -13,6 +14,8 @@ from joongi_hub import (
     kube_guard,
     kube_metrics,
     kube_resources,
+    kube_volumes,
+    workspace_databases,
     workspace_metrics,
     workspace_settings,
 )
@@ -203,6 +206,85 @@ class KubernetesTests(unittest.TestCase):
                 runtime, "kube", side_effect=[json.dumps({"items": [obj]}) for obj in (job, pod)]
             ):
                 self.assertEqual(runtime.state(work), want)
+
+    def test_read_only_pvc_failure_does_not_reserve_resources_for_cleanup(self):
+        root = self.root / "app"
+        subprocess.run(["git", "-C", str(root), "init", "-q"], check=True)
+        (root / ".gitignore").write_text(".local/\n")
+        self.unit.update(
+            data="/data", pvc_policy="temporary", pv="local-pv", claim="app", pvc_mib=256
+        )
+        job = self.case()
+        runtime = Runtime()
+        with patch.object(runtime, "kube", side_effect=OSError("missing kubeconfig")) as calls:
+            tick(self.ws, runtime, sample())
+            tick(self.ws, runtime, sample())
+        self.assertEqual(calls.call_count, 1)
+        self.assertEqual(calls.call_args.args[1], "get")
+        state = self.ws.status(self.project, job["id"])
+        self.assertEqual(state["state"], "failed")
+        self.assertIsNotNone(state["finished"])
+
+    def test_pvc_lost_reply_requires_the_original_intent_and_checks_uid(self):
+        job = self.case()
+        unit = {"pvc_policy": "temporary", "claim": "app", "pv": "local-pv"}
+        seen = {
+            "metadata": {
+                "uid": "issued",
+                "namespace": self.ns,
+                "name": "app",
+                "annotations": {"hub.joongi.io/intent": "same"},
+                "labels": {
+                    kube_guard.OWNER: self.owner,
+                    kube_guard.LABEL: job["id"],
+                    "hub.joongi.io/lifetime": "temporary",
+                },
+            },
+            "spec": {"volumeName": "local-pv"},
+        }
+        runtime = Runtime()
+        with patch.object(
+            runtime, "kube", side_effect=[json.dumps(seen), json.dumps(seen), "", ""]
+        ) as api:
+            kube_volumes.remove(runtime, job, unit, {"intent": "wrong"})
+            self.assertEqual(api.call_count, 1)
+            kube_volumes.remove(runtime, job, unit, {"intent": "same"})
+            self.assertEqual(
+                api.call_args_list[2].kwargs["payload"]["preconditions"], {"uid": "issued"}
+            )
+
+    def test_database_target_verifies_controller_and_exact_service(self):
+        work = self.case()
+        work["preset"].update(
+            database="postgres17",
+            components={
+                "db": {"image": PY, "port": 5432, "memory_mib": 512, "cpu_millicores": 500}
+            },
+        )
+        items = kubernetes_model(work, {"JH_ADMIN": "test"})["items"]
+        dep = next(i for i in items if i["kind"] == "Deployment")
+        svc = copy.deepcopy(next(i for i in items if i["kind"] == "Service"))
+        for item in (dep, svc):
+            item["metadata"]["uid"] = item["kind"]
+        svc["spec"].update(type="ClusterIP", clusterIP="10.0.0.8")
+        svc["spec"]["ports"][0]["protocol"] = "TCP"
+
+        def run(controller, service):
+            with patch.object(
+                Runtime, "kube", side_effect=[json.dumps(controller), json.dumps(service)]
+            ):
+                return workspace_databases.cluster_target(Runtime(), work)
+
+        self.assertEqual(run(dep, svc)[1], "10.0.0.8")
+        for change in (
+            {"selector": {"unknown": "target"}},
+            {"ports": [{"port": 5432, "targetPort": 5555, "protocol": "TCP"}]},
+        ):
+            with self.assertRaises(ValueError):
+                run(dep, {**svc, "spec": {**svc["spec"], **change}})
+        dep["spec"]["template"]["spec"]["containers"][0]["image"] = "new"
+        with self.assertRaises(ValueError):
+            run(dep, svc)
 
     def test_nonowned_pvc_is_never_detached(self):
         work = self.case()

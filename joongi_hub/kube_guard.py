@@ -318,6 +318,20 @@ def policy_matches(actual, expected):
     return actual == expected
 
 
+def check_namespace(metadata, ns, owner):
+    labels = metadata["labels"]
+    require(
+        not metadata.get("deletionTimestamp")
+        and labels.get(OWNER) == owner
+        and labels.get("pod-security.kubernetes.io/enforce") == "restricted",
+        "namespace_mismatch",
+    )
+    expected = approved(metadata, ns, owner)
+    age = time.time() - float(metadata.get("annotations", {}).get(VERIFIED, 0))
+    require(0 <= age <= 30 * 86400, "network_probe_required")
+    return expected
+
+
 def preflight(runtime, job, claims=(), secret=False):
     cfg = job["preset"]
     ns = cfg["namespace"]
@@ -353,16 +367,7 @@ def preflight(runtime, job, claims=(), secret=False):
         )
         stage = "namespace"
         metadata = get("ns", ns)["metadata"]
-        labels = metadata["labels"]
-        require(
-            not metadata.get("deletionTimestamp")
-            and labels.get(OWNER) == owner
-            and labels.get("pod-security.kubernetes.io/enforce") == "restricted",
-            "namespace_mismatch",
-        )
-        expected = approved(metadata, ns, owner)
-        age = time.time() - float(metadata.get("annotations", {}).get(VERIFIED, 0))
-        require(0 <= age <= 30 * 86400, "network_probe_required")
+        expected = check_namespace(metadata, ns, owner)
         stage = "workload_account"
         account = get("sa", RUNNER)
         require(

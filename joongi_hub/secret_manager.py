@@ -249,6 +249,8 @@ class SecretManager:
         for key, row in list(self.pending.items()):
             if (
                 row.get("epoch") != state.get("env_epoch", 0)
+                or "project" in row
+                and row.get("project") != execution.binding(self.hub)
                 or row["expires"] <= now
                 or row.get("deadline", float("inf")) <= time.monotonic()
                 or (
@@ -467,10 +469,23 @@ class SecretManager:
                     for pending in self.pending.values():
                         if (
                             pending["owner"] == owner
-                            and pending["status"] == "pending"
+                            and pending.get("project") == execution.binding(self.hub)
+                            and pending.get("epoch") == state.get("env_epoch", 0)
+                            and (
+                                pending["status"] == "pending"
+                                or action == "handoff"
+                                and pending["status"] == "approved"
+                            )
                             and pending.get("proposal") == args
                             and pending.get("version") == (saved["ref"] if saved else None)
                         ):
+                            if pending["status"] == "approved":
+                                return {
+                                    "status": "approved",
+                                    "request_id": pending["receipt"],
+                                    "instructions": "Use receive once before expiry."
+                                    " Never display the value.",
+                                }
                             return {
                                 "status": "pending",
                                 "request_id": pending["receipt"],

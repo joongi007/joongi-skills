@@ -39,6 +39,18 @@ window.createProjectViews = ({
     };
     const reasons = {
       module_disabled: '필요한 모듈이 꺼져 있습니다.',
+      policy_changed: '실행 전에 공용 정책이 바뀌었습니다. 자원 한도를 다시 확인하세요.',
+      cluster_policy_unverified: 'k3s의 격리 정책을 검증할 수 없습니다.',
+      network_probe_required: '관리자가 이 네임스페이스의 네트워크 격리를 다시 점검해야 합니다.',
+      network_scope_mismatch: '네트워크 정책과 허용한 연결 목록이 다릅니다.',
+      rbac_excessive: '전용 계정에 허용 범위를 넘는 권한이 있습니다.',
+      node_metrics_stale: '노드 측정값이 오래되었습니다. metrics-server를 확인하세요.',
+      node_capacity: '노드의 남은 자원이 부족합니다.',
+      namespace_quota: '네임스페이스의 남은 할당량이 부족합니다.',
+      quota_missing: '네임스페이스에 필요한 ResourceQuota가 없습니다.',
+      single_node_required: '로컬 단일 노드 클러스터를 사용하세요.',
+      network_unverified: 'NetworkPolicy를 확인하지 못했습니다.',
+      volume_scope_mismatch: '허용한 로컬 PV와 볼륨 권한이 일치하지 않습니다.',
       lease_released: '마지막 세션 또는 공유 서비스 사용이 끝났습니다.',
       awaiting_worker: '작업 관리자가 아직 접수하지 않았습니다.',
       paused_by_owner: '사용자가 새 작업 실행을 일시 중지했습니다.',
@@ -233,6 +245,10 @@ window.createProjectViews = ({
     const flags = {
       insufficient_samples: '측정값 부족',
       failed_run: '실패 이력 있음',
+      throttling_unknown: 'CPU 제한 측정 불가',
+      restarted: '컨테이너 재시작',
+      oom_killed: '메모리 부족으로 종료',
+      metrics_stale: '최근 측정값 없음',
       cpu_throttled: 'CPU 제한 발생',
       memory_pressure: '메모리 여유 부족',
       memory_growth: '메모리 최저치가 계속 증가함',
@@ -328,7 +344,7 @@ window.createProjectViews = ({
           el(
             'p',
             {},
-            '측정값이 없습니다. 작업 관리자와 Compose 서비스를 실행한 뒤 통계를 새로고침하세요.',
+            '측정값이 없습니다. 작업 관리자와 서비스를 실행한 뒤 통계를 새로고침하세요. k3s는 metrics-server가 필요합니다.',
           ),
         );
       for (const item of sampled) {
@@ -373,13 +389,44 @@ window.createProjectViews = ({
             ),
           );
         }
+        for (const pod of item.pods || []) {
+          const details = el(
+            'details',
+            { class: 'pod-stats' },
+            el('summary', {}, pod.name + ' / ' + pod.container),
+          );
+          for (const [key, s] of Object.entries(pod.stats)) {
+            details.append(
+              el(
+                'p',
+                {},
+                el('strong', {}, names[key] || key),
+                ' · 최소 ' +
+                  s.min +
+                  ' · 평균 ' +
+                  s.mean +
+                  ' · P50 ' +
+                  s.p50 +
+                  ' · P95 ' +
+                  s.p95 +
+                  ' · 최대 ' +
+                  s.max,
+              ),
+            );
+          }
+          if (pod.flags.length)
+            details.append(el('small', {}, pod.flags.map((f) => flags[f] || f).join(', ')));
+          card.append(details);
+        }
         card.append(
           el(
             'p',
             {},
             item.recommended
               ? '다음 실행 권장량 · ' + jobResources(item.recommended)
-              : '추천 보류 · ' + item.flags.map((f) => flags[f] || f).join(', '),
+              : '추천 보류 · ' +
+                  (item.flags.map((f) => flags[f] || f).join(', ') ||
+                    '단일 컨테이너와 복제본 1개에서 지원합니다.'),
           ),
         );
         body.append(card);
@@ -395,6 +442,142 @@ window.createProjectViews = ({
     return panel;
   }
 
+  const databaseImages = {
+    postgres17:
+      'postgres:17.12-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7',
+    valkey8:
+      'valkey/valkey:8.1.11-alpine@sha256:2602ace2be6569bc2bbb06f873776516ab9089821525be34f4305c67eb9db02a',
+  };
+  const pythonImage =
+    'python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e';
+  const chooseValue = (label, choices) =>
+    el(
+      'select',
+      { 'aria-label': label },
+      Object.entries(choices).map(([value, text]) => el('option', { value }, text)),
+    );
+  const wsSettings = (body) =>
+    api('/api/v1/workspace/settings', { method: 'POST', body: JSON.stringify(body) });
+
+  function claimReview(target, scope, revision, id) {
+    const result = el('div', { 'aria-live': 'polite' });
+    const inspect = button(
+      'PVC 해제 전 확인',
+      () =>
+        run(async () => {
+          const ask = { target, revision, id };
+          const view = await wsSettings({ ...ask, decision: 'inspect_claim' });
+          if (scope !== getProfile() || !result.isConnected) return;
+          const detach = button(
+            '이 PVC 해제',
+            () =>
+              run(async () => {
+                if (!result.isConnected || scope !== getProfile()) return;
+                const done = await wsSettings({ ...ask, decision: 'release_claim', uid: view.uid });
+                if (scope !== getProfile() || !result.isConnected) return;
+                if (done.status === 'detached') {
+                  await load();
+                  showNotice('PVC를 해제했습니다. PV와 원본 파일은 남아 있습니다.');
+                }
+              }, detach),
+            'danger small',
+          );
+          result.replaceChildren(
+            el(
+              'p',
+              {},
+              view.namespace + ' / ' + view.claim + ' · ' + view.pv + ' · ' + view.pvc_mib + ' MiB',
+            ),
+            el('small', {}, 'PVC UID ' + view.uid),
+            el('p', {}, view.notice),
+            detach,
+          );
+        }, inspect),
+      'small',
+    );
+    return el(
+      'div',
+      { class: 'claim-review' },
+      el('strong', {}, target.preset + ' / ' + target.component),
+      inspect,
+      result,
+    );
+  }
+
+  function importPreview(scope, useDraft) {
+    const kind = chooseValue('파일 유형', {
+      compose: 'Compose YAML',
+      kubernetes: 'Kubernetes manifest',
+      helm: 'Helm values',
+    });
+    const file = el('input', {
+      'aria-label': '프로젝트 내 YAML 경로',
+      placeholder: 'compose.yaml',
+      autocomplete: 'off',
+    });
+    const result = el('div', { 'aria-live': 'polite' });
+    const preview = button(
+      '지원 설정 미리보기',
+      () =>
+        run(async () => {
+          result.replaceChildren();
+          const request = { format: kind.value, path: file.value.trim() };
+          const view = await wsSettings({ decision: 'import', import_file: request });
+          if (
+            !result.isConnected ||
+            scope !== getProfile() ||
+            kind.value !== request.format ||
+            file.value.trim() !== request.path
+          )
+            return;
+          result.append(
+            el('p', {}, view.notice),
+            el(
+              'p',
+              {},
+              '제외 항목 · ' +
+                (view.excluded.join(', ') || '없음') +
+                ' / 건너뛴 문서 ' +
+                view.skipped_documents +
+                '개',
+            ),
+            view.required.length
+              ? el('p', {}, '추가로 입력할 항목 · ' + view.required.join(', '))
+              : '',
+            el('pre', {}, JSON.stringify(view.draft, null, 2)),
+            button('초안을 편집기에 넣기', () => useDraft(view.draft), 'small'),
+          );
+        }, preview),
+      'small',
+    );
+    kind.onchange = () => {
+      file.placeholder = {
+        compose: 'compose.yaml',
+        kubernetes: 'deployment.yaml',
+        helm: 'values.yaml',
+      }[kind.value];
+      result.replaceChildren();
+    };
+    file.oninput = () => result.replaceChildren();
+    return el(
+      'details',
+      { class: 'import-preview' },
+      el('summary', {}, '기존 YAML에서 설정 가져오기'),
+      el(
+        'p',
+        {},
+        '프로젝트 안의 파일에서 이미지와 자원 설정을 추출합니다. 기존 서비스와 파일은 변경하지 않습니다.',
+      ),
+      el(
+        'div',
+        { class: 'workspace-fields' },
+        el('label', {}, '파일 유형', kind),
+        el('label', {}, '프로젝트 내 YAML 경로', file),
+      ),
+      preview,
+      result,
+    );
+  }
   function settingsPanel() {
     const scope = getProfile();
     const global = scope === 'global';
@@ -404,13 +587,13 @@ window.createProjectViews = ({
     let loadedRevision;
     let dirty = false;
     body.addEventListener('input', (event) => {
-      if (!event.target.closest('.workspace-review')) dirty = true;
+      if (!event.target.closest('.workspace-review, .import-preview')) dirty = true;
     });
     const pretty = (value) => JSON.stringify(value, null, 2);
     let generation = 0;
     async function read() {
       const id = ++generation;
-      const { revision, current, pending } = await api(endpoint);
+      const { revision, current, pending, namespace_owner } = await api(endpoint);
       if (id !== generation || scope !== getProfile()) return;
       const apply = async (decision, change) => {
         if (scope !== getProfile() || body.hasAttribute('aria-busy')) return;
@@ -466,6 +649,14 @@ window.createProjectViews = ({
           ),
         );
       function proposal(pending, current, apply) {
+        if (pending.change.release_claim)
+          return el(
+            'section',
+            { class: 'workspace-review' },
+            el('h3', {}, 'PVC 해제 제안 · ' + scope),
+            claimReview(pending.change.release_claim, scope, revision, pending.id),
+            button('제안 거절', () => run(() => apply('reject'))),
+          );
         const accept = button(
           '제안 승인 및 저장',
           () => run(() => apply('accept'), accept),
@@ -530,6 +721,7 @@ window.createProjectViews = ({
         '설정 저장',
         () =>
           run(async () => {
+            if (!json.value) throw new Error('명령을 JSON 배열로 입력하세요.');
             const change = JSON.parse(json.value);
             await apply('save', change);
           }, save),
@@ -605,73 +797,215 @@ window.createProjectViews = ({
           Object.keys(presets).map((name) => el('option', { value: name }, name)),
         );
         body.append(choose);
+        const select = (label, choices) => {
+          const input = chooseValue(label, choices);
+          grid.append(el('label', {}, label, input));
+          return input;
+        };
+        const check = (label, note) => {
+          const input = el('input', { type: 'checkbox' });
+          grid.append(el('label', {}, input, label, note ? el('small', {}, note) : null));
+          return input;
+        };
+        const visible = (show, ...inputs) => {
+          for (const item of inputs) item.parentElement.hidden = !show;
+        };
+        const heading = (text) => {
+          const h = el('h4', {}, text);
+          grid.append(h);
+          return h;
+        };
         const name = field('구성 이름', Object.keys(presets).length ? '' : 'dev');
+        const backend = select('실행 환경', {
+          compose: 'Docker Compose',
+          k3s: 'k3s · 로컬 단일 노드',
+        });
+        const purpose = select('작업 종류', {
+          standard: '일반 실행',
+          script: '키 없는 스크립트 검사',
+          protected: '인증정보를 쓰는 격리 앱',
+          client: '공유 DB에 접속할 앱',
+        });
+        const kind = select('실행 유형', { service: '개발 서비스', job: '일회성 테스트' });
+        const engine = select('공유 DB', {
+          '': '사용 안 함',
+          postgres17: 'PostgreSQL 17',
+          valkey8: 'Valkey 8',
+        });
+        const language = select('스크립트 언어', { python: 'Python', node: 'Node.js' });
+        const client = field('DB 제공 프로젝트 / 구성', '');
+        client.placeholder = 'storage/devdb';
         const image = field('로컬 이미지', '');
-        image.placeholder = 'my-app:dev';
-        const kind = el(
-          'select',
-          { 'aria-label': '실행 유형' },
-          el('option', { value: 'service' }, '개발 서비스'),
-          el('option', { value: 'job' }, '일회성 테스트'),
-        );
-        grid.append(el('label', {}, '실행 유형', kind));
-        const cpu = field('CPU (1000m = 1 CPU)', 500, 'number');
-        const memory = field('메모리 (MiB)', 512, 'number');
         const command = field('명령 배열 (비우면 이미지 기본 명령)', '');
         command.placeholder = '["/app/server"]';
+        const detail = el('p', { class: 'hint' });
+        grid.append(detail);
+        const kubeTitle = heading('클러스터 연결');
+        const kubeInfo = el(
+          'p',
+          { class: 'hint' },
+          '관리자가 준비한 전용 계정을 사용합니다. 네임스페이스에 지정할 프로젝트 ID는 ',
+          el('code', {}, namespace_owner),
+          '입니다.',
+        );
+        grid.append(kubeInfo);
+        const kubeconfig = field('kubeconfig 절대 경로', '');
+        kubeconfig.placeholder = '/home/user/.kube/joongi-dev.yaml';
+        const context = field('컨텍스트', '');
+        const namespace = field('네임스페이스', '');
+        namespace.placeholder = 'joongi-dev';
+        heading('실행 한도');
+        const cpu = field('CPU (1000m = 1 CPU)', 500, 'number');
+        const memory = field('메모리 (MiB)', 512, 'number');
+        const disk = field('임시 저장소 상한 (MiB)', 512, 'number');
+        const seconds = field('실행 시간 (초)', 3600, 'number');
+        const replicas = field('복제본 수', 1, 'number');
+        const gpu = check('GPU 1개 요청');
+        const reqTitle = heading('컨테이너별 requests · 비우면 상한과 동일');
+        const reqCpu = field('CPU 요청량 (m)', '', 'number');
+        const reqMem = field('메모리 요청량 (MiB)', '', 'number');
+        const reqDisk = field('임시 저장소 요청량 (MiB)', '', 'number');
+        const connections = heading('접속과 데이터');
         const port = field('컨테이너 포트 (선택)', '', 'number');
+        const hostPort = field('로컬 포트 (비우면 자동 배정)', '', 'number');
         const hostname = field('로컬 도메인 (선택)', '');
         hostname.placeholder = 'app.localhost';
-        const engine = el(
-          'select',
-          { 'aria-label': '공유 DB' },
-          el('option', { value: '' }, '일반 구성'),
-          el('option', { value: 'postgres17' }, 'PostgreSQL 17'),
-          el('option', { value: 'valkey8' }, 'Valkey 8'),
-        );
-        grid.append(el('label', {}, '공유 DB', engine));
         const peers = field('함께 쓸 프로젝트 ID (쉼표로 구분)', '');
-        const keep = el('input', { type: 'checkbox' });
-        grid.append(
-          el(
-            'label',
-            {},
-            keep,
-            ' 상시 실행',
-            el(
-              'small',
-              {},
-              '공유하지 않는 개발 서비스만 지원합니다. 직접 중지할 때까지 사용 시간 제한을 적용하지 않습니다.',
-            ),
-          ),
-        );
-        const adaptive = el('input', { type: 'checkbox' });
-        grid.append(el('label', {}, adaptive, ' 실측 권장량으로 실행'));
-        engine.addEventListener('change', () => {
-          if (engine.value) {
-            kind.value = 'service';
-            image.value =
-              engine.value === 'postgres17' ? 'postgres:17-alpine' : 'valkey/valkey:8-alpine';
-            port.value = engine.value === 'postgres17' ? '5432' : '6379';
-            hostname.value = '';
-            command.value = '';
-          }
-          update();
+        const rls = check('한 테이블을 공유하고 RLS로 분리', '기본값은 프로젝트별 DB입니다.');
+        const table = field('공유 테이블', 'messages');
+        const tenant = field('테넌트 열', 'tenant_id');
+        const mount = field('데이터 경로 (선택)', '');
+        mount.placeholder = '/data';
+        const claim = field('PVC 이름', '');
+        const storage = field('PVC 용량 (MiB)', 512, 'number');
+        const policy = select('PVC 관리', {
+          existing: '기존 PVC 연결',
+          retain: '생성 후 유지',
+          temporary: '종료 시 PVC만 해제',
         });
+        const pv = field('미리 준비한 로컬 PV 이름', '');
+        const pvHint = el(
+          'p',
+          { class: 'hint' },
+          'PVC를 해제해도 원본 파일과 PV는 남습니다. 재사용은 관리자가 준비해야 합니다.',
+        );
+        grid.append(pvHint);
+        const keep = check('상시 실행', '직접 중지할 때까지 시간 제한을 적용하지 않습니다.');
+        const adaptive = check('실측 권장량으로 실행');
+        let ordinaryImage = '';
         function update() {
+          const kube = backend.value === 'k3s';
+          const basic = purpose.value === 'standard';
+          const script = purpose.value === 'script';
+          const db = basic && !!engine.value;
+          const pg = db && engine.value === 'postgres17';
+          const mode = script ? 'job' : db ? 'service' : kind.value;
+          const service = mode === 'service';
+          const open = basic && service;
+          const data = db
+            ? pg
+              ? '/var/lib/postgresql/data'
+              : '/data'
+            : open
+              ? mount.value.trim()
+              : '';
+          const pvc = kube && !!data;
+          const exposed = db ? (pg ? 5432 : 6379) : open ? Number(port.value) : 0;
+          const sharing = db || (open && !!peers.value.trim());
+          const running =
+            open && !sharing && !(pvc && policy.value === 'temporary') && !gpu.checked;
+          const copies = kube && service && !data && basic;
+          const adapt = basic && !sharing && (!copies || Number(replicas.value) === 1);
+          visible(basic, engine);
+          visible(!script && !db, kind);
+          visible(script, language);
+          visible(purpose.value === 'client', client);
+          visible(!db && !script, command);
+          image.placeholder = basic && !db ? 'my-app:dev' : 'image@sha256:…';
+          detail.textContent = script
+            ? '스크립트는 요청할 때마다 입력합니다. 외부 통신, 프로젝트 파일, 키 없이 실행합니다.'
+            : db
+              ? '해당 digest의 공식 이미지를 미리 준비하세요. 비밀번호는 Hub가 생성합니다.'
+              : purpose.value === 'client'
+                ? '실행 전 제공 프로젝트의 DB 사용권을 받아야 합니다. 접속 파일은 지정한 앱에만 연결됩니다.'
+                : basic
+                  ? '여러 컨테이너를 함께 실행하려면 아래에서 JSON을 편집하세요.'
+                  : '저장 후 인증정보에서 이 구성과 키를 연결하세요. 키 원문은 여기에 입력하지 마세요.';
+          kubeTitle.hidden = kubeInfo.hidden = reqTitle.hidden = !kube;
+          visible(kube, kubeconfig, context, namespace, disk, reqCpu, reqMem, reqDisk);
+          visible(copies, replicas);
+          visible(basic && !db, gpu);
+          visible(!running || !keep.checked, seconds);
+          connections.hidden = !open;
+          visible(open && !db, port, mount);
+          visible(open && !!exposed, hostPort);
+          visible(open && !!exposed && !db, hostname);
+          visible(open, peers);
+          visible(pg, rls);
+          visible(pg && rls.checked, table, tenant);
+          visible(pvc, claim, storage, policy);
+          policy.querySelector('option[value=temporary]').disabled = db;
+          if (db && policy.value === 'temporary') policy.value = 'retain';
+          visible(pvc && policy.value !== 'existing', pv);
+          pvHint.hidden = !pvc;
+          visible(running, keep);
+          visible(adapt, adaptive);
           const unit = {
             image: image.value.trim(),
             cpu_millicores: Number(cpu.value),
             memory_mib: Number(memory.value),
           };
-          if (port.value) {
-            unit.port = Number(port.value);
-            unit.host_port = 'auto';
+          const spec = {
+            backend: backend.value,
+            kind: mode,
+            components: db ? { db: unit } : { app: unit },
+          };
+          if (!running || !keep.checked) spec.seconds = Number(seconds.value);
+          if (kube) {
+            Object.assign(spec, {
+              context: context.value.trim(),
+              namespace: namespace.value.trim(),
+              kubeconfig: kubeconfig.value.trim(),
+            });
+            unit.disk_mib = Number(disk.value);
+            if (copies) unit.replicas = Number(replicas.value);
+            const requests = {};
+            for (const [k, input] of Object.entries({
+              cpu_millicores: reqCpu,
+              memory_mib: reqMem,
+              disk_mib: reqDisk,
+            }))
+              if (input.value) requests[k] = Number(input.value);
+            if (Object.keys(requests).length) unit.requests = requests;
+            if (pvc) {
+              Object.assign(unit, {
+                claim: claim.value.trim(),
+                pvc_mib: Number(storage.value),
+                pvc_policy: policy.value,
+              });
+              if (policy.value !== 'existing') unit.pv = pv.value.trim();
+            }
+          } else if (!basic) spec.network = 'none';
+          if (script) spec.script_language = language.value;
+          if (purpose.value === 'client') spec.database_client = client.value.trim();
+          if (basic && !db && gpu.checked) spec.gpu = true;
+          if (exposed) {
+            unit.port = exposed;
+            unit.host_port = hostPort.value ? Number(hostPort.value) : 'auto';
+            if (!db && hostname.value.trim()) unit.hostname = hostname.value.trim();
           }
-          if (hostname.value.trim()) unit.hostname = hostname.value.trim();
-          if (engine.value)
-            unit.data = engine.value === 'postgres17' ? '/var/lib/postgresql/data' : '/data';
-          if (command.value.trim()) {
+          if (data) unit.data = data;
+          if (db) spec.database = engine.value;
+          if (pg && rls.checked)
+            spec.rls = { table: table.value.trim(), tenant_column: tenant.value.trim() };
+          if (sharing)
+            spec.share_with = peers.value
+              .split(',')
+              .map((v) => v.trim())
+              .filter(Boolean);
+          if (running && keep.checked) spec.keep_running = true;
+          if (adapt && adaptive.checked) spec.adaptive = true;
+          if (!db && !script && command.value.trim()) {
             try {
               unit.command = JSON.parse(command.value);
             } catch {
@@ -679,23 +1013,52 @@ window.createProjectViews = ({
               return;
             }
           }
-          json.value = pretty({
-            presets: {
-              [name.value.trim()]: {
-                backend: 'compose',
-                kind: kind.value,
-                components: engine.value ? { db: unit } : { app: unit },
-                ...(engine.value ? { database: engine.value } : {}),
-                ...(peers.value.trim()
-                  ? { share_with: peers.value.split(',').map((v) => v.trim()) }
-                  : {}),
-                ...(keep.checked ? { keep_running: true } : {}),
-                ...(adaptive.checked ? { adaptive: true } : {}),
-              },
-            },
-          });
+          json.value = pretty({ presets: { [name.value.trim()]: spec } });
         }
+        for (const input of [kind, purpose, engine, language])
+          input.addEventListener('change', () => {
+            const script = purpose.value === 'script';
+            const db = purpose.value === 'standard' && engine.value;
+            if (input !== kind) {
+              if (
+                image.value !== pythonImage &&
+                !Object.values(databaseImages).includes(image.value)
+              )
+                ordinaryImage = image.value;
+              image.value = db
+                ? databaseImages[engine.value]
+                : script
+                  ? language.value === 'python'
+                    ? pythonImage
+                    : ''
+                  : ordinaryImage;
+            }
+            seconds.value = script || (!db && kind.value === 'job') ? 600 : 3600;
+            update();
+          });
         grid.addEventListener('input', update);
+        body.append(
+          importPreview(scope, (draft) => {
+            if (
+              scope !== getProfile() ||
+              (dirty && json.value && !window.confirm('편집 중인 설정을 가져온 초안으로 바꿀까요?'))
+            )
+              return;
+            choose.value = '';
+            grid.hidden = true;
+            advanced.open = true;
+            dirty = true;
+            json.value = pretty(draft);
+            json.focus();
+          }),
+        );
+        const retain = el('details', {}, el('summary', {}, '보존한 PVC 관리'));
+        for (const [preset, spec] of Object.entries(presets))
+          for (const [component, u] of Object.entries(spec.components)) {
+            if (u.pvc_policy === 'retain')
+              retain.append(claimReview({ preset, component }, scope, revision));
+          }
+        if (retain.children.length > 1) body.append(retain);
         choose.addEventListener('change', () => {
           grid.hidden = !!choose.value;
           advanced.open = !!choose.value;
@@ -717,7 +1080,7 @@ window.createProjectViews = ({
           { class: 'hint' },
           global
             ? 'WSL에서는 가상 디스크와 프로젝트가 있는 Windows 드라이브를 입력하세요. 예: C:, D:'
-            : '포트를 입력하면 자동으로 배정합니다. 공유 DB는 공용 인프라와 자동 포트를 켜고 로컬 이미지 태그를 확인하세요. 비밀번호와 토큰은 입력하지 마세요.',
+            : '포트를 자동 배정하려면 자동 포트를, DB를 공유하려면 공용 인프라도 켜세요. 설정에는 비밀번호와 토큰을 입력하지 마세요.',
         ),
         advanced,
         save,
@@ -749,9 +1112,75 @@ window.createProjectViews = ({
       placeholder: '전수 검사 사유',
     });
     const allocation = el('p', { class: 'hint' });
+    const scope = getProfile();
+    const script = el('textarea', {
+      rows: 6,
+      'aria-label': '격리 검사 스크립트',
+      autocomplete: 'off',
+      spellcheck: 'false',
+      maxlength: 32768,
+    });
+    const lang = el('span');
+    const scriptBox = el(
+      'label',
+      { class: 'job-script' },
+      lang,
+      script,
+      el(
+        'small',
+        {},
+        '코드만 입력하세요. 32 KiB까지 지원하며 키와 외부 통신 없이 실행합니다. 결과는 성공 또는 실패로 확인합니다.',
+      ),
+    );
+    const cpu = el('input', { type: 'number', min: 100, 'aria-label': '실행 CPU 상한 (m)' });
+    const memory = el('input', { type: 'number', min: 64, 'aria-label': '실행 메모리 상한 (MiB)' });
+    const budget = el(
+      'details',
+      { class: 'job-budget' },
+      el('summary', {}, '이번 실행의 자원 상한 낮추기'),
+      el(
+        'div',
+        { class: 'workspace-fields' },
+        el('label', {}, 'CPU (m)', cpu),
+        el('label', {}, '메모리 (MiB)', memory),
+      ),
+    );
+    const sensitive = el('input', { type: 'checkbox' });
+    const intent = el('span');
+    const consent = el('label', { class: 'job-confirm' }, sensitive, intent);
+    let requestId;
+    for (const input of [reason, cpu, memory, script])
+      input.addEventListener('input', () => {
+        requestId = null;
+      });
     const setReasonVisibility = () => {
       const selected = names.find((item) => item.name === preset.value);
       reason.hidden = selected?.level !== 'full';
+      requestId = null;
+      budget.open = false;
+      budget.hidden = !selected?.limits_supported;
+      const component = Object.values(selected?.components || {})[0] || {};
+      for (const [key, input] of [
+        ['cpu_millicores', cpu],
+        ['memory_mib', memory],
+      ]) {
+        input.value = '';
+        if (component[key]) {
+          input.max = input.placeholder = String(component[key]);
+          input.min = String(
+            Math.max(key === 'cpu_millicores' ? 100 : 64, component.requests?.[key] || 0),
+          );
+        }
+      }
+      scriptBox.hidden = !selected?.script_language;
+      script.value = '';
+      lang.textContent =
+        (selected?.script_language === 'node' ? 'Node.js' : 'Python') + ' 격리 검사 스크립트';
+      consent.hidden = !(selected?.credential_delivery || selected?.database_client);
+      sensitive.checked = false;
+      intent.textContent = selected?.database_client
+        ? '이 앱에 ' + selected.database_client + ' 접속 파일을 연결합니다.'
+        : '이번 실행에서만 이 앱에 연결된 인증정보를 파일로 제공합니다.';
       allocation.textContent = selected
         ? `${selected.backend} · ${jobResources(selected.resources)}${selected.keep_running ? ' · 상시 실행' : ''}${Object.values(selected.ports || {}).includes('auto') ? ' · 포트 자동 배정' : ''}`
         : '';
@@ -762,15 +1191,35 @@ window.createProjectViews = ({
       '실행 요청',
       () =>
         run(async () => {
+          if (scope !== getProfile() || !preset.isConnected) return;
+          if (!consent.hidden && !sensitive.checked)
+            throw new Error('앱에 인증정보를 제공할지 확인하세요.');
+          if (!scriptBox.hidden && !script.value.trim())
+            throw new Error('실행할 검사 코드를 입력하세요.');
+          const limits = {};
+          if (!budget.hidden) {
+            if (cpu.value) limits.cpu_millicores = Number(cpu.value);
+            if (memory.value) limits.memory_mib = Number(memory.value);
+          }
+          const id = (requestId ||= crypto.randomUUID());
           const job = await api('/api/v1/workspace/submit', {
             method: 'POST',
             body: JSON.stringify({
               preset: preset.value,
               revision: names.find((item) => item.name === preset.value)?.revision,
+              request_id: id,
+              ...(!scriptBox.hidden ? { script: script.value } : {}),
+              ...(Object.keys(limits).length ? { limits } : {}),
               reason: reason.hidden ? '' : reason.value,
             }),
           });
-          reason.value = '';
+          if (scope !== getProfile() || !preset.isConnected) return;
+          if (requestId === id) {
+            reason.value = '';
+            script.value = '';
+            sensitive.checked = false;
+            requestId = null;
+          }
           showNotice(
             job.state === 'queued'
               ? '실행 요청을 대기열에 넣었습니다.'
@@ -780,7 +1229,17 @@ window.createProjectViews = ({
         }, submit),
       'primary',
     );
-    return el('div', props, el('label', {}, '실행 구성', preset), reason, submit, allocation);
+    return el(
+      'div',
+      props,
+      el('label', {}, '실행 구성', preset),
+      reason,
+      allocation,
+      budget,
+      scriptBox,
+      consent,
+      submit,
+    );
   }
 
   function workspaceRuns(work = {}) {

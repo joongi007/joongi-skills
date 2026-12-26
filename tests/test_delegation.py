@@ -117,6 +117,10 @@ class Delegation(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.owner("handoff_once", **dict(proof, acknowledged=False))
         self.owner("handoff_once", **proof)
+        again = self.agent("handoff", **args)
+        self.assertEqual(again["status"], "approved")
+        self.assertEqual(again["request_id"], one["request_id"])
+        self.assertNotIn(proof["entry"], json.dumps(again))
         with self.assertRaises(RpcError):
             self.owner("handoff_once", **proof)
         with self.assertRaises(RpcError):
@@ -168,6 +172,55 @@ class Delegation(unittest.TestCase):
         with self.assertRaisesRegex(RpcError, "중지"):
             check()
         self.assertEqual(execution.settings(self.hub.state_dir)["mode"], "paused")
+
+    def test_replacement_directory_or_transport_invalidates_approval(self):
+        from types import SimpleNamespace
+
+        path = self.root / "reviews"
+        path.mkdir()
+        self.hub.projects.put({"id": "reviews", "root": str(path)})
+        hub = self.hub.scoped("reviews")
+        config = {"id": "remote", "transport": "http", "policy": {}}
+        client = SimpleNamespace(config=config, transport=object())
+        tool = {"name": "get_issue", "annotations": {"readOnlyHint": True}}
+
+        def request():
+            hub.tool_policy.authorize(
+                config,
+                tool,
+                {"issue": "test"},
+                actor="agent",
+                target=hub.authorization_target(client, client.transport),
+            )
+
+        def held():
+            with self.assertRaises(RpcError) as err:
+                request()
+            return err.exception.data["approval_id"]
+
+        for replace in ("path", "transport"):
+            hub.tool_policy.decide(held(), True, "exact_hour")
+            request()
+            request()
+            if replace == "path":
+                path.rename(self.root / "retired")
+                path.mkdir()
+            else:
+                client.transport = object()
+        held()
+
+    def test_paused_calls_cannot_connect_or_fetch_external_resources(self):
+        self.mode("paused")
+        with (
+            patch.object(self.hub, "probe") as connect,
+            patch.object(self.hub, "require_remote_resource") as read,
+        ):
+            with self.assertRaisesRegex(RpcError, "중지"):
+                self.hub.invoke("hub_connect", {"server": "example"}, actor="agent")
+            with self.assertRaisesRegex(RpcError, "중지"):
+                self.hub.remote_read("example", "mcp://example/document", "resources/read")
+            connect.assert_not_called()
+            read.assert_not_called()
 
     def test_mutable_host_no_autorun_even_with_an_old_preference(self):
         root = self.root / "app"

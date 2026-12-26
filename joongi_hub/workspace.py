@@ -609,8 +609,15 @@ class Workspace:
                     started REAL, finished REAL, log TEXT, target TEXT);
             """)
             db.execute("BEGIN IMMEDIATE")
-            with db:
-                yield db
+            try:
+                with db:
+                    yield db
+            finally:
+                # A queued script can be cancelled without ever starting a worker.
+                if db.total_changes and (self.directory / "inputs").is_dir():
+                    with db:
+                        db.execute("BEGIN IMMEDIATE")
+                        workspace_inputs.sweep(self, db)
         finally:
             db.close()
 
@@ -838,9 +845,7 @@ class Workspace:
                 ).fetchone()
                 if active and original(active) == row["config"]:
                     leases = self.setting(db, "lease:" + active["id"], {})
-                    who = workspace_sessions.identity(
-                        self.setting(db, "policy", DEFAULTS), project, leases
-                    )
+                    who = workspace_sessions.identity({"agent_sessions": True}, project, leases)
                     until = workspace_sessions.expires(active, leases.get(who, 0))
                     item["other_sessions"] = sum(
                         key != who
@@ -1234,8 +1239,14 @@ class Workspace:
             if permit is not None and (not ref or not isinstance(permit, str) or len(permit) != 43):
                 fail("이 실행 구성에서 받은 승인 ID만 사용하세요.")
             proof = environment.digest(permit) if permit else None
-            if ref and actor is not None and (not revision or not request_id):
-                fail("키를 사용하려면 최신 revision과 작업별 request_id를 지정하세요.")
+            if (
+                (ref or script is not None or config.get("database_client"))
+                and actor is not None
+                and (not revision or not request_id)
+            ):
+                fail(
+                    "격리 검사나 인증정보 사용에는 최신 revision과 작업별 request_id가 필요합니다."
+                )
             policy = self.setting(db, "policy", DEFAULTS)
             if limits is not None:
                 shape(limits, ("cpu_millicores", "memory_mib"))
@@ -1296,7 +1307,12 @@ class Workspace:
                         )
                     ):
                         fail("같은 요청 ID의 실행 구성이나 사유가 다릅니다.")
-                    if (ref and actor is not None) or config.get("_script_digest"):
+                    if ref or config.get("_script_digest") or config.get("database_client"):
+                        session = workspace_sessions.current.get()
+                        if actor is not None and (
+                            not session or self.setting(db, "start:" + previous["id"]) != session.id
+                        ):
+                            fail("이 세션의 요청 ID로 상태를 확인하세요.")
                         return self.public(db, previous)
                     if not previous["target"]:
                         workspace_sessions.attach(
@@ -1975,26 +1991,29 @@ def reconcile(workspace, runtime, row):
             db.execute("UPDATE jobs SET note=? WHERE id=?", (note, identity))
 
 
+def prune_history(db):
+    db.execute("DELETE FROM jobs WHERE finished < ?", (time.time() - 7 * 86400,))
+    db.execute(
+        "DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE finished IS NOT NULL "
+        "ORDER BY finished DESC LIMIT -1 OFFSET 512)"
+    )
+    db.execute(
+        "DELETE FROM setting WHERE (key LIKE 'stats:%' OR key LIKE "
+        "'lease:%' OR key LIKE 'agent:%' OR key LIKE 'check:%' "
+        "OR key LIKE 'owner:%' OR key LIKE 'start:%' OR key LIKE 'claim:%' OR key LIKE 'kuids:%') "
+        "AND substr(key,7) NOT IN (SELECT id FROM jobs)"
+    )
+
+
 def tick(workspace, runtime, sample):
     with workspace.db() as db:
-        workspace_inputs.sweep(workspace, db)
         workspace.save(db, "capacity", sample)
         db.execute(
             "UPDATE jobs SET state='failed',note='queue_expired',finished=? "
             "WHERE state='queued' AND created<?",
             (time.time(), time.time() - workspace.setting(db, "policy", DEFAULTS)["queue_seconds"]),
         )
-        db.execute("DELETE FROM jobs WHERE finished < ?", (time.time() - 7 * 86400,))
-        db.execute(
-            "DELETE FROM jobs WHERE id IN (SELECT id FROM jobs WHERE finished IS NOT NULL "
-            "ORDER BY finished DESC LIMIT -1 OFFSET 512)"
-        )
-        db.execute(
-            "DELETE FROM setting WHERE (key LIKE 'stats:%' OR key LIKE "
-            "'lease:%' OR key LIKE 'agent:%' OR key LIKE 'check:%' "
-            "OR key LIKE 'owner:%' OR key LIKE 'start:%' OR key LIKE 'claim:%') "
-            "AND substr(key,7) NOT IN (SELECT id FROM jobs)"
-        )
+        prune_history(db)
         identities = Projects(workspace.directory.parent).registrations()
         registered = {k: v[0] for k, v in identities.items()}
         for row in db.execute("SELECT * FROM jobs WHERE finished IS NULL").fetchall():
@@ -2185,11 +2204,21 @@ def launch(workspace, runtime, work):
                     with workspace.db() as db:
                         key = "claim:" + work["id"]
                         known = workspace.setting(db, key, {})
-                        if name in known and known[name] != uid:
+                        if (
+                            name in known
+                            and known[name] != uid
+                            and not (isinstance(known[name], dict) and isinstance(uid, str))
+                        ):
                             raise ValueError("PVC identity changed")
                         workspace.save(db, key, {**known, name: uid})
 
                 work["record_claim"] = remember_claim
+
+                def record_database(uids):
+                    with workspace.db() as db:
+                        workspace.save(db, "kuids:" + work["id"], uids)
+
+                work["record_database"] = record_database
         if work["preset"].get("_env_ref"):
             options["secrets"] = lambda: environment.workspace_values(
                 workspace.directory.parent, work
@@ -2199,36 +2228,28 @@ def launch(workspace, runtime, work):
         elif work["preset"].get("_script_digest"):
             options["secrets"] = workspace_inputs.take(workspace, work)
         runtime.start(work, **options)
-    except kube_resources.AdmissionError as exc:
+    except (RpcError, *RUNTIME_ERRORS) as exc:
+        reason = exc.reason if isinstance(exc, kube_resources.AdmissionError) else "launch_failed"
+        if isinstance(exc, HostPortInUse):
+            reason = "host_port_in_use"
         with workspace.db() as db:
-            if work.get("admitted"):
+            if work.get("admitted") or (
+                not isinstance(exc, (HostPortInUse, kube_resources.AdmissionError))
+                and (cfg["backend"] != "k3s" or not isinstance(runtime, Runtime))
+            ):
                 db.execute(
                     "UPDATE jobs SET state='cleaning',"
                     "target=COALESCE(target,'failed'),note=? WHERE id=?",
-                    (exc.reason, work["id"]),
+                    (reason, work["id"]),
                 )
             else:
                 db.execute(
-                    "UPDATE jobs SET state=COALESCE(target,'failed'),finished=?,note=? WHERE id=?",
-                    (time.time(), exc.reason, work["id"]),
+                    "UPDATE jobs SET state=COALESCE(target,'failed'),finished=?,"
+                    "note=CASE WHEN target IS NULL THEN ? WHEN "
+                    "note='stop_requested' THEN '' ELSE note END "
+                    "WHERE id=? AND finished IS NULL AND state IN ('starting','cleaning')",
+                    (time.time(), reason, work["id"]),
                 )
-    except HostPortInUse:
-        # Preflight failed before creating resources. A concurrent stop still takes precedence.
-        with workspace.db() as db:
-            db.execute(
-                "UPDATE jobs SET state=COALESCE(target,'failed'),finished=?,"
-                "note=CASE WHEN target IS NULL THEN 'host_port_in_use' "
-                "WHEN note='stop_requested' THEN '' ELSE note END "
-                "WHERE id=? AND finished IS NULL AND state IN ('starting','cleaning')",
-                (time.time(), work["id"]),
-            )
-    except (RpcError, *RUNTIME_ERRORS):
-        with workspace.db() as db:
-            db.execute(
-                "UPDATE jobs SET state='cleaning',target=COALESCE(target,'failed'),"
-                "note='launch_failed' WHERE id=?",
-                (work["id"],),
-            )
 
 
 def worker(workspace, once=False, idle_exit=False):
@@ -2258,6 +2279,9 @@ def _run_worker(workspace, runtime, once, idle_exit):
             )
             last = workspace.setting(db, "maintenance", {}).get("checked_at", 0)
             maintenance = policy["maintenance"] and time.time() - last > 3600
+            if not has_jobs:
+                prune_history(db)
+                workspace_inputs.sweep(workspace, db)
             if idle_exit and not has_jobs and not maintenance:
                 workspace.save(db, "worker_seen", 0)
                 return
@@ -2281,6 +2305,11 @@ def _run_worker(workspace, runtime, once, idle_exit):
 
 def maintain(workspace, runtime, configuration):
     with workspace.db() as db:
+        if (
+            not configuration
+            or workspace.setting(db, "policy", DEFAULTS)["maintenance"] != configuration
+        ):
+            return
         if db.execute(
             "SELECT 1 FROM jobs WHERE started IS NOT NULL AND finished IS NULL"
         ).fetchone():

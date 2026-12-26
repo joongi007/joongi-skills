@@ -44,11 +44,12 @@ class Cluster:
         ns = self.namespace(profile)
         self.names.append(ns)
         pv = "vol-" + ns
-        allowed = (
-            [(self.namespace("one"), "store", 6379, "Ingress")]
+        allowed = [
+            (self.namespace("one"), "store", port, "Ingress")
             if profile == "svc"
-            else [(self.namespace("svc"), "store", 6379, "Egress")]
-        )
+            else (self.namespace("svc"), "store", port, "Egress")
+            for port in (5432, 6379)
+        ]
         manifest = kube_guard.resources(ns, owner, [pv], allowed)
         self.admin("create", "-f", "-", payload=manifest)
         self.admin(

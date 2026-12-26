@@ -24,6 +24,16 @@ def prune(state):
     return grants
 
 
+def revoke(state, name, owner):
+    grants = prune(state)
+    changed = False
+    for permit, g in list(grants.items()):
+        if g["name"] == name and g["actor"] == execution.session(owner):
+            del grants[permit]
+            changed = True
+    return changed
+
+
 def issue(vault, state, request, key, body, ref):
     mode = execution.allowed(vault.hub.state_dir)
     lifetime = body.get("lifetime", "once")

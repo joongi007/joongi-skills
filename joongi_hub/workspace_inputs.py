@@ -41,8 +41,11 @@ def take(workspace, job):
 def sweep(workspace, db):
     if not (workspace.directory / "inputs").exists():
         return
+    paths = list(folder(workspace).iterdir())
+    if not paths:
+        return
     waiting = {r[0] for r in db.execute("SELECT id FROM jobs WHERE state IN ('starting','queued')")}
-    for path in folder(workspace).iterdir():
+    for path in paths:
         if (
             re.fullmatch("[a-f0-9]{20}", path.name)
             and path.name not in waiting

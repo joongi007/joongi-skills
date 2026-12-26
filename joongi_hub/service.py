@@ -6,6 +6,7 @@ import copy
 import hashlib
 import json
 import re
+import secrets
 import threading
 import time
 from contextlib import contextmanager, nullcontext
@@ -355,6 +356,7 @@ class Hub:
 
         self.agent_panels = root_hub.agent_panels if root_hub else AgentPanels(self)
         self.clients = {}
+        self.connection_bindings = {}
         self.health = {}
         self.lock = threading.RLock()
         self.task_slots = threading.BoundedSemaphore(8)
@@ -392,6 +394,7 @@ class Hub:
 
     def disconnect(self, server_id):
         with self.lock:
+            self.connection_bindings.pop(server_id, None)
             client = self.clients.pop(server_id, None)
             if client:
                 client.close()
@@ -1739,7 +1742,19 @@ class Hub:
     def connection_epoch(self, client):
         return self.auth.consent_epoch(client.config), getattr(client, "transport", None)
 
+    def authorization_target(self, client, transport):
+        # A reconnect cannot inherit a previous process's or project's approvals.
+        key = client.config["id"]
+        with self.lock:
+            active = self.connection_bindings.get(key)
+            if not active or active[0] is not client or active[1] is not transport:
+                active = (client, transport, secrets.token_hex(16))
+                self.connection_bindings[key] = active
+        return (execution.binding(self), active[2])
+
     def bound_request(self, client, connection, method, params):
+        if method in ("tools/call", "tasks/update"):
+            execution.allowed(self.state_dir)
         epoch, transport = connection
         if (
             self.client(client.config["id"]) is not client
@@ -1833,7 +1848,7 @@ class Hub:
         ):
             with self.lock:
                 session = self.actor_sessions.setdefault(
-                    actor, workspace_sessions.Session(self.workspace)
+                    actor, workspace_sessions.Session(self.workspace, remote=True)
                 )
             token = workspace_sessions.current.set(session)
             try:
@@ -2004,6 +2019,7 @@ class Hub:
         if name == "hub_read_resource":
             return text_result(self.read_resource(arguments.get("uri", "")))
         if name == "hub_connect":
+            execution.allowed(self.state_dir)
             connected = self.probe(arguments.get("server"))
             return text_result(
                 {
@@ -2097,6 +2113,7 @@ class Hub:
                 arguments,
                 {"inputResponses": input_responses, "requestState": request_state},
                 auth_epoch=consent_epoch,
+                target=self.authorization_target(client, transport) if actor is not None else None,
                 task_id=local_task_id,
                 expected_approval=expected_approval,
                 actor=actor,
@@ -2175,6 +2192,9 @@ class Hub:
                         arguments,
                         follow_up,
                         auth_epoch=consent_epoch,
+                        target=self.authorization_target(client, transport)
+                        if actor is not None
+                        else None,
                         task_id=local_task_id,
                         actor=actor,
                     )
@@ -2580,6 +2600,9 @@ class Hub:
                     arguments,
                     {"inputResponses": accepted, "remote_task": remote_id},
                     auth_epoch=epoch[0],
+                    target=self.authorization_target(client, epoch[1])
+                    if actor is not None
+                    else None,
                     task_id=task_id,
                     actor=actor,
                 )
@@ -2731,6 +2754,7 @@ class Hub:
         return client
 
     def remote_read(self, server_id, original, method):
+        execution.allowed(self.state_dir)
         options = {
             "directory": method == "resources/directory/read",
             "skill": method == "skills/get",
@@ -2927,6 +2951,8 @@ class Hub:
                     raise RpcError(-32602, "Client extensions must be an object")
                 owner = context.get("owner", "local")
                 task_owner = context.get("task_owner", owner)
+                if session := self.actor_sessions.get(owner):
+                    session.touch()
                 if method == "server/discover":
                     result = {
                         "supportedVersions": VERSIONS,
@@ -3145,6 +3171,7 @@ class Hub:
                 elif method == "prompts/list":
                     result = {"prompts": self.prompts()}
                 elif method == "prompts/get":
+                    execution.allowed(self.state_dir)
                     server_id, separator, name = params.get("name", "").partition("__")
                     if not separator:
                         raise RpcError(-32602, "Use a server__prompt name")

@@ -12,7 +12,9 @@ TTL = 120
 
 
 class Session:
-    def __init__(self, workspace, *, pure_stdio=False):
+    def __init__(self, workspace, *, pure_stdio=False, remote=False):
+        self.remote = remote
+        self.touch()
         self.pure_stdio = pure_stdio
         self.workspace = workspace
         self.id = uuid.uuid4().hex
@@ -20,7 +22,11 @@ class Session:
         self.thread = None
         self.lock = threading.Lock()
 
+    def touch(self):
+        self.last_request = time.time()
+
     def activate(self):
+        self.touch()
         with self.lock:
             if self.done.is_set():
                 from joongi_hub.workspace import fail
@@ -49,10 +55,11 @@ class Session:
                     changed = False
                     for who, until in list(holders.items()):
                         if who.endswith(":" + self.id):
-                            if release or until <= now:
+                            deadline = (self.last_request if self.remote else now) + TTL
+                            if release or min(until, deadline) <= now:
                                 del holders[who]
                             else:
-                                holders[who] = expires(row, now + TTL)
+                                holders[who] = expires(row, deadline)
                             changed = True
                             active = True
                     if changed:

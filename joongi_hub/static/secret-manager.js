@@ -183,7 +183,7 @@ window.createSecretView = ({
       );
       const automation = select({
         auto: '허용 범위 안에서 자동 진행',
-        manual: '매번 확인',
+        manual: '인증정보와 외부 호출 매번 확인',
         away: '자리 비움 · 새 승인 요청 보류',
         paused: '새 실행 일시 중지',
       });
@@ -192,7 +192,8 @@ window.createSecretView = ({
       const explainMode = () => {
         automationNote.textContent = {
           auto: '승인한 대상과 남은 횟수 안에서 진행합니다. 추가 권한이 필요하면 확인 창을 엽니다.',
-          manual: 'MCP 호출과 인증정보 사용을 매번 확인합니다. 이미 실행 중인 작업은 계속됩니다.',
+          manual:
+            '외부 MCP 도구와 인증정보 사용을 매번 확인합니다. 기존 작업과 허용한 키 없는 검사는 계속됩니다.',
           away: '새 창을 열지 않습니다. 같은 세션에서 허용한 조회와 격리 작업만 진행하고 나머지 요청은 보류합니다.',
           paused:
             '이 범위에서 새 도구 호출과 실행을 막습니다. 실행 중인 작업은 해당 작업 화면에서 중지하세요.',

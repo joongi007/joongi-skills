@@ -481,6 +481,35 @@ def kubernetes_model(entry, secrets=None):
     return {"apiVersion": "v1", "kind": "List", "items": objects}
 
 
+def matching_controller(entry, obj):
+    cfg = entry["preset"]
+    name = obj["metadata"]["name"]
+    spec = obj.get("spec", {}).get("template", {}).get("spec", {})
+    containers = spec.get("containers", [])
+    if len(containers) != 1 or spec.get("initContainers"):
+        return False
+    container = containers[0]
+    component = container.get("name", "")
+    unit = cfg["components"].get(component)
+    if (
+        not unit
+        or name != f"jh-{entry['id']}-{component}"
+        or spec.get("automountServiceAccountToken") is not False
+        or spec.get("serviceAccountName") != kube_guard.RUNNER
+        or container.get("image") != unit["image"]
+        or container.get("imagePullPolicy") != "Never"
+        or container.get("args")
+        or container.get("envFrom")
+    ):
+        return False
+    expected = unit.get("command", [])
+    if cfg.get("script_language"):
+        expected = workspace_inputs.command(cfg)
+    if cfg.get("database") == "valkey8":
+        expected = workspace_databases.VALKEY
+    return container.get("command", []) == expected
+
+
 class Runtime:
     def __init__(self, command=run):
         self.command = command
@@ -581,7 +610,6 @@ class Runtime:
             kube_guard.preflight(self, entry, claims, bool(secrets or preset.get("database")))
             if verify:
                 verify()
-            entry["admitted"] = True
         for name, unit in preset["components"].items():
             if preset["backend"] == "k3s" and unit.get("data"):
                 kube_volumes.ensure(self, entry, name, unit)
@@ -601,7 +629,11 @@ class Runtime:
         if preset["backend"] == "compose":
             self.docker(entry, "up", "--detach", "--no-build", "--pull", "never", secrets=secrets)
         else:
-            self.kube(entry, "create", "-f", "-", payload=kubernetes_model(entry, secrets))
+            payload = kubernetes_model(entry, secrets)
+            entry["admitted"] = True
+            self.kube(entry, "create", "-f", "-", payload=payload)
+            if preset.get("database") and (remember := entry.get("record_database")):
+                remember(workspace_databases.cluster_target(self, entry)[0])
 
     def check_project_pvc(self, entry, claim, target, storage_mib=None):
         if not target.is_dir():
@@ -719,6 +751,8 @@ class Runtime:
                 for pod in pods
             )
             return "running" if running else "starting"
+        if any(not matching_controller(entry, obj) for obj in found):
+            return "failed"
         ready = all(
             obj["spec"].get("replicas", 1) == expected[obj["metadata"]["name"]]
             and obj.get("status", {}).get("observedGeneration") == obj["metadata"]["generation"]

@@ -261,6 +261,68 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.workspace.configure(self.a, self.config)
 
+    def test_inactive_http_clients_cannot_extend_or_inherit_a_local_lease(self):
+        from joongi_hub.workspace_sessions import TTL, Session, current
+
+        self.config["presets"]["dev"]["share_with"] = ["beta"]
+        self.workspace.configure(self.a, self.config)
+        self.workspace.apply_policy({"infrastructure": True})
+        self.workspace.lease(self.b, "alpha/dev", "acquire")
+        session = Session(self.workspace, remote=True)
+        with patch.object(self.workspace, "wake"):
+            token = current.set(session)
+            try:
+                self.assertNotIn("expires", self.workspace.shared(self.b)[0])
+                self.workspace.lease(self.b, "alpha/dev", "acquire")
+                self.assertIn("expires", self.workspace.shared(self.b)[0])
+                session.last_request = time.time() - TTL - 1
+                session.refresh(False)
+                self.assertNotIn("expires", self.workspace.shared(self.b)[0])
+            finally:
+                current.reset(token)
+                session.close()
+        self.assertIn("expires", self.workspace.shared(self.b)[0])
+
+    @unittest.skipUnless(os.name == "posix", "Private spool requires POSIX")
+    def test_changed_scripts_are_idempotent_and_clear_on_cancel_without_worker(self):
+        from joongi_hub.workspace_sessions import Session, current
+        from tests.test_workspace_live import PY
+
+        cfg = {
+            "backend": "compose",
+            "kind": "job",
+            "script_language": "python",
+            "components": {"check": {"image": PY}},
+        }
+        self.workspace.configure(self.a, {"presets": {"lint": cfg}})
+        session = Session(self.workspace, pure_stdio=True)
+        token = current.set(session)
+        try:
+            with patch.object(self.workspace, "wake"):
+                args = {
+                    "preset": "lint",
+                    "actor": "writer",
+                    "request_id": "id0",
+                    "script": "assert True",
+                }
+                with self.assertRaises(RpcError):
+                    self.workspace.submit(self.a, **args)
+                args["revision"] = self.workspace.status(self.a)["presets"][0]["revision"]
+                for i in range(100):
+                    args.update(request_id=f"check-{i}", script=f"assert {i}>=0")
+                    accepted = self.workspace.submit(self.a, **args)
+                    self.assertEqual(accepted["state"], "queued")
+                    self.assertEqual(self.workspace.submit(self.a, **args)["id"], accepted["id"])
+                    self.assertEqual(
+                        self.workspace.stop(self.a, accepted["id"])["state"], "cancelled"
+                    )
+                self.workspace.submit(self.a, **{**args, "request_id": "leaving"})
+                session.close()
+                self.assertFalse(list((self.workspace.directory / "inputs").iterdir()))
+        finally:
+            current.reset(token)
+            session.close()
+
     def test_lease_revocation_and_distinct_browser_owner(self):
         from joongi_hub.workspace_sessions import Session, current
 

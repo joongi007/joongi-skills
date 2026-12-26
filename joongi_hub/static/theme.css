@@ -2646,3 +2646,64 @@ textarea {
     grid-column: 1;
   }
 }
+
+.workspace-editor h4,
+.workspace-fields > .hint,
+.workspace-launch :is(.job-budget, .job-confirm, .job-script) {
+  grid-column: 1 / -1;
+  flex-basis: 100%;
+  min-width: 0;
+  margin: 0;
+}
+.workspace-editor h4 {
+  padding-block: 1em 0.15em;
+  border-top: 1px solid var(--border-soft);
+}
+.workspace-editor :is(details, code, pre),
+.pod-stats {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.workspace-launch textarea {
+  width: 100%;
+  font: 14px/1.6 monospace;
+  resize: vertical;
+}
+.workspace-launch .job-confirm {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.workspace-launch small,
+.workspace-editor .hint {
+  color: var(--muted);
+  font-weight: 400;
+}
+.workspace-launch .workspace-fields,
+.import-preview button,
+.claim-review {
+  margin-top: 12px;
+}
+.claim-review,
+.import-preview,
+.pod-stats {
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+}
+.claim-review {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.claim-review > div {
+  flex-basis: 100%;
+  min-width: 0;
+}
+.claim-review > div:empty {
+  display: none;
+}
+.workspace-editor pre {
+  white-space: pre-wrap;
+}

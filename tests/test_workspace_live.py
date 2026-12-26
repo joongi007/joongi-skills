@@ -364,7 +364,42 @@ class LiveWorkspace(unittest.TestCase):
                     self.assertEqual(c.rowcount, 0)
             finally:
                 conn.close()
+        project = self.projects["one"]
+        client_backend = self.cluster.context("one") if BACKEND == "k3s" else self.backend
+
+        def run_postgres(sql, key):
+            command_line = [
+                "/bin/sh",
+                "-ec",
+                "cd /run/secrets; test ! -e JH_ADMIN; test ! -e JH_BOOTSTRAP; "
+                'export PGUSER="$(cat DB_USER)" PGDATABASE="$(cat DB_DATABASE)" '
+                'PGPASSWORD="$(cat DB_PASSWORD)" PGHOST="$(cat DB_HOST)" '
+                'PGPORT="$(cat DB_PORT)" PGCONNECT_TIMEOUT=3; '
+                "for attempt in 1 2 3 4 5; do pg_isready -q -t 3 && break; sleep 1; done; "
+                # Execute the insert exactly once. A retry may only check connectivity.
+                'test "$(psql -XAtq --set ON_ERROR_STOP=on -c "$1")" = 2',
+                "check",
+                sql,
+            ]
+            cfg = {
+                **client_backend,
+                "kind": "job",
+                "database_client": "svc/store",
+                "components": {"app": {"image": PG, "command": command_line}},
+            }
+            self.ws.configure(project, {"presets": {"pgapp": cfg}})
+            request = self.ws.submit(project, "pgapp", request_id=key)
+            self.wait(request, "succeeded", project)
+
+        count = "SELECT count(*) FROM app.messages"
+        run_postgres("INSERT INTO app.messages(payload) VALUES ('{}'); " + count, "insert-once")
         self.release(job)
+        for name in ("one", "two"):
+            self.ws.lease(self.projects[name], "svc/store", "acquire")
+        restored = self.ws.status(self.svc)["jobs"][0]
+        self.wait(restored, "running")
+        run_postgres(count, "verify-restored")
+        self.release(restored)
         if BACKEND == "k3s":
             target = {"preset": "store", "component": "db"}
             review = workspace_settings.request(self.ws, self.svc, {"release_claim": target})
