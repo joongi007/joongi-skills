@@ -47,7 +47,8 @@ def approval_status(status, grant=None):
             "remaining": grant["remaining"],
             "expires": grant["expires"],
             "next": (
-                "If asked to run, call hub_workspace_capacity FIRST. Then "
+                "Only if asked to run, reuse this turn's hub_workspace_capacity revision "
+                "or call it once if missing. Then "
                 "hub_workspace_submit(preset,revision,request_id=new job ID,permit=approval ID). "
                 "Keep IDs private."
             )

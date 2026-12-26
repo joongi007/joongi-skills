@@ -649,6 +649,7 @@ class EnvironmentTests(unittest.TestCase):
         project, ws = self.m.hub.project, self.hub.workspace
         config = {
             "backend": "compose",
+            "docker_socket": str(self.root / "fixture.sock"),
             "kind": "job",
             "components": {"app": {"image": "fixture@sha256:" + "a" * 64}},
         }
@@ -707,6 +708,7 @@ class EnvironmentTests(unittest.TestCase):
                 "presets": {
                     "dev": {
                         "backend": "compose",
+                        "docker_socket": str(self.root / "fixture.sock"),
                         "kind": "job",
                         "components": {"app": {"image": "fixture@sha256:" + "b" * 64}},
                     }

@@ -112,21 +112,25 @@ TOOL_SEARCH_ALIASES = {
 }
 
 ROUTES = (
-    "등록된 개발 환경 요청·시작 (registered dev environment), ports, DB, Compose/k3s: "
-    "call hub_workspace_capacity({}) directly first. Only to start, then "
+    "격리 앱 승인 ID를 확인할 땐 hub_environment(action=status,request_id)부터 호출. "
+    "No capacity check before approval status.\n"
+    "등록된 개발 환경 요청·시작 (registered dev "
+    "environment), ports, DB, Compose/k3s without receipt: "
+    "call hub_workspace_capacity({}) directly once. Only to start, then "
     "hub_workspace_submit(preset,revision,request_id). Skip hub_environment.\n"
     "키 등록 여부·프로젝트 키 입력 (key inventory or registration): hub_secret only, "
     "even for a project variable. Skip environment inspection.\n"
-    "승인한 호스트 실행 (host launch with approval ID): hub_environment(action=run, "
-    "preset,request_id) once. Use hub_environment for saved commands and .env.\n"
+    "승인한 호스트 실행 (host launch with approval ID): only hub_environment(action=run, "
+    "preset,request_id) once. No capacity check. Use hub_environment for saved commands and .env.\n"
 )
 SETUP_ROUTE = (
-    "New folder registration, first launch or first-run cost only: use only hub_project_setup. "
+    "새 폴더 등록·첫 실행·첫 실행 비용 (new projects): use only hub_project_setup. "
+    "No capacity check.\n"
 )
 COMPACT_ROUTE = (
-    "New folder registration, first launch or first-run cost only: use only hub_call. "
+    "새 폴더 등록·첫 실행·첫 실행 비용 (new projects): use only hub_call. "
     'Set name="hub_project_setup" and put setup fields directly inside arguments. '
-    "Never call hub_project_setup directly or nest hub_call. "
+    "Never call hub_project_setup directly or nest hub_call. No capacity check.\n"
 )
 HUB_INSTRUCTIONS = (
     "Only for 프로젝트 등록·첫 실행·비용 확인: action=propose "
@@ -138,7 +142,8 @@ HUB_INSTRUCTIONS = (
     "for owner entry, estimate={currency:'KRW' or 'USD',per_call:number,calls:integer} "
     "only given both rate and count. One owner review includes cost before launch. "
     "Follow next_call once if present. Never repeat propose or show request_id. "
-    "After approval use action=status with the original request_id. For stop use it too. "
+    "If still pending, after owner approval use action=status with the original request_id. "
+    "Use it for stop too. Do not poll a finished result. "
     "Report only the latest result, replacing earlier pending. "
     "Keys apply once. Running does not mean server ready. "
     "On pending, paused or denied do not retry or use another tool/shell for the blocked step. "
@@ -205,7 +210,8 @@ WORKSPACE_INSTRUCTIONS = (
     '1. 앱 승인 조회는 hub_environment({"action":"status","request_id":"<승인 ID>"})만 사용. '
     "Skip inspect and preset when checking an approval receipt in session. "
     "hub_approval_status is ONLY for external MCP calls. Never print any receipt.\n"
-    "2. 실행 전 항상 hub_workspace_capacity({})로 revision 조회. 승인 후·반복 실행도 필수. "
+    "2. 격리 앱을 실행할 때 hub_workspace_capacity({})로 revision을 "
+    "한 번만 조회. 같은 턴에 이미 조회했다면 재사용. "
     "Use active for URLs, shared_services for DBs.\n"
     "3. hub_workspace_submit(preset,revision,request_id=new ASCII job ID). "
     "For a specific approval add permit=approval ID. Omit permit for session reuse. "
@@ -926,7 +932,8 @@ class Hub:
     def session_instructions(self):
         compact = self.catalog_preferences.get()["exposure"] == "compact"
         instructions = (
-            ROUTES
+            (COMPACT_ROUTE if compact else SETUP_ROUTE)
+            + ROUTES
             + (
                 "Compact mode: use listed tools directly. For hidden tools such as hub_secret "
                 "and hub_environment call hub_call(name,arguments) with known inputs. "
@@ -934,7 +941,6 @@ class Hub:
                 else ""
             )
             + (WORKSPACE_INSTRUCTIONS if self.workspace.enabled(self.project) else "")
-            + (COMPACT_ROUTE if compact else SETUP_ROUTE)
             + HUB_INSTRUCTIONS
         )
         try:

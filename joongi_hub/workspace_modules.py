@@ -49,8 +49,11 @@ def catalog(workspace, project):
     yield descriptor(
         CAPACITY,
         (
-            "등록된 개발 환경 요청·시작은 이 도구부터 호출. First for "
-            "registered dev environments, jobs, ports and shared DBs. "
+            "등록된 개발 환경 요청·시작은 이 도구부터 호출. "
+            "프로젝트 등록·첫 실행 비용·호스트 명령·키 등록에는 사용하지 마세요. "
+            "승인 ID를 확인할 때는 hub_environment status가 먼저입니다. "
+            "Check capacity once per turn for registered "
+            "dev environments, jobs, ports and shared DBs. "
             "Check presets and pass the selected revision to hub_workspace_submit. "
             "When explaining monitoring mention Compose totals and k3s pods, not JVM heap, "
             "storage cost and consent. "
