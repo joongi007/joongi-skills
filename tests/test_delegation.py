@@ -92,6 +92,45 @@ class Delegation(unittest.TestCase):
             browser.assert_not_called()
         self.assertNotIn("fixture-no-release", json.dumps(self.manager.view()))
 
+    def test_ten_checks_require_a_single_scoped_decision_and_no_away_prompts(self):
+        with (
+            patch.object(
+                self.hub.agent_panels, "open", return_value={"browser_opened": True}
+            ) as browser,
+            patch.object(secret_use, "use", return_value={"ok": True}) as remote,
+        ):
+            for mode, approvals in (("manual", 10), ("auto", 1)):
+                browser.reset_mock()
+                remote.reset_mock()
+                self.mode(mode)
+                decisions = 0
+                for i in range(10):
+                    request = self.agent("request", mode, **self.credential)
+                    receipt = request["request_id"]
+                    if request["status"] == "pending":
+                        decisions += 1
+                        self.owner(
+                            "approve",
+                            id=digest(receipt),
+                            lifetime="once" if mode == "manual" else "session",
+                            max_uses=10,
+                        )
+                        if mode == "auto":
+                            self.mode("away")
+                    else:
+                        self.assertEqual(request["status"], "approved")
+                    result = self.agent(
+                        "use", mode, operation_id=f"check-{i:03}", request_id=receipt
+                    )
+                    self.assertNotIn("fixture-no-release", json.dumps(result))
+                self.assertEqual(
+                    (decisions, browser.call_count, remote.call_count), (approvals, approvals, 10)
+                )
+            extra = self.agent("request", "auto", **self.credential)
+            self.assertEqual(extra["status"], "pending")
+            self.assertFalse(extra["browser_opened"])
+            self.assertEqual((browser.call_count, remote.call_count), (1, 10))
+
     def test_explicit_plaintext_never_exported_from_vault_or_task(self):
         self.mode("away")
         args = {
@@ -140,6 +179,44 @@ class Delegation(unittest.TestCase):
         with patch("joongi_hub.secret_manager.time.time", return_value=time.time() + 61):
             self.assertFalse(self.manager.view()["pending"])
             self.assertFalse(self.manager.pending)
+
+    def test_approval_status_tracks_suspension_without_consuming_grant(self):
+        self.mode("away")
+        receipt = self.agent("request", **self.credential)["request_id"]
+        self.owner("approve", id=digest(receipt), lifetime="session", max_uses=2)
+        for mode, status in (("paused", "paused"), ("manual", "approval_required")):
+            self.mode(mode)
+            self.assertEqual(self.agent("status", request_id=receipt)["status"], status)
+            with self.assertRaises(RpcError):
+                self.agent("use", request_id=receipt, operation_id="valid-id")
+        self.mode("auto")
+        restored = self.agent("status", request_id=receipt)
+        self.assertEqual((restored["status"], restored["remaining"]), ("approved", 2))
+
+    def test_away_request_survives_switch_to_manual_without_repeat_permission(self):
+        config = {"id": "issues", "transport": "http", "policy": {}}
+        tool = {"name": "get_issue", "annotations": {"readOnlyHint": True}}
+        policy = self.hub.tool_policy
+
+        def call(**kwargs):
+            policy.authorize(config, tool, {"issue": "123"}, actor="a", **kwargs)
+
+        self.mode("away")
+        with self.assertRaises(RpcError) as held:
+            call()
+        ticket = held.exception.data["approval_id"]
+        self.assertTrue(policy.get(ticket)["repeatable"])
+        self.mode("manual")
+        self.assertFalse(policy.get(ticket)["repeatable"])
+        self.assertFalse(policy.list()[0]["repeatable"])
+        with self.assertRaises(RpcError):
+            policy.decide(ticket, True, "session")
+        policy.decide(ticket, True)
+        call(expected_approval=ticket)
+        with self.assertRaises(RpcError) as again:
+            call()
+        self.assertNotEqual(ticket, again.exception.data["approval_id"])
+        self.assertFalse(policy.grants())
 
     def test_pause_denial_and_account_change(self):
         self.mode("away")

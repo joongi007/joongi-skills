@@ -100,7 +100,8 @@ def remove(runtime, job, unit, expected_uid=None):
     meta = pvc["metadata"]
     labels = meta.get("labels", {})
     mode = unit["pvc_policy"]
-    if mode == "temporary" and isinstance(expected_uid, dict):
+    recovering = mode == "temporary" and isinstance(expected_uid, dict)
+    if recovering:
         # Recover a committed create whose reply was lost. Never adopt a namesake.
         intent = expected_uid.get("intent")
         if (
@@ -113,6 +114,7 @@ def remove(runtime, job, unit, expected_uid=None):
         expected_uid = meta.get("uid")
     if mode == "temporary" and (not expected_uid or meta.get("uid") != expected_uid):
         # A conflicting or recreated claim belongs to another run.
+        job["preserved"] = True
         return
     if (
         not meta.get("uid")
@@ -125,6 +127,11 @@ def remove(runtime, job, unit, expected_uid=None):
         or mode not in ("temporary", "retain")
     ):
         raise ValueError("PVC 소유권을 확인할 수 없습니다.")
+    if recovering:
+        registry = job.setdefault("claim_ids", {})
+        if remember := job.get("pin_uid"):
+            remember("claim:", registry, unit["claim"], meta["uid"])
+        registry[unit["claim"]] = meta["uid"]
     ns = cfg["namespace"]
     path = f"/api/v1/namespaces/{ns}/persistentvolumeclaims/" + unit["claim"]
     runtime.kube(

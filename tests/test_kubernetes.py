@@ -25,7 +25,7 @@ from joongi_hub import (
 from joongi_hub.errors import RpcError
 from joongi_hub.kube_resources import AdmissionError
 from joongi_hub.service import Hub
-from joongi_hub.workspace import entry, get_preset, register, tick
+from joongi_hub.workspace import entry, get_preset, reconcile, register, tick
 from joongi_hub.workspace_runtime import (
     KubeConfigChanged,
     Runtime,
@@ -383,6 +383,79 @@ class KubernetesTests(unittest.TestCase):
         dep["spec"]["template"]["spec"]["containers"][0]["image"] = "new"
         with self.assertRaises(ValueError):
             run(dep, svc)
+
+    def test_cleanup_pins_each_recovered_uid_before_retry(self):
+        job = self.case()
+        runtime = Runtime()
+        self.addCleanup(runtime.close)
+        identity = job["id"]
+        cfg = json.loads(job["config"])
+        cfg["components"]["demo"].update(pvc_policy="temporary", claim="temp", pv="local-pv")
+        name = "jh-" + identity + "-demo"
+        key = "Deployment/" + name
+        initial = {"intent": "original"}
+        with self.ws.db() as db:
+            db.execute(
+                "UPDATE jobs SET config=?,state='cleaning',target='stopped' WHERE id=?",
+                (json.dumps(cfg), identity),
+            )
+            self.ws.save(db, "kuids:" + identity, initial)
+            self.ws.save(db, "claim:" + identity, {"temp": initial})
+        controller = {
+            "metadata": {
+                "namespace": self.ns,
+                "name": name,
+                "uid": "first-controller",
+                "labels": {kube_guard.LABEL: identity},
+                "annotations": {kube_objects.MARK: "original"},
+            }
+        }
+        claim = {
+            "metadata": {
+                "namespace": self.ns,
+                "name": "temp",
+                "uid": "first-claim",
+                "annotations": {"hub.joongi.io/intent": "original"},
+                "labels": {
+                    kube_guard.LABEL: identity,
+                    kube_guard.OWNER: self.owner,
+                    "hub.joongi.io/lifetime": "temporary",
+                },
+            },
+            "spec": {"volumeName": "local-pv"},
+        }
+        deleted = []
+
+        def cluster(_job, method, *args, payload=None):
+            if method == "delete":
+                uid = payload["preconditions"]["uid"]
+                with self.ws.db(write=False) as db:
+                    prefix, which = (
+                        ("kuids:", key) if uid == "first-controller" else ("claim:", "temp")
+                    )
+                    self.assertEqual(self.ws.setting(db, prefix + identity)[which], uid)
+                deleted.append(uid)
+                raise OSError("response lost")
+            self.assertEqual(method, "get")
+            if "deployments" in args:
+                return json.dumps(controller) if controller else ""
+            return json.dumps(claim)
+
+        def retry():
+            with self.ws.db(write=False) as db:
+                row = self.ws.find(db, self.project, identity)
+            reconcile(self.ws, runtime, row)
+            return self.ws.status(self.project, identity)
+
+        with patch.object(runtime, "kube", side_effect=cluster):
+            self.assertEqual(retry()["state"], "cleaning")
+            self.assertEqual(deleted, ["first-controller"])
+            controller.clear()
+            self.assertEqual(retry()["state"], "cleaning")
+            self.assertEqual(deleted, ["first-controller", "first-claim"])
+            claim["metadata"]["uid"] = "different"
+            self.assertEqual(retry()["note"], "kubernetes_resource_changed")
+            self.assertEqual(deleted, ["first-controller", "first-claim"])
 
     def test_delete_pinned_uid_and_preserve_replacement_after_lost_response(self):
         job = self.case()

@@ -645,6 +645,108 @@ class EnvironmentTests(unittest.TestCase):
         self.assertFalse(source.exists())
         self.assertEqual(mock.call_args.args[1]["services"]["app"]["secrets"], ["TOKEN"])
 
+    def test_workspace_receipt_tracks_image_before_reserving_any_usage(self):
+        project, ws = self.m.hub.project, self.hub.workspace
+        config = {
+            "backend": "compose",
+            "kind": "job",
+            "components": {"app": {"image": "fixture@sha256:" + "a" * 64}},
+        }
+        ws.configure(project, {"presets": {"verify": config}})
+        self.manage(
+            **{
+                **self.body,
+                "preset": "verify",
+                "mode": "compose",
+                "command": [],
+                "workspace_revision": environment.configuration_id(self.m.presets()["verify"]),
+            }
+        )
+        with patch.object(environment, "open_review") as opened:
+            result = self.m.call({"action": "prepare", "preset": "verify"}, "http-local", False)
+            self.assertEqual(result["status"], "connection_required")
+            self.assertNotIn("request_id", result)
+            opened.assert_not_called()
+            self.assertFalse(self.m.requests)
+            info = self.m.call({"action": "inspect"}, "http-local", False)
+            self.assertEqual(info["presets"]["verify"]["approval"], "connection_required")
+        receipt = self.call("prepare", preset="verify")["request_id"]
+        key = environment.digest(receipt)
+        ref = self.m.vault.state()["environments"]["verify"]["ref"]
+        self.manage("allow", preset="verify", id=key, ref=ref, lifetime="session", max_uses=2)
+        self.assertEqual(self.call("status", request_id=receipt)["status"], "approved")
+        config["components"]["app"]["image"] = "fixture@sha256:" + "b" * 64
+        ws.configure(project, {"presets": {"verify": config}})
+        status = self.call("status", request_id=receipt)
+        self.assertEqual(status["status"], "unavailable")
+        self.assertNotIn("submit", status["next"])
+        details = self.call("inspect")["presets"]["verify"]
+        self.assertTrue(details["needs_review"])
+        self.assertNotIn("submit", details["next"])
+        revision = ws.status(project)["presets"][0]["revision"]
+        with self.assertRaisesRegex(RpcError, "다시 검토"):
+            ws.submit(
+                project,
+                "verify",
+                request_id="stale-job",
+                actor="test",
+                revision=revision,
+                permit=receipt,
+            )
+        self.assertEqual(self.m.vault.state()["execution_grants"][key]["remaining"], 2)
+        with ws.db(write=False) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0], 0)
+
+    def test_new_bindings_cannot_start_old_work_or_kill_a_running_job(self):
+        from joongi_hub import workspace_access
+
+        project = self.m.hub.project
+        self.hub.workspace.configure(
+            project,
+            {
+                "presets": {
+                    "dev": {
+                        "backend": "compose",
+                        "kind": "job",
+                        "components": {"app": {"image": "fixture@sha256:" + "b" * 64}},
+                    }
+                }
+            },
+        )
+        self.manage(
+            **{
+                **self.body,
+                "command": [],
+                "mode": "compose",
+                "workspace_revision": environment.configuration_id(self.m.presets()["dev"]),
+                "variables": {"TOKEN": {"source": "dotenv"}},
+            }
+        )
+        key = environment.digest(self.call("prepare")["request_id"])
+        vault = self.m.vault
+        ref = vault.state()["environments"]["dev"]["ref"]
+        self.manage("allow", id=key, ref=ref, lifetime="session")
+        work = {"name": "dev", "id": "running", "preset": {"_grant": key, "_env_ref": [ref, 0]}}
+        with vault.lock:
+            self.assertEqual(
+                workspace_access.permission(
+                    vault, vault.state(), "dev", "test", ref, job="running"
+                ),
+                key,
+            )
+        replacement = self.call("prepare", bindings={"TOKEN": "input"})
+        for denied in (False, True):
+            if denied:
+                self.manage("deny", id=environment.digest(replacement["request_id"]))
+            state = vault.state()
+            workspace_access.valid(vault, state, work)
+            with self.assertRaises(RpcError):
+                workspace_access.valid(vault, state, work, starting=True)
+            self.assertIsNone(workspace_access.permission(vault, state, "dev", "test", ref))
+        self.manage("cancel_grant", id=key)
+        with self.assertRaises(RpcError):
+            workspace_access.valid(vault, vault.state(), work)
+
     def test_worker_binding(self):
         ws = self.hub.workspace
         project = self.m.hub.project
@@ -678,6 +780,20 @@ class EnvironmentTests(unittest.TestCase):
         ref = self.m.vault.state()["environments"]["dev"]["ref"]
         self.manage("allow", id=environment.digest(receipt), ref=ref, lifetime="session")
         self.assertTrue(self.m.vault.state()["execution_grants"])
+        for revision, (mode, expected) in enumerate(
+            (("paused", "paused"), ("manual", "approval_required"), ("auto", "approved"))
+        ):
+            self.m.vault.manage(
+                dict(action="automation", profile="web", mode=mode, revision=revision)
+            )
+            view = self.call("status", request_id=receipt)
+            self.assertEqual(view["status"], expected)
+            if expected != "approved":
+                self.assertNotIn("submit", view["next"])
+            if mode == "paused":
+                details = self.call("inspect")["presets"]["dev"]
+                self.assertEqual(details["approval"], "paused")
+                self.assertEqual(details["next"], view["next"])
         origin = self.root.rename(self.root.with_name("old"))
         self.root.mkdir()
         self.assertEqual(self.call("status", request_id=receipt)["status"], "unavailable")

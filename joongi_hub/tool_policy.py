@@ -224,7 +224,6 @@ class ToolPolicy:
                 payload["target"] = target
             payload["repeatable"] = bool(
                 session
-                and mode in ("away", "auto")
                 and self.eligible(config, tool)
                 and not any(v is not None for v in (continuation or {}).values())
             )
@@ -283,6 +282,7 @@ class ToolPolicy:
             )
             if (
                 payload.get("repeatable")
+                and mode in ("away", "auto")
                 and not db.execute(
                     "SELECT 1 FROM approvals WHERE identity=? AND status='approved'", (identity,)
                 ).fetchone()
@@ -410,12 +410,26 @@ class ToolPolicy:
             {"approval_id": request_id, "server": config["id"], "tool": name},
         )
 
+    def review_payload(self, encoded):
+        data = json.loads(encoded)
+        if data.get("repeatable") and execution.settings(self.path.parent)["mode"] not in (
+            "away",
+            "auto",
+        ):
+            data["repeatable"] = False
+        return data
+
     def list(self):
         with self.db() as db:
             db.execute("DELETE FROM approvals WHERE expires < ?", (time.time(),))
             self.prune_inactive(db)
             return [
-                {"id": row[0], **json.loads(row[1]), "status": row[2], "expires_at": row[3]}
+                {
+                    "id": row[0],
+                    **self.review_payload(row[1]),
+                    "status": row[2],
+                    "expires_at": row[3],
+                }
                 for row in db.execute(
                     "SELECT id,payload,status,expires FROM approvals "
                     "WHERE status!='denied' ORDER BY expires"
@@ -519,7 +533,7 @@ class ToolPolicy:
         ):
             return {"approval_id": request_id, "status": "unavailable"}
         return {
-            **json.loads(row[0]),
+            **self.review_payload(row[0]),
             "approval_id": request_id,
             "status": row[1],
             "expires_at": row[2],

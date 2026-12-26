@@ -14,10 +14,20 @@ from joongi_hub.storage import atomic_json
 SALT = secrets.token_bytes(32)
 MODES = ("auto", "manual", "away", "paused")
 DEFAULT = {"mode": "auto", "revision": 0}
+PAUSED_NEXT = "Owner paused execution. Check status after resuming."
 HOLD = (
     "Do not retry, use a shell, or request raw keys. Keep the original receipt private. "
     "Finish independent work. Check the original status after owner review."
 )
+
+
+def connection_required():
+    return {
+        "status": "connection_required",
+        "execution": "not_started",
+        "instructions": "Use stdio, an initialized session or a private X-Joongi-Connection. "
+        "No approval was requested. Do not retry on this connection.",
+    }
 
 
 def session(owner):
@@ -55,6 +65,21 @@ def change(directory, mode, revision):
 
 def interactive(hub):
     return settings(hub.state_dir)["mode"] in ("auto", "manual")
+
+
+def held_approval(directory, *, repeated=False):
+    """Reflect the current mode without consuming or reopening a grant."""
+    mode = settings(directory)["mode"]
+    if mode == "paused":
+        return {"status": "paused", "next": PAUSED_NEXT}
+    if mode == "manual" and repeated:
+        return {
+            "status": "approval_required",
+            "reason": "manual",
+            "next": "This repeat grant cannot be used in manual mode. "
+            "Use a separate one-time approval only if asked.",
+        }
+    return None
 
 
 def allowed(directory):

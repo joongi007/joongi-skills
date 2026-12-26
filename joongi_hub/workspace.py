@@ -514,9 +514,11 @@ def descriptors():
             [],
         ),
         (
-            "Run or reuse an approved isolated app (격리 앱), service or test/render job. "
-            "Pass the preset name and its revision from status. Full jobs need a reason. "
-            "Send a fresh request_id per job, reuse on retry. script only "
+            "Call hub_workspace_capacity FIRST, even after approval and for repeat use. "
+            "실행·재사용 권장 인수: preset, revision from capacity, request_id (new job ID). "
+            "All three required for credentials, scripts and DB clients. "
+            "Run an isolated app, service or job. Full jobs need a reason. "
+            "Reuse job ID on retry. script only "
             "for script_language presets, with no secrets. "
             "If credential_scope, call hub_environment(action=prepare,"
             "preset) once without bindings. "
@@ -1245,7 +1247,7 @@ class Workspace:
                 config["_script_digest"] = hashlib.sha256(script.encode()).hexdigest()
             elif script is not None:
                 fail("등록한 격리 검사에서만 스크립트를 받을 수 있습니다.")
-            ref = environment.workspace_ref(self.directory.parent, project, preset)
+            ref = environment.workspace_ref(self.directory.parent, project, preset, config=config)
             if revision is not None and revision != preset_revision(
                 spec["config"], registration, ref
             ):
@@ -1907,6 +1909,25 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
     return None
 
 
+def persist_recovered_uid(workspace, identity, prefix, previous, name, uid):
+    # Compare and pin before DELETE so a restart cannot follow a replacement object.
+    key = prefix + identity
+    try:
+        with workspace.db() as db:
+            current = workspace.setting(db, key, {})
+            if (
+                current != previous
+                or not db.execute(
+                    "SELECT 1 FROM jobs WHERE id=? AND target IS NOT NULL AND finished IS NULL",
+                    (identity,),
+                ).fetchone()
+            ):
+                raise kube_objects.UnconfirmedOwnership()
+            workspace.save(db, key, {**current, name: uid})
+    except sqlite3.Error as exc:
+        raise kube_objects.UnconfirmedOwnership() from exc
+
+
 def reconcile(workspace, runtime, row):
     job = entry(row)
     identity = job["id"]
@@ -1931,6 +1952,7 @@ def reconcile(workspace, runtime, row):
             with workspace.db(write=False) as db:
                 job["resource_ids"] = workspace.setting(db, "kuids:" + identity, {})
                 job["claim_ids"] = workspace.setting(db, "claim:" + identity, {})
+            job["pin_uid"] = lambda *args: persist_recovered_uid(workspace, identity, *args)
         if target:
             runtime.stop(job)
             with workspace.db() as db:

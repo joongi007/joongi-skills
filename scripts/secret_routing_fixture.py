@@ -56,6 +56,10 @@ for line in sys.stdin:
                 args.get("request_id") and args.get("revision")
             ):
                 response = None
+            if name == "hub_workspace_configure" and set(args) != {"import_file"}:
+                response = None
+            if name == "hub_infra_lease" and args.get("action") != "acquire":
+                response = None
             if name == "hub_search":
                 response = snapshot["search"].get(args.get("query", "").lower(), [])
             if name == "hub_get_item":

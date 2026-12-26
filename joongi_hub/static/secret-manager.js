@@ -325,7 +325,7 @@ window.createSecretView = ({
             const mode = select({
               process: '프로세스 환경변수',
               file: '임시 .env 파일',
-              ...(!req?.command?.length
+              ...(!req?.host_only && !req?.command?.length
                 ? Object.fromEntries(
                     Object.values(e.compose).map((c) => [
                       c.backend,
@@ -344,7 +344,12 @@ window.createSecretView = ({
               if (['compose', 'k3s'].includes(saved.mode) && !Object.hasOwn(e.compose, existing))
                 return note('실행 작업에서 고정된 이미지와 격리 조건을 다시 확인하세요.');
               mode.value = saved.mode;
-            } else if (req && !req.command?.length && Object.hasOwn(e.compose, name.value)) {
+            } else if (
+              req &&
+              !req.host_only &&
+              !req.command?.length &&
+              Object.hasOwn(e.compose, name.value)
+            ) {
               mode.value = e.compose[name.value].backend;
             }
             const original = saved?.command || e.presets[existing || req?.name]?.command;
@@ -675,7 +680,10 @@ window.createSecretView = ({
             const details = el('details', {}, el('summary', {}, '명령과 변수 선택'), setup(req));
             const newBindings = Object.keys(req.bindings || {}).length > 0;
             const workspace =
-              old?.auto && isolated(old.mode) && e.compose[req.name]?.backend === old.mode;
+              !req.host_only &&
+              old?.auto &&
+              isolated(old.mode) &&
+              e.compose[req.name]?.backend === old.mode;
             const canReuse =
               (workspace || old?.command?.length) &&
               !old.needs_review &&

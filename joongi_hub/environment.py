@@ -25,6 +25,14 @@ from joongi_hub.secret_use import FIELDS, require
 from joongi_hub.workspace_volumes import require_ignored
 
 TOOL = "hub_environment"
+ISOLATED = (
+    "Never use action=run for this app. Check hub_workspace_capacity then submit "
+    "via hub_workspace_submit. If approval_required follow the returned arguments."
+)
+REUSE = (
+    "Use hub_workspace_capacity then hub_workspace_submit(preset,"
+    "revision,request_id=new job ID). Omit permit."
+)
 ACTIONS = ("inspect", "prepare", "run", "status", "stop")
 RUN_NOTICE = (
     "신뢰하는 코드만 실행하세요. 프로그램과 하위 프로세스가 선택한 값을 읽습니다. "
@@ -32,20 +40,44 @@ RUN_NOTICE = (
 )
 
 
+def approval_status(status, grant=None):
+    if grant:
+        return {
+            "status": "approved" if grant["remaining"] else "exhausted",
+            "remaining": grant["remaining"],
+            "expires": grant["expires"],
+            "next": (
+                "If asked to run, call hub_workspace_capacity FIRST. Then "
+                "hub_workspace_submit(preset,revision,request_id=new job ID,permit=approval ID). "
+                "Keep IDs private."
+            )
+            if grant["remaining"]
+            else execution.HOLD,
+        }
+    if status in ("denied", "unavailable", "superseded", "expired"):
+        return {
+            "status": status,
+            "next": "Do not retry. Report status without the private request ID.",
+        }
+    return {"status": status}
+
+
 def descriptor():
     return {
         "name": TOOL,
         "description": "Check app execution approval (격리 앱 승인 "
-        "확인) with action=status, preset and request_id. "
+        '확인) in session: {"action":"status","request_id":"<approval ID>"} only. '
         "run is for approved HOST launches only. Start isolated apps via hub_workspace_submit. "
-        "Project environment. inspect once for names only. "
+        "For registered dev environments start with hub_workspace_capacity. "
+        "For API key registration or inventory use only hub_secret. "
+        "To check variable bindings inspect once for names only. "
         "Never read files or ask for values. "
         "prepare opens owner review. Bind variables to input, dotenv-live, "
         "hub://project/db/password or hub://global/billing/key. "
         "Only if requested, ?fallback=dotenv reads .env at launch when the alias was absent "
         "at approval. Key changes need new approval. No values in MCP. "
         "Local code and child processes can read keys. No sandbox or full source check. "
-        "Same session: use preset and request_id for approval status and run. "
+        "For host run send preset and request_id. "
         "Each host launch needs owner consent. After run use "
         "preset for status/stop, plus control if returned. "
         "For approved pinned Compose or k3s use hub_workspace_submit. "
@@ -77,7 +109,7 @@ def descriptor():
                     "type": "string",
                     "description": (
                         "Never send with prepare. For status include the private "
-                        "43-character approval request and preset. Never print this ID. "
+                        "43-character approval ID. Omit preset for session approval checks. "
                         "For host run include it once. For isolated apps use it as permit. "
                         "Omit for process status or stop. Never share it."
                     ),
@@ -289,11 +321,9 @@ class Environments:
             if item["mode"] in workspace_access.BACKENDS:
                 config = supported.get(name)
                 item["approval"] = "owner_review"
-                if (
-                    not config
-                    or not eligible(config)
-                    or item.get("workspace_revision") != configuration_id(config)
-                ):
+                if not private:
+                    item["next"] = ISOLATED
+                if not reviewed_app(item, config):
                     item.update(auto=False, needs_review=True)
                 if actor and item["auto"] and data["automation"] in ("auto", "away", "manual"):
                     token = workspace_access.permission(self.vault, state, name, owner, item["ref"])
@@ -303,8 +333,7 @@ class Environments:
                             approval="allowed",
                             remaining=grant["remaining"],
                             expires=grant["expires"],
-                            next="Submit via hub_workspace_submit with a fresh request_id. "
-                            "This session grant needs no permit or new approval.",
+                            next=REUSE,
                         )
                 if not private:
                     item["auto"] = item["approval"] == "allowed"
@@ -316,6 +345,16 @@ class Environments:
                 item.update(auto=False, needs_review=True, approval="owner_review")
                 for key in ("remaining", "expires", "next"):
                     item.pop(key, None)
+            if not private:
+                if data["automation"] == "paused":
+                    item.update(approval="paused", auto=False, next=execution.PAUSED_NEXT)
+                elif owner == "http-local" and item["mode"] in workspace_access.BACKENDS:
+                    item.update(
+                        approval="connection_required",
+                        next=execution.connection_required()["instructions"],
+                    )
+                elif item.get("needs_review"):
+                    item["next"] = "Configuration changed. Ask the owner to review it before use."
         if not private:
             if actor:
                 data["pending"] = [
@@ -386,6 +425,7 @@ class Environments:
                         "id": key,
                         "name": r["name"],
                         "once_only": not execution.session(r["owner"]),
+                        "host_only": r["owner"] == "http-local",
                         "recipient": (execution.session(r["owner"]) or "stateless")[:12],
                         "command": r.get("command"),
                         "bindings": r["bindings"],
@@ -551,7 +591,7 @@ class Environments:
                 ):
                     name = row["name"]
                 if action == "status" and (not row or row["owner"] != owner or row["name"] != name):
-                    return {"status": "unavailable"}
+                    return approval_status("unavailable")
                 require(
                     row
                     and row["epoch"] == state.get("env_epoch", 0)
@@ -561,23 +601,27 @@ class Environments:
                 if action == "status":
                     if row["status"] == "approved" and row.get("workspace"):
                         grant = workspace_access.prune(state).get(key)
-                        if not grant:
-                            return {"status": "unavailable"}
-                        return {
-                            "status": "approved" if grant["remaining"] else "exhausted",
-                            "remaining": grant["remaining"],
-                            "expires": grant["expires"],
-                            "next": "Use hub_workspace_submit with preset "
-                            "and permit=request_id. No host launch.",
-                        }
+                        if not grant or not reviewed_app(
+                            state.get("environments", {}).get(name), self.presets().get(name)
+                        ):
+                            return approval_status("unavailable")
+                        if grant["remaining"] and (
+                            hold := execution.held_approval(
+                                self.hub.state_dir, repeated=grant["lifetime"] != "once"
+                            )
+                        ):
+                            return hold
+                        return approval_status("approved", grant)
                     if row["status"] == "approved":
+                        if hold := execution.held_approval(self.hub.state_dir):
+                            return hold
                         return {
                             "status": "approved",
                             "next": (
                                 "Only if launch was requested, run with this preset and request_id."
                             ),
                         }
-                    return {"status": row["status"]}
+                    return approval_status(row["status"])
             if not key and action in ("status", "stop") and owner == "http-local":
                 job = self.jobs.get(name) or self.results.get(name)
                 if not control or not job or job.get("control") != digest(control):
@@ -604,13 +648,22 @@ class Environments:
                                 or (usable(saved) and match[3] in FIELDS[saved["kind"]])
                             )
                 saved = state.get("environments", {}).get(name)
+                isolated = saved and saved["mode"] in workspace_access.BACKENDS
+                if owner == "http-local" and (
+                    isolated
+                    or (
+                        not saved
+                        and not command
+                        and (candidate := self.presets().get(name))
+                        and eligible(candidate)
+                    )
+                ):
+                    return execution.connection_required()
                 if (
-                    saved
-                    and saved["mode"] in workspace_access.BACKENDS
+                    isolated
                     and not suggested
                     and not command
-                    and saved.get("workspace_revision")
-                    == configuration_id(self.presets().get(name))
+                    and reviewed_app(saved, self.presets().get(name))
                     and workspace_access.permission(self.vault, state, name, owner, saved["ref"])
                 ):
                     check_references(self.vault, state, saved)
@@ -620,7 +673,7 @@ class Environments:
                         "remaining": user_plan["remaining"],
                         "expires": user_plan["expires"],
                         "preset": name,
-                        "next": "Use hub_workspace_submit. No host launch.",
+                        "next": REUSE,
                     }
                 if owner != "http-local":
                     for pending in self.requests.values():
@@ -638,12 +691,13 @@ class Environments:
                                 "request_id": pending["receipt"],
                                 "next": (
                                     "Wait for owner input. "
-                                    "Keep this preset and request_id for approval status and run."
+                                    "Check status with request_id only. For "
+                                    "host run keep both preset and request_id."
                                 )
                                 + review_hint(local),
                             }
                 reserve_request(self.requests, 16)
-                if workspace_access.revoke(state, name, owner):
+                if workspace_access.supersede(state, name, owner):
                     self.vault.commit(state, "review", name)
                 for pending in self.requests.values():
                     if (
@@ -726,6 +780,8 @@ class Environments:
                     if not plan["auto"] and owner != "web":
                         return {"status": "approval_required", "next": "prepare"}
                 if plan["mode"] in ("compose", "k3s"):
+                    if owner == "http-local":
+                        return execution.connection_required()
                     return {"status": "workspace", "next": "hub_workspace_submit", "preset": name}
                 if command and command != plan["command"]:
                     return {"status": "approval_required", "next": "prepare"}
@@ -758,8 +814,12 @@ class Environments:
             "browser_opened": opened,
             "next": (
                 "Owner reviews 비밀 관리 → 프로젝트 환경. Continue independent tasks. "
-                "Check hub_environment status with preset and this request_id after approval. "
-                "Only run host commands here. Never ask for keys."
+                + (
+                    "Check hub_environment status with preset and request_id. "
+                    if owner == "http-local"
+                    else "Check hub_environment status with request_id only. "
+                )
+                + "Keep both preset and request_id for host run only. Never ask for keys."
             )
             + review_hint(local),
         }
@@ -904,7 +964,7 @@ class Environments:
             if action == "deny":
                 require(row)
                 row["status"] = "denied"
-                workspace_access.revoke(state, name, row["owner"])
+                workspace_access.supersede(state, name, row["owner"])
                 self.vault.commit(state, "deny", name)
                 return {"ok": True}
             require(state["enabled"])
@@ -1083,6 +1143,15 @@ def configuration_id(preset):
     return hashlib.sha256(json.dumps(preset, sort_keys=True).encode()).hexdigest()
 
 
+def reviewed_app(item, config):
+    return bool(
+        item
+        and config
+        and eligible(config)
+        and item.get("workspace_revision") == configuration_id(config)
+    )
+
+
 def eligible(config):
     return (
         config["backend"] in workspace_access.BACKENDS
@@ -1136,12 +1205,14 @@ def workspace_vault(directory, project):
     )
 
 
-def workspace_ref(directory, project, name):
+def workspace_ref(directory, project, name, *, config=None):
     vault = workspace_vault(directory, project)
     state = vault.state()
     item = state.get("environments", {}).get(name)
     if item and item["mode"] in workspace_access.BACKENDS:
         require(state["enabled"] and item["auto"])
+        if config is not None and not reviewed_app(item, config):
+            env.fail("고정 앱 구성이 바뀌었습니다. 인증정보 연결을 다시 검토하세요.")
         check_references(vault, state, item)
         return [item["ref"], state.get("env_epoch", 0)]
     return None

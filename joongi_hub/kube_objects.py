@@ -145,6 +145,11 @@ def stop(runtime, work):
                 registry, kind, item
             ):
                 raise UnconfirmedOwnership()
+            if not pinned:
+                key = identity(kind, name)
+                if remember := work.get("pin_uid"):
+                    remember("kuids:", registry, key, meta["uid"])
+                registry[key] = meta["uid"]
             if not meta.get("deletionTimestamp"):
                 api, resource = ENDPOINTS[kind]
                 path = f"/{api}/namespaces/{cfg['namespace']}/{resource}/{name}"

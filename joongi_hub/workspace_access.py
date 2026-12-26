@@ -41,12 +41,16 @@ def bound(vault, state):
     return prune(state)
 
 
-def revoke(state, name, owner):
+def supersede(state, name, owner):
     grants = prune(state)
     changed = False
     for permit, g in list(grants.items()):
-        if g["name"] == name and g["actor"] == execution.session(owner):
-            del grants[permit]
+        if g["name"] == name and g["actor"] == execution.session(owner) and not g.get("superseded"):
+            # A proposal retires unused approvals. Running jobs keep their original deadline.
+            if g["jobs"]:
+                g.update(remaining=0, superseded=True)
+            else:
+                del grants[permit]
             changed = True
     return changed
 
@@ -55,6 +59,7 @@ def issue(vault, state, request, key, body, ref):
     mode = execution.allowed(vault.hub.state_dir)
     lifetime = body.get("lifetime", "once")
     durations = {"once": 600, "session": 28800, "hour": 3600}
+    require(request["owner"] != "http-local")
     actor = execution.session(request["owner"])
     count = body.get("max_uses", 20)
     require(
@@ -89,6 +94,7 @@ def permission(vault, state, name, owner, ref, proof=None, *, job=None, existing
     for key, grant in reversed(list(bound(vault, state).items())):
         if (
             grant["name"] != name
+            or grant.get("superseded")
             or grant["ref"] != ref
             or grant["actor"] != actor
             or (not actor and not proof)
@@ -117,6 +123,7 @@ def valid(vault, state, work, *, starting=False):
         grant = bound(vault, state).get(key)
         require(
             grant
+            and not (starting and grant.get("superseded"))
             and (
                 not starting
                 or execution.allowed(vault.hub.state_dir) != "manual"

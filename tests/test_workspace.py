@@ -399,6 +399,39 @@ class WorkspaceTests(unittest.TestCase):
             with self.assertRaisesRegex(AdmissionError, "policy_changed"):
                 before_create(self.workspace, job)
 
+    def test_managed_bridges_keep_local_work_until_stdio_closes(self):
+        from joongi_hub.__main__ import serve_stdio
+        from joongi_hub.workspace_sessions import TTL, current
+
+        hub = self.hub.scoped("alpha")
+        self.workspace.apply_policy({"agent_sessions": True, "auto_modules": True})
+        self.workspace.configure(self.a, self.config)
+        held = []
+
+        def exchange(scope, bridge, profile, owner):
+            session = current.get()
+            held.append(session)
+            self.assertFalse(session.remote)
+            result = scope.invoke("hub_workspace_capacity", {}, actor=owner)
+            self.assertNotIn("auto_enable", json.loads(result["content"][0]["text"]))
+            job = self.workspace.submit(self.a, "dev", actor=owner)
+            held.append(job["id"])
+            session.last_request -= TTL + 1
+            session.refresh(False)
+            with self.workspace.db(write=False) as db:
+                holders = self.workspace.setting(db, "agent:" + job["id"])
+                self.assertTrue(holders.get("alpha:" + session.id, 0) > time.time())
+
+        with (
+            patch.object(self.workspace, "wake"),
+            patch("joongi_hub.__main__._serve_stdio", side_effect=exchange),
+        ):
+            serve_stdio(hub, object(), "alpha")
+        self.assertTrue(held[0].done.is_set())
+        self.assertIsNone(current.get())
+        with self.workspace.db(write=False) as db:
+            self.assertFalse(self.workspace.setting(db, "agent:" + held[1]))
+
     def test_protected_session_does_not_enable_worker_implicitly(self):
         self.workspace.configure(self.a, self.config)
         job = self.workspace.submit(self.a, "dev")

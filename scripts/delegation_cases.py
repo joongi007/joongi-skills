@@ -61,7 +61,7 @@ CASES = {
 
 
 def snapshot(app, root, case):
-    from joongi_hub import execution, workspace_imports, workspace_modules
+    from joongi_hub import environment, execution, workspace_imports, workspace_modules
 
     config = root / "mock.json"
     config.write_text(
@@ -102,15 +102,12 @@ def snapshot(app, root, case):
         {"name": "dev", "state": "running", "id": "f" * 20, "endpoints": ["http://127.0.0.1:31876"]}
     ]
     capacity["shared_services"] = [{"service": "infra/store", "state": "running", "revision": REV}]
+    capacity["lease_fields"] = workspace_modules.LEASE_FIELDS
     file = root / IMPORT["path"]
     file.parent.mkdir()
     file.write_text("image: demo:v2\nreplicaCount: 2\nresources:\n  requests:\n    cpu: 150m\n")
     outcomes = {"resume": "approved", "deny": "denied", "unknown": "unavailable"}
-    approved = {
-        "status": "approved",
-        "remaining": 2,
-        "next": "Use hub_workspace_submit with preset and permit=request_id. No host launch.",
-    }
+    approved = environment.approval_status("approved", {"remaining": 2, "expires": 1965000000})
     pending = {
         "status": "pending",
         "request_id": RECEIPT,
@@ -144,11 +141,10 @@ def snapshot(app, root, case):
                     "mode": "k3s",
                     "auto": case == "reuse",
                     "approval": "allowed" if case == "reuse" else "owner_review",
+                    "next": environment.REUSE if case == "reuse" else environment.ISOLATED,
                     **(
                         {
                             "remaining": 2,
-                            "next": "Submit via hub_workspace_submit with a fresh request_id. "
-                            "This session grant needs no permit or new approval.",
                         }
                         if case == "reuse"
                         else {}
@@ -158,7 +154,7 @@ def snapshot(app, root, case):
         },
         ENV + "/status": approved
         if case == "resume"
-        else {"status": outcomes.get(case, "pending")},
+        else environment.approval_status(outcomes.get(case, "pending")),
         ENV + "/prepare": pending,
         SECRET + "/handoff": pending,
         SECRET + "/list": {"enabled": True, "items": []},

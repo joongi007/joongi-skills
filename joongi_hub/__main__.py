@@ -30,9 +30,20 @@ from joongi_hub.upstream import MAX_MESSAGE, HttpTransport
 
 
 def serve_stdio(hub, bridge=None, profile="global"):
+    from joongi_hub.workspace_sessions import Session, current
+
     owner = "stdio-" + secrets.token_hex(20)
     try:
-        _serve_stdio(hub, bridge, profile, owner)
+        if not isinstance(hub, Hub):
+            return _serve_stdio(hub, bridge, profile, owner)
+        # Local work belongs to this stdio process, including in HTTP bridge mode.
+        session = Session(hub.workspace, pure_stdio=bridge is None)
+        token = current.set(session)
+        try:
+            _serve_stdio(hub, bridge, profile, owner)
+        finally:
+            current.reset(token)
+            session.close()
     finally:
         if isinstance(bridge, HttpTransport):
             bridge.close()
@@ -649,18 +660,7 @@ def main(argv=None):
             scoped = hub.scoped(args.profile)
             if args.registration is not None and scoped.registration != args.registration:
                 raise RpcError(-32602, "프로젝트가 변경됐습니다. 다시 연결하세요.")
-            if bridge:
-                serve_stdio(scoped, bridge, args.profile)
-            else:
-                from joongi_hub.workspace_sessions import Session, current
-
-                session = Session(hub.workspace, pure_stdio=True)
-                token = current.set(session)
-                try:
-                    serve_stdio(scoped, None, args.profile)
-                finally:
-                    current.reset(token)
-                    session.close()
+            serve_stdio(scoped, bridge, args.profile)
     except KeyboardInterrupt:
         pass
     except (RpcError, OSError) as exc:

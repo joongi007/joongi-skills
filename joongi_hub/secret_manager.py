@@ -88,7 +88,12 @@ def descriptor():
     return {
         "name": TOOL,
         "description": 'All keys in ONE call: {"action":"list"}. No other fields. '
-        "Request owner input via action=request + alias + kind, even when off. "
+        "원문을 에이전트에 직접 전달하는 승인 요청은 action=handoff만 사용. "
+        "ONLY for explicit agent plaintext delivery: handoff(alias,kind,field,purpose) for a "
+        "fresh manual entry. For api_key use field=key. No lifetime, target or mode. "
+        "Stop at pending. No receive unless asked after separate owner consent. "
+        "For app use or storage only, request owner input "
+        "via action=request + alias + kind, even when off. "
         "Prefill known mode + target, lifetime, expires_at, env and preset. "
         "For storage without a check use mode=store. Bind a global key via hub_environment. "
         "For env only: mode=project + env. Omit target and lifetime. Skip use. "
@@ -97,16 +102,18 @@ def descriptor():
         "키 만료·교체 예약 조회: list. Owner manages rotation in 비밀 관리. "
         "Enable/disable/revoke require owner review. Auto reuses a bounded check for the same "
         "account and session. Supply a unique operation_id per check and reuse it on retry. "
-        "On hold finish independent tasks. Never bypass with shell. For explicit user requests "
-        "to give THIS agent plaintext ONLY, handoff(alias,kind,field,purpose) requests a new "
-        "manual entry. For api_key use field=key. Omit lifetime, target, mode. Poll "
-        "status then receive once. Never use this for an app or stored keys.",
+        "On hold finish independent tasks. Never bypass with shell. No vault export.",
         "inputSchema": {
             "type": "object",
             "additionalProperties": False,
             "required": ["action"],
             "properties": {
-                "action": {"type": "string", "enum": ACTIONS},
+                "action": {
+                    "type": "string",
+                    "enum": ACTIONS,
+                    "description": "request = app or storage only. Explicit agent plaintext "
+                    "approval = handoff (alias, kind, field, purpose).",
+                },
                 "alias": LABEL,
                 "purpose": {"type": "string", "minLength": 4, "maxLength": 160},
                 "field": {
@@ -416,8 +423,10 @@ class SecretManager:
                 }
             if opening:
                 saved = state["saved"].get(args.get("alias"))
-                if action == "handoff":
-                    require(enabled)
+                if action == "handoff" and not enabled:
+                    raise RpcError(
+                        -32043, "같은 범위에서 소유자가 비밀 관리를 켠 뒤 별도 전달을 요청하세요."
+                    )
                 if saved and action == "request" and enabled:
                     require(args["kind"] == saved["kind"])
                     if not matches(args, saved):
@@ -488,6 +497,8 @@ class SecretManager:
                             )
                         ):
                             if pending["status"] == "approved":
+                                if hold := execution.held_approval(self.hub.state_dir):
+                                    return hold
                                 return {
                                     "status": "approved",
                                     "request_id": pending["receipt"],
@@ -526,6 +537,12 @@ class SecretManager:
                     return {"status": "unavailable"}
                 if action == "status":
                     lease = state["leases"].get(key)
+                    if row["status"] == "approved" and (
+                        hold := execution.held_approval(
+                            self.hub.state_dir, repeated=bool(lease and not lease["once"])
+                        )
+                    ):
+                        return hold
                     return {
                         "status": row["status"],
                         "expires": row["expires"],

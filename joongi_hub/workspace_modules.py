@@ -24,6 +24,7 @@ CAPACITY = "hub_workspace_capacity"
 PLAN = "hub_module_propose"
 INSIGHTS = "hub_workspace_insights"
 LEASE = "hub_infra_lease"
+LEASE_FIELDS = "hub_infra_lease(action=acquire, service, revision). Return via action=release."
 TOOLS = (CAPACITY, PLAN, INSIGHTS, LEASE)
 
 
@@ -48,7 +49,8 @@ def catalog(workspace, project):
     yield descriptor(
         CAPACITY,
         (
-            "Start here for existing dev environments (등록된 환경), jobs, ports and shared DBs. "
+            "등록된 개발 환경 요청·시작은 이 도구부터 호출. First for "
+            "registered dev environments, jobs, ports and shared DBs. "
             "Check presets and pass the selected revision to hub_workspace_submit. "
             "When explaining monitoring mention Compose totals and k3s pods, not JVM heap, "
             "storage cost and consent. "
@@ -102,9 +104,9 @@ def catalog(workspace, project):
         yield descriptor(
             LEASE,
             (
-                "Lease a shared service in this session, or "
-                "release its lease. See shared_services in "
-                "hub_workspace_capacity and pass its revision. For DB use a "
+                "임대: action=acquire, service, revision "
+                "from hub_workspace_capacity.shared_services. "
+                "Return via action=release. For DB use a "
                 "matching approved database_client preset. No raw credentials."
             ),
             "공용 인프라 PostgreSQL Redis Valkey 임대 반환",
@@ -220,6 +222,8 @@ def invoke(workspace, project, name, args, *, actor=None):
     )
     if project and policy.get("infrastructure"):
         status["shared_services"] = workspace.shared(project)
+        if status["shared_services"]:
+            status["lease_fields"] = LEASE_FIELDS
     if (
         policy.get("auto_modules")
         and status.get("presets")

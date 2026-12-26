@@ -112,11 +112,13 @@ TOOL_SEARCH_ALIASES = {
 }
 
 ROUTES = (
-    "Host launch with approval ID (승인한 호스트 실행): hub_environment(action=run, "
-    "preset,request_id) once. Saved host commands and .env also use hub_environment. "
-    "Registered dev environment (등록된 환경), ports, DB or Compose/k3s jobs: "
-    "hub_workspace_capacity first, then hub_workspace_submit(preset,revision,request_id) "
-    "only to start. Neither case needs project setup. "
+    "등록된 개발 환경 요청·시작 (registered dev environment), ports, DB, Compose/k3s: "
+    "call hub_workspace_capacity({}) directly first. Only to start, then "
+    "hub_workspace_submit(preset,revision,request_id). Skip hub_environment.\n"
+    "키 등록 여부·프로젝트 키 입력 (key inventory or registration): hub_secret only, "
+    "even for a project variable. Skip environment inspection.\n"
+    "승인한 호스트 실행 (host launch with approval ID): hub_environment(action=run, "
+    "preset,request_id) once. Use hub_environment for saved commands and .env.\n"
 )
 SETUP_ROUTE = (
     "New folder registration, first launch or first-run cost only: use only hub_project_setup. "
@@ -146,21 +148,22 @@ HUB_INSTRUCTIONS = (
     "No chat secrets or file reads. For key inventory, expiry or rotation call "
     "hub_secret({action:'list'}) "
     "exactly once total for ALL kinds. Omit alias and kind. Off means unknown. Stop there "
-    "unless asked for owner input, then request once with action=request, alias and kind. "
+    "unless asked for app key input, then request once with action=request, alias and kind. "
+    "에이전트가 원문을 직접 받는 승인 요청은 "
+    "hub_secret(action=handoff, alias, kind, field, purpose)만 사용. "
+    "Only on explicit request, new manual entry. For api_key use field=key. "
+    "Never add lifetime or auto-receive. No vault export. "
     "Named project credential registration: hub_secret only, mode=project, env maps "
-    "variable to field. Existing project presets or .env: use hub_environment. "
+    "variable to field. "
     "For shared keys propose bindings {VAR:'hub://global/alias/key'} on that project. "
     "Only if asked, ?fallback=dotenv uses .env when the alias was absent at approval. "
     "Reapprove key changes. dotenv-live rereads .env. Local code and children can read "
     "keys without sandboxing or full source checks. "
     "hub_environment only: inspect once for names. For owner input prepare once, wait at "
-    "pending. Use the SAME "
-    "preset and request_id for approval status and run. Only run on explicit launch. "
+    "pending. Approval status uses request_id. Host run uses preset plus request_id. "
+    "Only run on explicit launch. "
     "Host launches always need approval. For unattended work use an approved workspace "
     "or a scoped check. Never hand plaintext to the agent for app use. "
-    "Only if the user explicitly wants the model to receive a value, hub_secret handoff "
-    "requests fresh owner input and consent. Use only action=handoff, alias,"
-    " kind, field and purpose. For api_key use field=key. Omit lifetime. No vault export. "
     "After run use preset for process status/stop, plus control if returned. "
     "For MCP provider login use hub_auth_start. "
     "For 'check my Hub', docs or notes, search local skills first (kind=local_skill). "
@@ -198,20 +201,21 @@ HUB_INSTRUCTIONS = (
     "Wait for upstream results before making dependent calls."
 )
 WORKSPACE_INSTRUCTIONS = (
-    "Isolated app (격리 앱, Compose/k3s): run with hub_workspace_capacity then "
-    "hub_workspace_submit(preset,revision,request_id=fresh job id). For an existing "
-    "session grant (반복 허용) submit directly without permit. No approval ID needed. "
-    "For a specific approval receipt check hub_environment(action=status,preset=app name,"
-    "request_id=receipt), never hub_approval_status. On approved pass the receipt as permit. "
-    "Use action=run for host commands only. "
-    "If credential_scope is returned, follow its exact next_tool and arguments once. "
-    "Omit request_id and bindings on prepare. Continue independent tasks. "
-    "Reuse identical job fields on retry. Use script only on script_language presets "
-    "with no secrets. For a shared DB use hub_infra_lease then the approved database_client. "
-    "For current URLs read hub_workspace_capacity.active only. Do not also call "
-    "hub_workspace_status. Never guess endpoints, start another runtime or print receipts. "
-    "Preview Compose/Kubernetes/Helm YAML via hub_workspace_configure("
-    "import_file={format:'compose'|'kubernetes'|'helm',path:relative_path}) only. "
+    "격리 앱(Compose/k3s) 실행 순서 · Isolated jobs:\n"
+    '1. 앱 승인 조회는 hub_environment({"action":"status","request_id":"<승인 ID>"})만 사용. '
+    "Skip inspect and preset when checking an approval receipt in session. "
+    "hub_approval_status is ONLY for external MCP calls. Never print any receipt.\n"
+    "2. 실행 전 항상 hub_workspace_capacity({})로 revision 조회. 승인 후·반복 실행도 필수. "
+    "Use active for URLs, shared_services for DBs.\n"
+    "3. hub_workspace_submit(preset,revision,request_id=new ASCII job ID). "
+    "For a specific approval add permit=approval ID. Omit permit for session reuse. "
+    "Retry with identical fields. Use script only with script_language and no secrets. "
+    "If credential_scope, send exactly the returned next_tool and arguments once. "
+    "Hold and continue independent work.\n"
+    "DB 임대: hub_infra_lease(action=acquire,service,revision) after capacity. "
+    "Preview YAML: hub_workspace_configure with ONLY "
+    '{"import_file":{"format":"compose|kubernetes|helm","path":"relative path"}}. '
+    "No mode or change. Never launch outside Hub. "
 )
 CONTEXT_INSTRUCTIONS = (
     " Use hub_context_search and hub_context_read when the task needs missing context "
@@ -922,14 +926,14 @@ class Hub:
     def session_instructions(self):
         compact = self.catalog_preferences.get()["exposure"] == "compact"
         instructions = (
-            (
-                "Compact mode: for hub_environment, hub_secret and other hidden builtins "
-                "call hub_call(name,arguments) directly when you know the inputs. "
+            ROUTES
+            + (
+                "Compact mode: use listed tools directly. For hidden tools such as hub_secret "
+                "and hub_environment call hub_call(name,arguments) with known inputs. "
                 if compact
                 else ""
             )
             + (WORKSPACE_INSTRUCTIONS if self.workspace.enabled(self.project) else "")
-            + ROUTES
             + (COMPACT_ROUTE if compact else SETUP_ROUTE)
             + HUB_INSTRUCTIONS
         )
@@ -1517,8 +1521,9 @@ class Hub:
             ),
             (
                 "hub_approval_status",
-                "External MCP tool calls only (40-character approval_id). "
-                "For app execution requests use hub_environment status with preset and request_id. "
+                "외부 도구 호출 승인 전용. 격리 앱 실행 승인은 hub_environment(action=status). "
+                "External MCP only (40-character approval_id). "
+                "Never print receipts. "
                 "Use wait_seconds=20 to wait for the user decision without repeated polling. "
                 "No approval capability is returned. Do not retry a denied call.",
             ),
@@ -1871,12 +1876,7 @@ class Hub:
             raise RpcError(
                 -32043,
                 "작업 실행·중지·임대에는 요청자를 구분할 수 있는 연결이 필요합니다.",
-                {
-                    "status": "connection_required",
-                    "execution": "not_started",
-                    "instructions": "Use stdio, an initialized session "
-                    "or a private X-Joongi-Connection. " + execution.HOLD,
-                },
+                execution.connection_required(),
             )
         if (name in workspace_modules.TOOLS or name in WORKSPACE_TOOLS) and (
             execution.session(actor) and not workspace_sessions.current.get()
