@@ -308,6 +308,7 @@ class HttpTransport:
         self.config = config
         self.auth = auth
         self.session = None
+        self.connection_open = False
         self.version = MODERN
 
     def exchange(self, message, raw=None, _retried=False):
@@ -339,6 +340,8 @@ class HttpTransport:
                     allow_anonymous=message["method"] in {"initialize", "server/discover"},
                 )
             )
+        if raw is None and "X-Joongi-Connection" in headers:
+            self.connection_open = True
         if raw is not None:
             headers = raw.get("headers", {"Accept": "application/json"})
         reflected_headers = [
@@ -506,7 +509,7 @@ class HttpTransport:
     def close(self):
         from joongi_hub.local_auth import LocalAuth
 
-        if self.session and isinstance(self.auth, LocalAuth):
+        if (self.session or self.connection_open) and isinstance(self.auth, LocalAuth):
             try:
                 self.exchange(
                     {},
@@ -514,7 +517,7 @@ class HttpTransport:
                         "method": "DELETE",
                         "headers": {
                             **self.auth.headers(self.config),
-                            "Mcp-Session-Id": self.session,
+                            **({"Mcp-Session-Id": self.session} if self.session else {}),
                             "MCP-Protocol-Version": self.version,
                             "Connection": "close",
                         },
@@ -525,6 +528,7 @@ class HttpTransport:
                 pass
             finally:
                 self.session = None
+                self.connection_open = False
 
 
 def valid_tool_metadata(tool):

@@ -105,7 +105,8 @@ def attach(workspace, db, row, project, policy, new=False, task_id=None):
         return
     who = project["id"]
     if not spec.get("keep_running") and (new or holders is not None):
-        who = holder(policy, project, holders)
+        guarded = any(k in spec for k in ("_env_ref", "_script_digest", "database_client"))
+        who = holder({**policy, "agent_sessions": True} if guarded else policy, project, holders)
     tasks_key = "owner:" + row["id"]
     if ":" not in who:
         if holders is not None:

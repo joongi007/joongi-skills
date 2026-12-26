@@ -234,7 +234,29 @@ class AgentPanel(unittest.TestCase):
             }
             incoming = io.TextIOWrapper(io.BytesIO((json.dumps(message) + "\n").encode()))
             output = io.StringIO()
-            with patch("sys.stdin", incoming), patch("sys.stdout", output):
+            close = self.hub.close_session
+            captured = []
+
+            def review(owner, captured=captured, close=close):
+                url = self.browser.call_args.args[0]
+                status, summary = self.request(url, "/api/v1/secrets")
+                captured.extend(summary["pending"])
+                self.assertEqual(status, 200)
+                self.assertEqual(
+                    self.request(
+                        url,
+                        "/api/v1/secrets",
+                        {"profile": "global", "action": "deny", "id": captured[0]["id"]},
+                    )[0],
+                    200,
+                )
+                close(owner)
+
+            with (
+                patch("sys.stdin", incoming),
+                patch("sys.stdout", output),
+                patch.object(self.hub, "close_session", side_effect=review),
+            ):
                 serve_stdio(self.hub, SimpleNamespace(version=version))
             self.assertNotIn("error", json.loads(output.getvalue()))
             url = self.browser.call_args.args[0]
@@ -244,14 +266,8 @@ class AgentPanel(unittest.TestCase):
             self.assertEqual(self.request(url, endpoint, headers={"X-Hub-Token": ""})[0], 403)
             status, summary = self.request(url, endpoint)
             self.assertEqual(status, 200)
-            pending = summary["pending"][0]
-            self.assertEqual(pending["alias"], "demo")
-            self.assertEqual(
-                self.request(
-                    url, endpoint, {"profile": "global", "action": "deny", "id": pending["id"]}
-                )[0],
-                200,
-            )
+            self.assertFalse(summary["pending"])
+            self.assertEqual(captured[0]["alias"], "demo")
 
     def test_catalog_owner_updates_are_local_even_when_stdio_uses_http_bridge(self):
         for version in ("2025-11-25", "2026-07-28"):

@@ -4,6 +4,7 @@ import hashlib
 import json
 import mimetypes
 import os
+import re
 import secrets
 import threading
 import time
@@ -25,6 +26,16 @@ from joongi_hub.workflow import storage_usage
 
 STATIC = Path(__file__).parent / "static"
 SESSION_IDLE = 8 * 3600
+
+
+def connection_key(headers, profile):
+    # A modern client may send an opaque, per-connection capability instead of a legacy session.
+    value = headers.get("X-Joongi-Connection")
+    if not value:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", value):
+        raise RpcError(-32602, "Invalid local connection ID")
+    return "modern-" + hashlib.sha256((profile + "." + value).encode()).hexdigest()
 
 
 class HubServer(ThreadingHTTPServer):
@@ -68,9 +79,7 @@ class HubServer(ThreadingHTTPServer):
             else self.hub.profile_hubs.get(context["profile"])
         )
         if hub:
-            hub.project_setup.close(context["owner"])
-            hub.environments.close(context["owner"])
-            hub.secret_manager.close(context["owner"])
+            hub.close_session(context["owner"])
 
     def service_actions(self):
         # Session cleanup can wait for child processes. Keep the listener responsive.
@@ -80,7 +89,8 @@ class HubServer(ThreadingHTTPServer):
         self.next_reap = now + 30
         with self.session_lock:
             if not any(
-                ctx["last_used"] <= now - SESSION_IDLE and not ctx.get("in_flight")
+                ctx.get("last_used", time.monotonic()) <= now - SESSION_IDLE
+                and not ctx.get("in_flight")
                 for ctx in self.sessions.values()
             ):
                 return
@@ -93,7 +103,7 @@ class HubServer(ThreadingHTTPServer):
             expired = [
                 self.sessions.pop(key)
                 for key, ctx in list(self.sessions.items())
-                if ctx["last_used"] <= cutoff and not ctx.get("in_flight")
+                if ctx.get("last_used", time.monotonic()) <= cutoff and not ctx.get("in_flight")
             ]
         for context in expired:
             self.close_session(context)
@@ -898,19 +908,36 @@ class Handler(BaseHTTPRequestHandler):
                 self.server.sessions[session_id] = context
             headers["Mcp-Session-Id"] = session_id
         elif metadata_version == MODERN or body.get("method") == "server/discover":
-            connection_id = self.headers.get("X-Joongi-Connection")
+            session_id = connection_key(self.headers, profile)
             context = {
                 "owner": "http-local",
-                "task_owner": "bridge-" + hashlib.sha256(connection_id.encode()).hexdigest()
-                if connection_id and len(connection_id) == 43
-                else "http-local",
                 "version": metadata_version or MODERN,
                 "profile": profile,
             }
+            if session_id:
+                with self.server.session_lock:
+                    stored = self.server.sessions.get(session_id)
+                    if not stored:
+                        if len(self.server.sessions) >= 256:
+                            raise RpcError(-32000, "Session limit reached. Close unused sessions.")
+                        stored = {
+                            "owner": secrets.token_urlsafe(32),
+                            "version": MODERN,
+                            "profile": profile,
+                            "last_used": time.monotonic(),
+                            "in_flight": 0,
+                        }
+                        self.server.sessions[session_id] = stored
+                    stored["in_flight"] += 1
+                    context = stored
         else:
             session_id = self.headers.get("Mcp-Session-Id", "")
             with self.server.session_lock:
-                context = self.server.sessions.get(session_id)
+                context = (
+                    self.server.sessions.get(session_id)
+                    if not session_id.startswith("modern-")
+                    else None
+                )
                 if context and profile != context["profile"]:
                     raise RpcError(-32602, "MCP 세션과 요청의 프로젝트가 다릅니다.")
                 if context and header_version and header_version not in VERSIONS:
@@ -938,7 +965,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             result = self.server.hub.rpc(body, context)
         finally:
-            if legacy:
+            if legacy or session_id:
                 with self.server.session_lock:
                     context["in_flight"] -= 1
                     context["last_used"] = time.monotonic()
@@ -984,9 +1011,12 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/mcp" or self.path.startswith("/mcp/projects/"):
             session_id = self.headers.get("Mcp-Session-Id", "")
             with self.server.session_lock:
-                context = self.server.sessions.get(session_id)
                 try:
                     profile = self.path_profile() or self.headers.get("X-Hub-Profile", "global")
+                    if session_id.startswith("modern-"):
+                        raise RpcError(-32602, "Invalid session ID")
+                    session_id = session_id or connection_key(self.headers, profile)
+                    context = self.server.sessions.get(session_id)
                     if context and context.get("profile", "global") != profile:
                         raise RpcError(-32602, "MCP 세션과 종료 요청의 범위가 다릅니다.")
                 except RpcError as exc:

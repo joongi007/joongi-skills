@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import secrets
 import subprocess
 import sys
 from pathlib import Path
@@ -29,17 +30,22 @@ from joongi_hub.upstream import MAX_MESSAGE, HttpTransport
 
 
 def serve_stdio(hub, bridge=None, profile="global"):
+    owner = "stdio-" + secrets.token_hex(20)
     try:
-        _serve_stdio(hub, bridge, profile)
+        _serve_stdio(hub, bridge, profile, owner)
     finally:
         if isinstance(bridge, HttpTransport):
             bridge.close()
+        if isinstance(hub, Hub):
+            scope = hub if hub.profile_id == profile else hub.profile_hubs.get(profile)
+            if scope:
+                scope.close_session(owner)
 
 
-def _serve_stdio(hub, bridge, profile):
+def _serve_stdio(hub, bridge, profile, owner):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-    context = {"owner": "stdio-" + str(os.getpid()), "profile": profile, "local_owner": True}
+    context = {"owner": owner, "profile": profile, "local_owner": True}
 
     def send(value):
         print(json.dumps(value, ensure_ascii=False), flush=True)
@@ -126,6 +132,12 @@ def _serve_stdio(hub, bridge, profile):
                         "hub_approval_status",
                         "hub_update",
                         "hub_environment",
+                        "hub_workspace_submit",
+                        "hub_workspace_stop",
+                        "hub_workspace_status",
+                        "hub_workspace_capacity",
+                        "hub_infra_lease",
+                        "hub_module_propose",
                         "hub_project_setup",
                         "hub_secret",
                         "hub_open_settings",
@@ -186,7 +198,11 @@ def _serve_stdio(hub, bridge, profile):
                 value = result.get("result", {})
                 meta = value.get("_meta", {}) if isinstance(value, dict) else {}
                 pending = meta.get("joongi-hub/approval") if isinstance(meta, dict) else None
-                if message.get("method") == "tools/call" and isinstance(pending, dict):
+                if (
+                    message.get("method") == "tools/call"
+                    and isinstance(pending, dict)
+                    and not pending.get("deferred")
+                ):
                     scoped = hub if profile == hub.profile_id else hub.scoped(profile)
                     accepted, outcome = review(
                         scoped, pending["approval_id"], channel, parent_id=message.get("id")

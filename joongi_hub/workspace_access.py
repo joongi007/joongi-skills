@@ -1,0 +1,102 @@
+"""Short owner-approved grants for one project, image, key version and caller."""
+
+import time
+
+from joongi_hub import execution
+from joongi_hub.secret_use import require
+
+BACKENDS = ("compose", "k3s")
+
+
+def prune(state):
+    grants = state.setdefault("execution_grants", {})
+    for key, item in list(grants.items()):
+        entry = state.get("environments", {}).get(item["name"])
+        if (
+            item["expires"] <= time.time()
+            or not entry
+            or entry["ref"] != item["ref"]
+            or not entry.get("auto")
+            or not state["enabled"]
+            or item["epoch"] != state.get("env_epoch", 0)
+        ):
+            del grants[key]
+    return grants
+
+
+def issue(vault, state, request, key, body, ref):
+    mode = execution.allowed(vault.hub.state_dir)
+    lifetime = body.get("lifetime", "once")
+    durations = {"once": 600, "session": 28800, "hour": 3600}
+    actor = execution.session(request["owner"])
+    count = body.get("max_uses", 20)
+    require(
+        type(count) is int
+        and 1 <= count <= 100
+        and isinstance(lifetime, str)
+        and lifetime in durations
+    )
+    require(lifetime == "once" or (actor and mode != "manual"))
+    grants = prune(state)
+    require(len(grants) < 128)
+    grant = {
+        "ref": ref,
+        "actor": actor,
+        "name": request["name"],
+        "project": execution.binding(vault.hub),
+        "expires": int(time.time()) + durations[lifetime],
+        "remaining": 1 if lifetime == "once" else count,
+        "lifetime": lifetime,
+        "epoch": state.get("env_epoch", 0),
+        "jobs": [],
+    }
+    grants[key] = grant
+    request.update(
+        status="approved", workspace=True, ref=ref, deadline=time.monotonic() + durations[lifetime]
+    )
+
+
+def permission(vault, state, name, owner, ref, proof=None, *, job=None, existing=False):
+    mode = execution.allowed(vault.hub.state_dir)
+    actor = execution.session(owner)
+    for key, grant in reversed(list(prune(state).items())):
+        if (
+            grant["name"] != name
+            or grant["ref"] != ref
+            or grant["actor"] != actor
+            or (not actor and not proof)
+            or (proof and proof != key)
+        ):
+            continue
+        if grant["project"] != execution.binding(vault.hub) or (
+            mode == "manual" and grant["lifetime"] != "once"
+        ):
+            return None
+        if job in grant["jobs"]:
+            return key
+        if existing or grant["remaining"] <= 0:
+            return None
+        if job:
+            grant["remaining"] -= 1
+            grant["jobs"].append(job)
+            vault.commit(state, "reserve", name)
+        return key
+    return None
+
+
+def valid(vault, state, work, *, starting=False):
+    key = work["preset"].get("_grant")
+    if key:
+        grant = prune(state).get(key)
+        require(
+            grant
+            and (
+                not starting
+                or execution.allowed(vault.hub.state_dir) != "manual"
+                or grant["lifetime"] == "once"
+            )
+            and grant["name"] == work["name"]
+            and work["id"] in grant["jobs"]
+            and grant["project"] == execution.binding(vault.hub)
+            and grant["ref"] == work["preset"]["_env_ref"][0]
+        )

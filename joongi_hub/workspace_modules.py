@@ -6,16 +6,16 @@ from joongi_hub.workspace import DEFAULTS, fail, shape
 MODULES = {
     "observability": (
         "상태 조회 시 현재 Hub의 RSS도 읽습니다. "
-        "Compose 작업의 CPU·메모리·디스크 I/O를 주기적으로 읽고 최근 7일치를 "
+        "Compose·k3s의 CPU와 메모리, Compose 디스크 I/O를 측정해 최근 7일치를 "
         "집계합니다. 로컬 저장·측정 비용이 듭니다. JVM 힙이나 개별 프로세스는 "
-        "측정하지 않고 컨테이너 구성 전체를 집계합니다."
+        "측정하지 않습니다. k3s에서는 Pod별 사용량도 봅니다."
     ),
     "infrastructure": (
-        "승인한 프로젝트끼리 Compose 서비스를 공유합니다. CPU·메모리·포트를 "
+        "승인한 프로젝트끼리 Compose 또는 k3s 서비스를 공유합니다. CPU·메모리·포트를 "
         "사용하며 데이터 접근 권한은 서비스에서 별도로 설정해야 합니다."
     ),
     "routing": (
-        "Compose 서비스에 자동으로 루프백 포트를 배정하고 .localhost 주소를 "
+        "Compose·k3s 서비스에 루프백 포트와 .localhost 주소를 "
         "제공합니다. 로컬의 다른 프로세스도 접속할 수 있습니다."
     ),
 }
@@ -50,7 +50,7 @@ def catalog(workspace, project):
         (
             "For managed container jobs, ports and presets. Local project setup uses "
             "hub_project_setup. "
-            "When explaining monitoring always mention Compose totals, not JVM heap, "
+            "When explaining monitoring mention Compose totals and k3s pods, not JVM heap, "
             "storage cost and consent. "
             "Use next_tool and session_cleanup. Reports Hub RSS, not proof of a leak. "
             "First call for JVM sizing, monitoring, automatic ports or shared DB requests. "
@@ -91,7 +91,7 @@ def catalog(workspace, project):
             INSIGHTS,
             (
                 "Check memory_growth for sustained growth, not a confirmed leak. "
-                "Read measured Compose CPU, memory and disk I/O statistics, peak "
+                "Read Compose and k3s CPU, memory, per-pod health and Compose I/O, peak "
                 "and P95. Use before sizing a project preset. No samples means "
                 "unknown."
             ),
@@ -102,9 +102,10 @@ def catalog(workspace, project):
         yield descriptor(
             LEASE,
             (
-                "Lease approved service for managed stdio session or 30 minutes, or "
+                "Lease a shared service in this session or for 30 minutes, or "
                 "release its lease. See shared_services in "
-                "hub_workspace_capacity and pass its revision. Credentials are not returned."
+                "hub_workspace_capacity and pass its revision. For DB use a "
+                "matching approved database_client preset. No raw credentials."
             ),
             "공용 인프라 PostgreSQL Redis Valkey 임대 반환",
             False,

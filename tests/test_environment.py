@@ -44,6 +44,13 @@ class EnvironmentTests(unittest.TestCase):
     def manage(self, action="configure", **kw):
         return self.m.manage({"action": action, "profile": "web", "preset": "dev", **kw})
 
+    def reviewed_run(self):
+        self.assertEqual(self.call("run")["status"], "approval_required")
+        receipt = self.call("prepare")["request_id"]
+        item = self.m.vault.state()["environments"]["dev"]
+        self.manage("allow", id=environment.digest(receipt), ref=item["ref"])
+        return self.call("run", request_id=receipt)
+
     def wait(self):
         for _ in range(100):
             outcome = self.call("status")
@@ -176,7 +183,7 @@ class EnvironmentTests(unittest.TestCase):
             )
         )
         with self.assertRaises(RpcError):
-            self.call("run")
+            self.reviewed_run()
 
     def test_absent_alias_reuse_requires_new_approval_after_revocation(self):
         self.hub.secret_manager.manage(dict(profile="global", action="enable"))
@@ -188,7 +195,7 @@ class EnvironmentTests(unittest.TestCase):
                     ref=current.get("ref"),
                     **dict(self.body, variables={"TOKEN": {"source": source}}),
                 )
-                self.assertEqual(self.call("run")["status"], "running")
+                self.assertEqual(self.reviewed_run()["status"], "running")
                 self.assertEqual(self.wait(), "completed")
                 profile = vault.hub.profile_id
                 vault.manage(
@@ -207,7 +214,7 @@ class EnvironmentTests(unittest.TestCase):
                 )
                 self.assertTrue(self.call("inspect")["presets"]["dev"]["needs_review"])
                 with self.assertRaises(RpcError):
-                    self.call("run")
+                    self.reviewed_run()
 
     def test_changed_project_key_cannot_replace_visible_choice(self):
         vault = self.m.vault
@@ -271,7 +278,7 @@ class EnvironmentTests(unittest.TestCase):
             self.manage("export", ref=ref)
         self.save_global(version=version)
         with self.assertRaises(RpcError):
-            self.call("run")
+            self.reviewed_run()
         with self.assertRaises(RpcError):
             self.manage(ref=ref, **dict(self.body, variables=variables))
         variables["TOKEN"]["version"] = self.hub.secret_manager.state()["saved"]["account"]["ref"]
@@ -279,7 +286,7 @@ class EnvironmentTests(unittest.TestCase):
         for action in ("clear", "disable", "enable"):
             self.hub.secret_manager.manage(dict(profile="global", action=action))
             with self.assertRaises(RpcError):
-                self.call("run")
+                self.reviewed_run()
             inspection = self.call("inspect")["presets"]["dev"]
             self.assertTrue(inspection["needs_review"])
             self.assertFalse(inspection["auto"])
@@ -290,20 +297,20 @@ class EnvironmentTests(unittest.TestCase):
         self.manage(**dict(self.body, variables=variables))
         with patch("joongi_hub.secret_manager.time.time", return_value=time.time() + 800):
             with self.assertRaises(RpcError):
-                self.call("run")
+                self.reviewed_run()
         self.hub.secret_manager.manage(
             dict(profile="global", action="revoke", alias="account", version=version)
         )
         with self.assertRaises(RpcError):
-            self.call("run")
+            self.reviewed_run()
         ref = self.m.vault.state()["environments"]["dev"]["ref"]
         self.manage(ref=ref, **dict(self.body, variables={"TOKEN": {"source": "dotenv-live"}}))
         self.file.write_text("TOKEN=changed\n")
-        self.assertEqual(self.call("run")["status"], "running")
+        self.assertEqual(self.reviewed_run()["status"], "running")
         self.assertEqual(self.wait(), "failed")
         self.file.unlink()
         with self.assertRaises(RpcError):
-            self.call("run")
+            self.reviewed_run()
 
     def test_stored_request_while_disabled_settles_after_enabling(self):
         self.save_global()
@@ -333,7 +340,7 @@ class EnvironmentTests(unittest.TestCase):
             patch.object(project_env, "spawn", return_value=(child, None)),
             patch.object(project_env, "stop"),
         ):
-            self.call("run")
+            self.reviewed_run()
             self.call("stop")
             self.assertEqual(self.wait(), "stopped")
         self.assertFalse(self.m.inspect(state, True)["presets"]["dev"]["verified"])
@@ -399,7 +406,7 @@ class EnvironmentTests(unittest.TestCase):
         self.assertNotIn("dummy-private", self.m.vault.path.read_text())
         with self.assertRaises(RpcError):
             self.manage("cleanup", ref=ref)
-        self.assertEqual(self.call("run")["status"], "running")
+        self.assertEqual(self.reviewed_run()["status"], "running")
         self.assertEqual(self.wait(), "completed")
         self.file.write_text("TOKEN=changed")
         with self.assertRaises(RpcError):
@@ -437,7 +444,7 @@ class EnvironmentTests(unittest.TestCase):
         self.assertIn("request_id", self.call("status", request_id=ticket)["next"])
         self.assertEqual(self.call("run", request_id=ticket)["status"], "running")
         self.assertEqual(self.wait(), "completed")
-        self.assertEqual(self.call("run")["status"], "running")
+        self.assertEqual(self.reviewed_run()["status"], "running")
         self.assertEqual(self.wait(), "completed")
 
     def test_owner_edit_resumes_saved_inputs_without_returning_values(self):
@@ -451,7 +458,7 @@ class EnvironmentTests(unittest.TestCase):
         self.assertNotIn("dummy-private", str(recipe))
         self.file.write_text("TOKEN=changed")
         self.manage(**{**self.body, "ref": ref, "variables": {"TOKEN": {"source": "saved"}}})
-        self.assertEqual(self.call("run")["status"], "running")
+        self.assertEqual(self.reviewed_run()["status"], "running")
         self.assertEqual(self.wait(), "completed")
         with self.assertRaises(RpcError):
             self.manage("edit", ref=ref)
@@ -500,19 +507,19 @@ class EnvironmentTests(unittest.TestCase):
             self.call("status", preset="other", request_id=other)["status"], "unavailable"
         )
 
-    def test_revoke_only_the_launch_receipt_keeps_previous_auto_grant(self):
+    def test_revoke_launch_receipt_preserves_config_without_automatic_host_access(self):
         self.manage(**self.body)
         receipt = self.call("prepare")["request_id"]
         identity = environment.digest(receipt)
         version = self.m.vault.state()["environments"]["dev"]["ref"]
         self.manage("allow", id=identity, ref=version)
         (approval,) = self.m.inspect(self.m.vault.state(), True)["approvals"]
-        self.assertTrue(approval["auto"])
+        self.assertFalse(approval["auto"])
         self.manage("cancel_approval", id=approval["id"])
         self.assertEqual(self.call("status", request_id=receipt)["status"], "unavailable")
         with self.assertRaises(RpcError):
             self.call("run", request_id=receipt)
-        self.assertTrue(self.m.vault.state()["environments"]["dev"]["auto"])
+        self.assertFalse(self.m.vault.state()["environments"]["dev"]["auto"])
 
     def test_reapproval_after_command_inputs_changed_cannot_reuse_old_binding(self):
         self.manage(**self.body)
@@ -561,7 +568,7 @@ class EnvironmentTests(unittest.TestCase):
         self.manage(
             **{**self.body, "mode": "file", "command": [sys.executable, "-c", code, "{env_file}"]}
         )
-        self.call("run")
+        self.reviewed_run()
         self.assertEqual(self.wait(), "completed")
         self.assertFalse(Path((self.root / "result").read_text()).exists())
 
@@ -596,7 +603,7 @@ class EnvironmentTests(unittest.TestCase):
         url = "hub://project/billing/key"
         self.file.write_text("TOKEN=" + url)
         self.manage(**{**self.body, "variables": {"TOKEN": {"source": url}}})
-        self.call("run")
+        self.reviewed_run()
         self.assertEqual(self.wait(), "completed")
         self.assertNotIn("billing", str(self.call("inspect")))
         self.assertNotIn("dummy-private", json.dumps(self.m.inspect(self.m.vault.state(), True)))
@@ -605,7 +612,7 @@ class EnvironmentTests(unittest.TestCase):
         self.manage(
             **{**self.body, "command": [sys.executable, "-c", "import time; time.sleep(10)"]}
         )
-        self.call("run")
+        self.reviewed_run()
         self.m.close("test")
         self.assertEqual(self.wait(), "stopped")
 
@@ -677,5 +684,17 @@ class EnvironmentTests(unittest.TestCase):
 
         self.manage(**self.body)
         args = SimpleNamespace(argv=["--", *self.body["command"]], profile="web", preset="dev")
-        with patch.object(Path, "cwd", return_value=self.root):
+
+        def approve(hub, local):
+            request = hub.environments.inspect(self.m.vault.state(), True)["requests"][0]
+            self.manage(
+                "allow", id=request["id"], ref=self.m.vault.state()["environments"]["dev"]["ref"]
+            )
+            return True
+
+        with (
+            patch.object(Path, "cwd", return_value=self.root),
+            patch.object(environment, "open_review", side_effect=approve) as opened,
+        ):
             self.assertEqual(environment.cli(args, self.hub), 0)
+            opened.assert_called_once()

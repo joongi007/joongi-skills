@@ -6,8 +6,8 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
+from joongi_hub import execution, setup_plan
 from joongi_hub import project_env as env
-from joongi_hub import setup_plan
 from joongi_hub.errors import RpcError
 from joongi_hub.secret_manager import digest
 from joongi_hub.setup_plan import check
@@ -188,7 +188,7 @@ class ProjectSetup:
                 "review": None,
             }
         opened = False
-        if local:
+        if local and execution.interactive(self.hub):
             try:
                 opened = self.hub.agent_panels.open(
                     self.hub.profile_id, view="projects", setup_request=digest(receipt)
@@ -241,7 +241,8 @@ class ProjectSetup:
                     row["reported"] = True
         if result["status"] == "pending":
             result["next"] = (
-                "현재 승인 대기 중입니다. Never print IDs or repeat propose. Wait for owner. "
+                "현재 승인 대기 중입니다. Finish independent checks."
+                " Never print IDs or repeat propose. Wait for owner. "
                 "On approval query status again. Use the new result, never this old response."
             )
         elif result["status"] == "denied":
@@ -383,6 +384,9 @@ class ProjectSetup:
                     variable_count=len(plan["variables"]),
                 )
                 return dict(row["result"])
+            execution.allowed(self.hub.state_dir)
+            if child:
+                execution.allowed(child.state_dir)
             record = setup_plan.registration(plan, body)
             if spec["intent"] == "run":
                 check(plan["binding"] and not plan.get("warning"), "실행 명령을 먼저 확인하세요.")

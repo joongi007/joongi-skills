@@ -319,9 +319,10 @@ class AgentApprovals:
             return {"decisions": decisions}
 
     def decision(self, approval_id, authorization, action, scope="once"):
-        if (not isinstance(scope, str) or scope not in {"once", "hour", "always"}) or (
-            action != "approve" and scope != "once"
-        ):
+        if (
+            not isinstance(scope, str)
+            or scope not in {"once", "hour", "always", "session", "exact_hour"}
+        ) or (action != "approve" and scope != "once"):
             raise RpcError(-32602, "승인 범위를 확인하세요.")
         with self.lock:
             self.authenticate_window(authorization)

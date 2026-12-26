@@ -1,0 +1,379 @@
+"""Explicit opt-in only. Real Linux runtimes with disposable projects and a fake keyring."""
+
+import json
+import os
+import socket
+import subprocess
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from joongi_hub import workspace_databases, workspace_settings
+from joongi_hub.errors import RpcError
+from joongi_hub.service import Hub
+from joongi_hub.workspace import entry, tick
+from joongi_hub.workspace_runtime import Runtime
+from tests.fixtures.credential_store import test_store as fake_store
+from tests.test_workspace import sample
+
+BACKEND = os.getenv("JOONGI_TEST_DISPOSABLE_BACKEND")
+PY = "python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e"
+PG = "postgres:17.12-alpine@sha256:a77aa70e641402a21411b92b721c58d10f23b50ae5fdd2333efd22d166e1e5f7"
+VK = (
+    "valkey/valkey:8.1.11-"
+    "alpine@sha256:2602ace2be6569bc2bbb06f873776516ab9089821525be34f4305c67eb9db02a"
+)
+
+
+def command(conn, *values):
+    body = "*" + str(len(values)) + "\r\n" + "".join(f"${len(x)}\r\n{x}\r\n" for x in values)
+    conn.sendall(body.encode())
+    return conn.recv(4096).split(b"\r\n")[0]
+
+
+@unittest.skipUnless(BACKEND in ("compose", "k3s"), "requires an isolated local runtime")
+class LiveWorkspace(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.hub = Hub(
+            self.root / "skills", self.root / "state", credential_store_factory=fake_store
+        )
+        self.addCleanup(self.hub.close)
+        replace = patch.object(workspace_databases, "CredentialStore", fake_store)
+        replace.start()
+        self.addCleanup(replace.stop)
+        self.ws = self.hub.workspace
+        self.runtime = Runtime()
+        self.projects = {}
+        for key in ("svc", "one", "two"):
+            root = self.root / key
+            root.mkdir()
+            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            (root / ".gitignore").write_text("/.local/\n")
+            self.projects[key] = self.hub.projects.put({"id": key, "root": str(root)})
+        self.svc = self.projects["svc"]
+        self.ws.apply_policy({"infrastructure": True, "routing": True, "observability": True})
+        self.backend = {"backend": BACKEND}
+        if BACKEND == "k3s":
+            from tests.fixtures.k3s import Cluster
+
+            self.cluster = Cluster(self)
+            self.addCleanup(self.cluster.close)
+            self.backend = self.cluster.context("svc")
+        self.addCleanup(self.cleanup)
+
+    def cleanup(self):
+        with self.ws.db() as db:
+            jobs = db.execute("SELECT * FROM jobs WHERE finished IS NULL").fetchall()
+        for row in sorted(jobs, key=lambda r: r["profile"] == "svc"):
+            if row["started"]:
+                self.runtime.stop(entry(row))
+        self.runtime.close()
+
+    def wait(self, job, wanted, project=None):
+        project = project or self.svc
+        deadline = time.monotonic() + 100
+        while time.monotonic() < deadline:
+            tick(self.ws, self.runtime, sample())
+            state = self.ws.status(project, job["id"])
+            if state["state"] == wanted and not state.get("note"):
+                return state
+            if state["finished"]:
+                self.assertEqual(state["state"], wanted, state["note"])
+                return state
+            time.sleep(0.4)
+        self.fail("Timed out: " + state["state"] + " " + state["note"])
+
+    def internal(self, job):
+        with self.ws.db(write=False) as db:
+            return entry(self.ws.find(db, self.svc, job["id"]))
+
+    def setup_database(self, engine, rls=False):
+        unit = {
+            "image": PG if engine == "postgres17" else VK,
+            "host_port": "auto",
+            "memory_mib": 256,
+            "cpu_millicores": 400,
+            **dict(zip(("port", "data"), workspace_databases.ENGINES[engine], strict=True)),
+        }
+        if BACKEND == "k3s":
+            unit.update(self.cluster.claim("svc", "store", "db"))
+        cfg = {
+            **self.backend,
+            "kind": "service",
+            "database": engine,
+            "components": {"db": unit},
+            "share_with": ["one", "two"],
+        }
+        if rls:
+            cfg["rls"] = {"table": "messages", "tenant_column": "tenant_id"}
+        self.ws.configure(self.svc, {"presets": {"store": cfg}})
+        for name in ("one", "two"):
+            self.ws.lease(self.projects[name], "svc/store", "acquire")
+        job = self.ws.status(self.svc)["jobs"][0]
+        result = self.wait(job, "running")
+        accounts = workspace_databases.protected(self.internal(job))["accounts"]
+        for account in accounts.values():
+            self.assertNotIn(account["password"], json.dumps(self.ws.status(self.svc)))
+            self.assertNotIn(account["password"].encode(), self.ws.path.read_bytes())
+        return job, int(result["endpoints"][0].rsplit(":", 1)[1]), accounts
+
+    def release(self, job):
+        self.ws.lease(self.projects["one"], "svc/store", "release")
+        self.assertEqual(self.ws.status(self.svc, job["id"])["state"], "running")
+        self.ws.lease(self.projects["two"], "svc/store", "release")
+        self.wait(job, "stopped")
+
+    def test_isolated_scripts_stop_and_port_conflict(self):
+        server = {
+            "image": PY,
+            "command": ["python3", "-m", "http.server", "7878"],
+            "port": 7878,
+            "host_port": "auto",
+        }
+        job = {
+            **self.backend,
+            "kind": "job",
+            "components": {"check": {"image": PY, "memory_mib": 128}},
+            "script_language": "python",
+        }
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            busy = {
+                **self.backend,
+                "kind": "service",
+                "components": {"web": {**server, "host_port": listener.getsockname()[1]}},
+            }
+            self.ws.configure(self.svc, {"presets": {"busy": busy, "lint": job}})
+            conflict = self.ws.submit(self.svc, "busy")
+            self.assertEqual(self.wait(conflict, "failed")["note"], "host_port_in_use")
+        for n in (1, 2):
+            code = (
+                "import os, pathlib, subprocess, sys\n"
+                "assert not pathlib.Path('/workspace').exists()\n"
+                "assert not pathlib.Path('/var/run/secrets/kubernetes.io').exists()\n"
+                "assert os.getuid()!=0 and 'BILLING_KEY' not in os.environ\n"
+                "subprocess.check_call([sys.executable,'-c','import os; assert os.getuid()!=0'])\n"
+                f"assert {n}>0"
+            )
+            req = {"request_id": f"script-test-{n}", "script": code}
+            accepted = self.ws.submit(self.svc, "lint", **req)
+            self.assertEqual(accepted["id"], self.ws.submit(self.svc, "lint", **req)["id"])
+            self.wait(accepted, "succeeded")
+            self.assertNotIn(code.encode(), self.ws.path.read_bytes())
+            self.assertFalse((self.ws.directory / "inputs" / accepted["id"]).exists())
+
+    def test_temporary_data_and_release(self):
+        unit = {
+            "image": PY,
+            "command": [
+                "python3",
+                "-c",
+                "from pathlib import Path; import time; "
+                "Path('/data/sample').touch(); time.sleep(150)",
+            ],
+            "data": "/data",
+        }
+        if BACKEND == "k3s":
+            unit.update(self.cluster.claim("svc", "store", "data", "temporary"))
+        cfg = {**self.backend, "kind": "service", "components": {"data": unit}}
+        self.ws.configure(self.svc, {"presets": {"store": cfg}})
+        job = self.ws.submit(self.svc, "store")
+        self.wait(job, "running")
+        self.ws.stop(self.svc, job["id"])
+        self.wait(job, "stopped")
+        if BACKEND == "k3s":
+            self.assertFalse(
+                self.cluster.admin(
+                    "-n",
+                    self.backend["namespace"],
+                    "get",
+                    "pvc",
+                    unit["claim"],
+                    "--ignore-not-found",
+                    "-o",
+                    "name",
+                )
+            )
+        self.assertTrue(self.ws.volumes(self.svc)["volumes"])
+
+    def test_postgres_rls_and_connection_pool(self):
+        import psycopg2
+        from psycopg2.pool import SimpleConnectionPool
+
+        job, port, accounts = self.setup_database("postgres17", True)
+        self.assertEqual(accounts["one"]["database"], accounts["two"]["database"])
+        for who in ("one", "two"):
+            account = accounts[who]
+            pool = SimpleConnectionPool(
+                1, 1, host="127.0.0.1", port=port, connect_timeout=6, **account
+            )
+            try:
+                conn = pool.getconn()
+                conn.autocommit = True
+                other = accounts["two" if who == "one" else "one"]["user"]
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "select rolsuper,rolbypassrls,current_user=pg_get_userbyid(datdba) "
+                        "from pg_roles,pg_database where "
+                        "rolname=current_user and datname=current_database()"
+                    )
+                    self.assertEqual(cur.fetchone(), (False, False, False))
+                    cur.execute("INSERT INTO app.messages (payload) VALUES ('{}')")
+                    cur.execute("SELECT set_config('test.tenant_id',%s,false)", (other,))
+                    cur.execute("SELECT count(*) FROM app.messages")
+                    self.assertEqual(cur.fetchone()[0], 1)
+                    for query in (
+                        "INSERT INTO app.messages (payload,tenant_id) VALUES ('{}',%s)",
+                        "UPDATE app.messages SET tenant_id=%s",
+                    ):
+                        with self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+                            cur.execute(query, (other,))
+                    cur.execute("DISCARD ALL")
+                pool.putconn(conn)
+                conn = pool.getconn()
+                with conn.cursor() as cur:
+                    cur.execute("SELECT nullif(current_setting('test.tenant_id',true),'')")
+                    self.assertIsNone(cur.fetchone()[0])
+                    cur.execute("SELECT count(*) FROM app.messages WHERE tenant_id<>session_user")
+                    self.assertEqual(cur.fetchone()[0], 0)
+                pool.putconn(conn)
+            finally:
+                pool.closeall()
+        for account in accounts.values():
+            conn = psycopg2.connect(host="127.0.0.1", port=port, connect_timeout=6, **account)
+            try:
+                with conn.cursor() as c:
+                    c.execute("SELECT count(*) FROM app.messages")
+                    self.assertEqual(c.fetchone(), (1,))
+                    c.execute("UPDATE app.messages SET payload='{}' WHERE tenant_id<>session_user")
+                    self.assertEqual(c.rowcount, 0)
+                    c.execute("DELETE FROM app.messages WHERE tenant_id<>session_user")
+                    self.assertEqual(c.rowcount, 0)
+            finally:
+                conn.close()
+        self.release(job)
+        if BACKEND == "k3s":
+            target = {"preset": "store", "component": "db"}
+            review = workspace_settings.request(self.ws, self.svc, {"release_claim": target})
+            change = {
+                "revision": workspace_settings.owner(self.ws, self.svc)["revision"],
+                "target": target,
+                "id": review["proposal_id"],
+            }
+            check = workspace_settings.owner(
+                self.ws, self.svc, {**change, "decision": "inspect_claim"}
+            )
+            with self.assertRaises(RpcError):
+                workspace_settings.owner(
+                    self.ws, self.svc, {**change, "decision": "release_claim", "uid": "0" * 36}
+                )
+            released = workspace_settings.owner(
+                self.ws, self.svc, {**change, "decision": "release_claim", "uid": check["uid"]}
+            )
+            self.assertFalse(released["data_deleted"])
+            self.assertEqual(
+                self.cluster.admin("get", "pv", check["pv"], "-o", "name"),
+                "persistentvolume/" + check["pv"],
+            )
+
+    def test_postgres_dedicated(self):
+        import psycopg2
+
+        job, port, accounts = self.setup_database("postgres17")
+        first, second = accounts.values()
+        with self.assertRaises(psycopg2.OperationalError):
+            psycopg2.connect(
+                host="127.0.0.1",
+                port=port,
+                connect_timeout=6,
+                **{**first, "database": second["database"]},
+            )
+        conn = psycopg2.connect(host="127.0.0.1", port=port, connect_timeout=6, **first)
+        try:
+            with conn.cursor() as c, self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+                c.execute("create table app.unreviewed(id int)")
+        finally:
+            conn.close()
+        self.release(job)
+
+    def test_valkey_acl_lease_and_retained_restart(self):
+        job, port, accounts = self.setup_database("valkey8")
+
+        def check(port, write):
+            for who in ("one", "two"):
+                mine = accounts[who]
+                other = accounts["two" if who == "one" else "one"]
+                with socket.create_connection(("127.0.0.1", port), timeout=4) as conn:
+                    self.assertEqual(command(conn, "AUTH", mine["user"], mine["password"]), b"+OK")
+                    if write:
+                        self.assertEqual(
+                            command(conn, "SET", mine["prefix"] + "item", "sample"), b"+OK"
+                        )
+                    self.assertEqual(command(conn, "GET", mine["prefix"] + "item"), b"$6")
+                    self.assertTrue(
+                        command(conn, "GET", other["prefix"] + "item").startswith(b"-NOPERM")
+                    )
+                    self.assertTrue(command(conn, "ACL", "WHOAMI").startswith(b"-NOPERM"))
+
+        check(port, True)
+        client_backend = self.cluster.context("one") if BACKEND == "k3s" else self.backend
+        # Fixed, owner-selected client. Only the client process reads the credential files.
+        command_line = [
+            "/bin/sh",
+            "-ec",
+            "cd /run/secrets; test ! -f JH_ACL; test ! -f JH_ADMIN; "
+            'export VALKEYCLI_AUTH="$(cat DB_PASSWORD)"; '
+            'export REDISCLI_AUTH="$VALKEYCLI_AUTH"; '
+            'test "$(valkey-cli --raw --user "$(cat DB_USER)" '
+            '-h "$(cat DB_HOST)" -p "$(cat DB_PORT)" '
+            'GET "$(cat DB_PREFIX)item")" = sample',
+        ]
+        client = {
+            **client_backend,
+            "kind": "job",
+            "database_client": "svc/store",
+            "components": {"read": {"image": VK, "command": command_line}},
+        }
+        project = self.projects["one"]
+        self.ws.configure(project, {"presets": {"reader": client}})
+        read = self.ws.submit(project, "reader", request_id="read-own-key")
+        self.wait(read, "succeeded", project)
+        if BACKEND == "k3s":
+            self.runtime.close()
+            self.runtime = Runtime()
+            reopened = self.wait(job, "running")
+            check(int(reopened["endpoints"][0].rsplit(":", 1)[1]), False)
+        service = {
+            **client,
+            "kind": "service",
+            "components": {
+                "reader": {
+                    "image": PY,
+                    "command": ["python3", "-c", "import time; time.sleep(150)"],
+                }
+            },
+        }
+        if BACKEND == "compose":
+            service["network"] = "none"
+        self.ws.configure(project, {"presets": {"reader": service}})
+        ongoing = self.ws.submit(project, "reader")
+        self.wait(ongoing, "running", project)
+        self.ws.lease(project, "svc/store", "release")
+        self.wait(ongoing, "stopped", project)
+        self.assertEqual(self.ws.status(self.svc, job["id"])["state"], "running")
+        with self.assertRaises(RpcError):
+            self.ws.submit(project, "reader")
+        self.ws.lease(self.projects["two"], "svc/store", "release")
+        self.wait(job, "stopped")
+        for name in ("one", "two"):
+            self.ws.lease(self.projects[name], "svc/store", "acquire")
+        restarted = self.ws.status(self.svc)["jobs"][0]
+        result = self.wait(restarted, "running")
+        check(int(result["endpoints"][0].rsplit(":", 1)[1]), False)
+        self.release(restarted)

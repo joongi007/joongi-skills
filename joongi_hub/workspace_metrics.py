@@ -1,4 +1,4 @@
-"""Bounded Compose telemetry. Store counters, never container inspection data."""
+"""Bounded Compose and k3s telemetry. Store counters, never container inspection data."""
 
 import hashlib
 import http.client
@@ -7,6 +7,7 @@ import math
 import re
 import socket
 import statistics
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -131,7 +132,19 @@ class HubMemory:
 def record(history, current):
     old = history.get("last", {})
     elapsed = current["time"] - old.get("time", 0)
+    if old and elapsed <= 0:
+        return history
+    if "pods" in current:
+        current = dict(current)
+        pods = current.pop("pods")
+        # A pod has exactly one workload container. Drop departed replicas and cap each series.
+        history["pods"] = {
+            name: record(history.get("pods", {}).get(name, {}), item) for name, item in pods.items()
+        }
     point = {"memory_mib": current["memory_mib"], "time": current["time"]}
+    for key in ("cpu_millicores", "restarts", "oom"):
+        if key in current:
+            point[key] = current[key]
     if 0 < elapsed <= 90 and old.get("group") == current["group"]:
         for key, field, scale in (
             ("cpu", "cpu_millicores", 1e6),
@@ -145,7 +158,9 @@ def record(history, current):
                 )
     history["growth"] = baseline(history, current["time"], current["memory_mib"], current["group"])
     history["last"] = current
-    history["points"] = (history.get("points", []) + [point])[-WINDOW:]
+    history["points"] = (history.get("points", []) + [point])[
+        -(90 if "component" in current else WINDOW) :
+    ]
     return history
 
 
@@ -185,6 +200,18 @@ def summarize(records, limits, *, since=None):
     )
     if growth:
         flags.append("memory_growth")
+    if "restarts" in stats:
+        if stats["restarts"]["max"]:
+            flags.append("restarted")
+        if stats["oom"]["max"]:
+            flags.append("oom_killed")
+        if stats.get("throttled_periods", {}).get("count", 0) < 10:
+            flags.append("throttling_unknown")
+        if any(
+            s == "running" and time.time() - v.get("last", {}).get("time", 0) > 90
+            for s, v in records
+        ):
+            flags.append("metrics_stale")
     if len(points) < 12 or stats.get("cpu_millicores", {}).get("count", 0) < 10:
         flags.append("insufficient_samples")
     if any(state == "failed" for state, _ in records):
@@ -229,10 +256,24 @@ def capture(workspace, runtime, job):
             history = workspace.setting(db, key, {})
             if time.time() - history.get("last", {}).get("time", 0) < 14:
                 return
-        current = collect(runtime, job)
+        if job["preset"]["backend"] == "k3s":
+            from joongi_hub import kube_metrics
+
+            current = kube_metrics.collect(runtime, job)
+        else:
+            current = collect(runtime, job)
         with workspace.db() as db:
             if workspace.setting(db, "policy", {}).get("observability"):
                 workspace.save(db, key, record(history, current))
-    except (OSError, ValueError, TypeError, KeyError, http.client.HTTPException, OverflowError):
+    except (
+        OSError,
+        ValueError,
+        TypeError,
+        KeyError,
+        AttributeError,
+        subprocess.SubprocessError,
+        http.client.HTTPException,
+        OverflowError,
+    ):
         # Monitoring must never change workload health.
         return

@@ -360,6 +360,12 @@ class AgentApproval(unittest.TestCase):
                 value["result"]["_meta"] = {"joongi-hub/approval": {"approval_id": "a" * 40}}
             return value
 
+        # A static allow list cannot promote a tool without reviewed read semantics.
+        def confirm():
+            data = self.call(local=False)["result"]["structuredContent"]
+            self.hub.tool_policy.decide(data["approval_id"], True)
+
+        confirm()
         with patch.object(self.provider.mcp, "handle", side_effect=spoofed):
             response = self.call()
         self.assertNotIn("joongi-hub/approval", response["result"].get("_meta", {}))
@@ -377,6 +383,7 @@ class AgentApproval(unittest.TestCase):
                 }
             return handler(message)
 
+        confirm()
         with patch.object(self.provider.mcp, "handle", side_effect=failed):
             response = self.call()
         self.assertEqual(response["error"]["message"], "spoofed wait")
@@ -522,11 +529,13 @@ class AgentApproval(unittest.TestCase):
                     url = self.browser.call_args.args[0]
                     secret = parse_qs(urlsplit(url).fragment)["session"][0]
                     self.assertNotIn(secret, output.getvalue())
-                    self.assertEqual(
+                    # Closing the issuing session withdraws the old ticket.
+                    self.assertEqual(self.hub.tool_policy.get(identity)["status"], "unavailable")
+                    self.assertNotEqual(
                         self.request(url, action="approve", approval_id=identity)[0], 200
                     )
-                    self.assertNotIn("error", self.call(arguments=args))
-                    self.assertEqual(self.hub.tool_policy.get(identity)["status"], "unavailable")
+                    renewed = self.call(arguments=args)["result"]["structuredContent"]
+                    self.assertNotEqual(renewed["approval_id"], identity)
                 finally:
                     if panel:
                         panel.shutdown()

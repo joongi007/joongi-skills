@@ -878,7 +878,9 @@ class WorkspaceTests(unittest.TestCase):
 
             command.side_effect = capture
             runtime = Runtime(command)
-            runtime.start(internal)
+            with patch("joongi_hub.kube_guard.preflight") as check:
+                runtime.start(internal)
+                check.assert_called_once()
             runtime.stop(internal)
             stop = command.call_args.args[0]
             self.assertIn("deployment,job,service", stop)
@@ -1197,5 +1199,22 @@ class WorkspaceHttpSecurity(unittest.TestCase):
             {"Authorization": "Bearer " + token},
         )
         self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["error"]["code"], -32043)
+        self.assertEqual(json.loads(raw)["error"]["data"]["status"], "connection_required")
+        status, _, raw = self.request(
+            "POST",
+            "/mcp/projects/beta",
+            {
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": NAMES[2],
+                    "arguments": body,
+                    "_meta": {"io.modelcontextprotocol/protocolVersion": MODERN},
+                },
+            },
+            {"Authorization": "Bearer " + token, "X-Joongi-Connection": "A" * 43},
+        )
         self.assertEqual(json.loads(raw)["error"]["code"], -32602)
         self.assertEqual(self.hub.workspace.status(alpha, job["id"])["state"], "queued")

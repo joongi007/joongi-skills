@@ -1986,7 +1986,7 @@ function approvalPanel() {
       ? el(
           'p',
           {},
-          '서버·도구·인수를 확인하세요. 허용 범위를 선택하세요. 1시간·항상 허용은 같은 도구의 다른 인수와 페이지도 포함합니다. 작업 ID가 있는 요청은 승인 후 자동으로 이어집니다.',
+          '서버·도구·인수를 확인하세요. 에이전트의 반복 조회는 같은 세션과 인수에만 적용합니다. 작업 ID가 있으면 승인 후 자동으로 이어집니다.',
         )
       : null,
     button('승인 요청 새로고침', () => run(refreshApprovalPanel), 'small'),
@@ -2039,11 +2039,17 @@ function approvalPanel() {
             el(
               'p',
               {},
-              grant.scope === 'auto'
-                ? '자동 읽기 · 계정이나 도구 정의가 바뀌면 재검토'
-                : grant.scope === 'always'
-                  ? '항상 허용 · 직접 취소할 때까지'
-                  : `1시간 허용 · ${new Date(grant.expires_at * 1000).toLocaleString()} 만료`,
+              grant.remaining != null
+                ? '같은 조회 · ' +
+                    grant.remaining +
+                    '회 남음 · ' +
+                    new Date(grant.expires_at * 1000).toLocaleString() +
+                    ' 만료'
+                : grant.scope === 'auto'
+                  ? '자동 읽기 · 계정이나 도구 정의가 바뀌면 재검토'
+                  : grant.scope === 'always'
+                    ? '항상 허용 · 직접 취소할 때까지'
+                    : `1시간 허용 · ${new Date(grant.expires_at * 1000).toLocaleString()} 만료`,
             ),
             button(
               '허용 취소',
@@ -2067,8 +2073,12 @@ function approvalControls(row) {
     'select',
     { 'aria-label': `${row.server} ${row.tool} 허용 범위` },
     el('option', { value: 'once' }, '이번 호출만'),
-    el('option', { value: 'hour' }, '이 도구 1시간 허용'),
-    el('option', { value: 'always' }, '이 도구 항상 허용'),
+    ...(row.repeatable
+      ? [
+          el('option', { value: 'session' }, '같은 조회 · 세션 동안 최대 20회'),
+          el('option', { value: 'exact_hour' }, '같은 조회 · 1시간 최대 20회'),
+        ]
+      : []),
   );
   const decide = (approve) =>
     run(async () => {
@@ -2082,8 +2092,8 @@ function approvalControls(row) {
   scope.addEventListener('change', () => {
     allow.textContent = {
       once: '이 호출 한 번 승인',
-      hour: '이 도구 1시간 허용',
-      always: '이 도구 항상 허용',
+      session: '세션 동안 같은 조회 허용',
+      exact_hour: '1시간 같은 조회 허용',
     }[scope.value];
   });
   return el(

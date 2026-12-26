@@ -12,6 +12,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
+from joongi_hub import execution
 from joongi_hub.errors import RpcError
 from joongi_hub.runtime import process_alive
 
@@ -48,6 +49,12 @@ class ToolPolicy:
                 "CREATE TABLE IF NOT EXISTS grants "
                 "(id TEXT PRIMARY KEY, server TEXT, tool TEXT, binding TEXT, scope TEXT, "
                 "expires REAL, created REAL, UNIQUE(server,tool,binding))"
+            )
+            db.execute(
+                "CREATE TABLE IF NOT EXISTS read_permissions "
+                "(id TEXT PRIMARY KEY, server TEXT, tool "
+                "TEXT, binding TEXT, fingerprint TEXT UNIQUE, "
+                "session TEXT, expires REAL, created REAL, remaining INTEGER, scope TEXT)"
             )
             db.execute(
                 "CREATE TABLE IF NOT EXISTS approval_window "
@@ -179,25 +186,29 @@ class ToolPolicy:
         auth_epoch="",
         task_id=None,
         expected_approval=None,
+        actor=None,
     ):
+        mode = execution.allowed(self.path.parent)
         policy = config.get("policy", {})
         name = tool["name"]
         if name in policy.get("denied_tools", []) or "*" in policy.get("denied_tools", []):
             raise RpcError(-32043, "이 도구는 로컬 정책으로 차단되어 있습니다.")
-        if expected_approval is None and (
-            name in policy.get("allowed_tools", []) or "*" in policy.get("allowed_tools", [])
-        ):
-            return
-        # A local command without credentials already executes as this OS user.
-        # Remote services and credentialed commands require explicit local consent.
-        if (
-            expected_approval is None
-            and config.get("auth", {}).get("type", "none") == "none"
+        implicit = (
+            config.get("auth", {}).get("type", "none") == "none"
             and not config.get("env")
             and not config.get("headers")
             and "policy" not in config
-        ):
-            return
+            and config.get("transport") not in ("http", "sse")
+        )
+        broad = name in policy.get("allowed_tools", []) or "*" in policy.get("allowed_tools", [])
+        # A new MCP session never inherits another session's signed decision.
+        session = execution.session(actor)
+        scoped = actor is not None
+        permit_legacy = (
+            mode == "auto"
+            and not scoped
+            and not any(v is not None for v in (continuation or {}).values())
+        )
         binding = self.binding(config, tool, auth_epoch)
         payload = {
             "binding": binding,
@@ -206,6 +217,17 @@ class ToolPolicy:
             "arguments": arguments,
             "continuation": continuation or {},
         }
+        if scoped:
+            payload["session"] = session
+            payload["repeatable"] = bool(
+                session
+                and mode in ("away", "auto")
+                and self.eligible(config, tool)
+                and not any(v is not None for v in (continuation or {}).values())
+            )
+        fingerprint = hashlib.sha256(
+            json.dumps(payload, sort_keys=True, ensure_ascii=False, allow_nan=False).encode()
+        ).hexdigest()
         if task_id:
             payload["task_id"] = task_id
         if len(json.dumps(payload, ensure_ascii=False).encode()) > 16384:
@@ -234,6 +256,8 @@ class ToolPolicy:
                     for key in ("server", "binding", "tool", "arguments", "continuation")
                 ):
                     raise RpcError(-32043, "사용자가 이 호출을 거절했습니다.", {"status": "denied"})
+            if expected_approval is None and permit_legacy and (implicit or broad):
+                return
             if expected_approval is not None:
                 consumed = db.execute(
                     "DELETE FROM approvals WHERE id=? AND identity=? "
@@ -249,6 +273,25 @@ class ToolPolicy:
                 return
             db.execute("DELETE FROM approvals WHERE expires <= ?", (now,))
             db.execute("DELETE FROM grants WHERE expires IS NOT NULL AND expires<=?", (now,))
+            db.execute(
+                "DELETE FROM read_permissions WHERE expires<=? "
+                "OR (server=? AND tool=? AND binding!=?)",
+                (now, config["id"], name, binding),
+            )
+            if (
+                payload.get("repeatable")
+                and not db.execute(
+                    "SELECT 1 FROM approvals WHERE identity=? AND status='approved'", (identity,)
+                ).fetchone()
+            ):
+                consumed = db.execute(
+                    "UPDATE read_permissions SET remaining=remaining-1 WHERE fingerprint=? "
+                    "AND session=? AND remaining>0 AND expires>?",
+                    (fingerprint, session, time.time()),
+                )
+                if consumed.rowcount:
+                    db.execute("DELETE FROM approvals WHERE identity=?", (identity,))
+                    return
             obsolete = {
                 row[0]
                 for row in db.execute(
@@ -270,11 +313,15 @@ class ToolPolicy:
                 "SELECT scope FROM grants WHERE server=? AND tool=? AND binding=?",
                 (config["id"], name, binding),
             ).fetchone()
-            if grant and (
-                grant[0] != "auto"
-                or (
-                    self.eligible(config, tool)
-                    and not any(v is not None for v in (continuation or {}).values())
+            if (
+                grant
+                and permit_legacy
+                and (
+                    (grant[0] != "auto" and not scoped)
+                    or (
+                        self.eligible(config, tool)
+                        and not any(v is not None for v in (continuation or {}).values())
+                    )
                 )
             ):
                 db.execute("DELETE FROM approvals WHERE identity=?", (identity,))
@@ -283,12 +330,33 @@ class ToolPolicy:
                 "SELECT id FROM approvals WHERE identity=? AND status='approved'", (identity,)
             ).fetchone()
             if approved:
+                if scoped and not session:
+                    raise RpcError(
+                        -32043,
+                        "무상태 HTTP 연결에서는 승인된 요청의 원래 영수증을 제출하세요.",
+                        {
+                            "status": "receipt_required",
+                            "execution": "not_started",
+                            "instructions": "Set _meta joongi-hub/retryApproval "
+                            "to your original approval_id.",
+                        },
+                    )
                 db.execute("DELETE FROM approvals WHERE id=?", approved)
                 return
             pending = db.execute(
                 "SELECT id FROM approvals WHERE identity=? AND status='pending'", (identity,)
             ).fetchone()
             if pending:
+                if scoped and not session:
+                    raise RpcError(
+                        -32043,
+                        "같은 요청이 대기 중입니다. 원래 승인 ID로 상태를 확인하세요.",
+                        {
+                            "status": "pending",
+                            "execution": "not_started",
+                            "instructions": execution.HOLD,
+                        },
+                    )
                 request_id = pending[0]
                 stored = json.loads(
                     db.execute(
@@ -316,6 +384,7 @@ class ToolPolicy:
                 # The binding is part of consent identity; only this display snapshot is not.
                 address = urlsplit(config.get("url", ""))
                 payload["binding"] = binding
+                payload["fingerprint"] = fingerprint
                 payload["review"] = {
                     "transport": config.get("transport", ""),
                     "endpoint": urlunsplit(
@@ -352,7 +421,8 @@ class ToolPolicy:
 
     def decide(self, identity, approve, scope="once"):
         if type(approve) is not bool or (
-            not isinstance(scope, str) or scope not in {"once", "hour", "always"}
+            not isinstance(scope, str)
+            or scope not in {"once", "hour", "always", "session", "exact_hour"}
         ):
             raise RpcError(-32602, "승인 범위를 확인하세요.")
         if not approve and scope != "once":
@@ -371,8 +441,35 @@ class ToolPolicy:
                 or not self.active(json.loads(row[2]))
             ):
                 raise RpcError(-32043, "승인 요청이 만료되었거나 이미 처리됐습니다.")
-            if approve and scope != "once":
-                payload = json.loads(row[2])
+            payload = json.loads(row[2])
+            if approve and scope in {"session", "exact_hour"}:
+                if (
+                    not payload.get("session")
+                    or not payload.get("repeatable")
+                    or execution.allowed(self.path.parent) == "manual"
+                ):
+                    raise RpcError(-32043, "이 요청은 한 번만 승인할 수 있습니다.")
+                now = time.time()
+                db.execute(
+                    "INSERT OR REPLACE INTO read_permissions VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (
+                        secrets.token_hex(20),
+                        payload["server"],
+                        payload["tool"],
+                        payload["binding"],
+                        payload["fingerprint"],
+                        payload["session"],
+                        now + (3600 if scope == "exact_hour" else 28800),
+                        now,
+                        19,
+                        scope,
+                    ),
+                )
+            elif approve and scope != "once":
+                if "session" in payload:
+                    raise RpcError(
+                        -32043, "도구 전체를 허용할 수 없습니다. 같은 요청만 허용하세요."
+                    )
                 binding = payload.get("binding")
                 if not isinstance(binding, str) or len(binding) != 64:
                     raise RpcError(
@@ -393,7 +490,9 @@ class ToolPolicy:
                 for request_id, encoded in db.execute(
                     "SELECT id,payload FROM approvals WHERE status='pending'"
                 ).fetchall():
-                    if json.loads(encoded).get("binding") == binding:
+                    if json.loads(encoded).get(
+                        "binding"
+                    ) == binding and "session" not in json.loads(encoded):
                         db.execute(
                             "UPDATE approvals SET status='approved' WHERE id=?", (request_id,)
                         )
@@ -423,8 +522,24 @@ class ToolPolicy:
             "expires_at": row[2],
         }
 
+    def disconnect(self, owner):
+        session = execution.session(owner)
+        if not session:
+            return
+        with self.db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM read_permissions WHERE session=?", (session,))
+            for key, payload in db.execute(
+                "SELECT id,payload FROM approvals WHERE status!='denied'"
+            ).fetchall():
+                if json.loads(payload).get("session") == session:
+                    db.execute("DELETE FROM approvals WHERE id=?", (key,))
+
     def grants(self):
         with self.db() as db:
+            db.execute(
+                "DELETE FROM read_permissions WHERE expires<=? OR remaining<=0", (time.time(),)
+            )
             db.execute(
                 "DELETE FROM grants WHERE expires IS NOT NULL AND expires<=?", (time.time(),)
             )
@@ -439,6 +554,18 @@ class ToolPolicy:
                 for row in db.execute(
                     "SELECT id,server,tool,scope,expires,created FROM grants ORDER BY created DESC"
                 )
+            ] + [
+                dict(
+                    zip(
+                        ("id", "server", "tool", "scope", "expires_at", "created_at", "remaining"),
+                        r,
+                        strict=True,
+                    )
+                )
+                for r in db.execute(
+                    "SELECT id,server,tool,scope,expires,created,"
+                    "remaining FROM read_permissions ORDER BY created DESC"
+                )
             ]
 
     def revoke_grant(self, identity):
@@ -446,6 +573,17 @@ class ToolPolicy:
             raise RpcError(-32602, "허용 ID를 확인하세요.")
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            exact = db.execute(
+                "SELECT fingerprint FROM read_permissions WHERE id=?", (identity,)
+            ).fetchone()
+            if exact:
+                db.execute("DELETE FROM read_permissions WHERE id=?", (identity,))
+                for key, payload in db.execute(
+                    "SELECT id,payload FROM approvals WHERE status='approved'"
+                ).fetchall():
+                    if json.loads(payload).get("fingerprint") == exact[0]:
+                        db.execute("DELETE FROM approvals WHERE id=?", (key,))
+                return {"revoked": True}
             row = db.execute("SELECT binding FROM grants WHERE id=?", (identity,)).fetchone()
             if row:
                 for request_id, encoded in db.execute(
@@ -468,6 +606,7 @@ class ToolPolicy:
     def revoke_server(self, server):
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            db.execute("DELETE FROM read_permissions WHERE server=?", (server,))
             db.execute("DELETE FROM grants WHERE server=?", (server,))
             for request_id, encoded in db.execute("SELECT id,payload FROM approvals").fetchall():
                 if json.loads(encoded)["server"] == server:

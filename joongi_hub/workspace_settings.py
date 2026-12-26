@@ -5,6 +5,7 @@ import json
 import time
 import uuid
 
+from joongi_hub import execution, kube_guard, workspace_claims, workspace_imports
 from joongi_hub.profiles import Projects
 from joongi_hub.workspace import DEFAULTS, fail, get_policy, identifier, shape
 
@@ -16,7 +17,9 @@ def descriptor(project):
     hint = (
         'Use {"presets":{"dev":{"backend":"compose","kind":"service",'
         '"components":{"api":{"image":"app:dev"}}}}}. '
-        "Named presets replace only those names. Use local images and no secrets."
+        "Named presets replace only those names. Use local images and no secrets. "
+        "Preview project YAML with import_file. k3s needs a dedicated guarded namespace. "
+        "release_claim proposes detaching a retained PVC for separate owner review."
         if project
         else 'Use {"policy":{"pause_new":true}} or a partial policy with auto_worker, '
         "agent_sessions, auto_modules, parallel, "
@@ -36,6 +39,14 @@ def descriptor(project):
                     "additionalProperties": False,
                 },
                 "proposal_id": {"type": "string"},
+                **(
+                    {
+                        "import_file": workspace_imports.PREVIEW_SCHEMA,
+                        "release_claim": workspace_claims.SCHEMA,
+                    }
+                    if project
+                    else {}
+                ),
             },
             "additionalProperties": False,
         },
@@ -53,8 +64,11 @@ def current(db, workspace, project):
     for row in rows:
         config = json.loads(row["config"])
         config.pop("kubeconfig_hash", None)
+        config.pop("namespace_owner", None)
+        config.pop("project_registration", None)
         config.pop("peers", None)
         config.pop("peer_registrations", None)
+        config.pop("provider_registration", None)
         config["gpu"] = bool(config["gpu"])
         for component in config["components"].values():
             component.pop("data_scope", None)
@@ -98,16 +112,35 @@ def state(workspace, db, project):
     return key, config, revision, proposal
 
 
+def scope_info(workspace, project):
+    directory = workspace.directory.parent
+    info = {}
+    if project:
+        projects = Projects(directory)
+        current, registration = projects.registration(project["id"])
+        if project["root"] != current["root"]:
+            fail("프로젝트가 변경됐습니다.")
+        directory = projects.state_directory(project, registration)
+        info["namespace_owner"] = kube_guard.identity(project, registration)
+    return {**info, "automation": execution.settings(directory)["mode"]}
+
+
 def request(workspace, project, args):
-    shape(args, ("change", "proposal_id"))
+    shape(args, ("change", "proposal_id", "import_file", "release_claim"))
     if len(args) > 1:
         fail("설정 제안과 결과 확인은 따로 요청하세요.")
+    if "import_file" in args:
+        return workspace_imports.preview(project, args["import_file"])
     if "change" in args:
         validate_shape(project, args["change"])
+    if "release_claim" in args:
+        workspace_claims.validate(project, args["release_claim"])
+        args = {"change": args}
     if not args:
         status = workspace.status(project)
         policy = status.get("policy", DEFAULTS)
         return {
+            **scope_info(workspace, project),
             "scope": project["id"] if project else "global",
             "policy": {
                 k: v
@@ -121,6 +154,8 @@ def request(workspace, project, args):
         }
     with workspace.db() as db:
         key, _, revision, proposal = state(workspace, db, project)
+        if project and "change" in args:
+            workspace_claims.available(workspace, db, project)
         if "proposal_id" in args:
             if not proposal or proposal["id"] != args["proposal_id"]:
                 fail("이 범위에서 해당 제안을 찾을 수 없습니다.")
@@ -146,11 +181,29 @@ def request(workspace, project, args):
 
 
 def owner(workspace, project, body=None):
+    if isinstance(body, dict) and body.get("decision") in ("inspect_claim", "release_claim"):
+        shape(body, ("decision", "id", "revision", "target", "uid"), ("revision", "target"))
+        release = body["decision"] == "release_claim"
+        if release != bool(body.get("uid")):
+            fail("PVC와 UID를 먼저 확인하세요.")
+        return workspace_claims.review(
+            workspace, project, body["revision"], body["target"], body.get("id"), body.get("uid")
+        )
+    if isinstance(body, dict) and body.get("decision") == "import":
+        shape(body, ("decision", "import_file"), ("import_file",))
+        return workspace_imports.preview(project, body["import_file"])
     with workspace.db() as db:
         key, config, revision, proposal = state(workspace, db, project)
         pending = proposal if proposal and proposal["status"] == "pending" else None
         if body is None:
-            return {"revision": revision, "current": config, "pending": pending}
+            return {
+                "revision": revision,
+                "current": config,
+                "pending": pending,
+                **scope_info(workspace, project),
+            }
+        if project:
+            workspace_claims.available(workspace, db, project)
         shape(body, ("revision", "decision", "id", "change"), ("revision", "decision"))
         if body["revision"] != revision:
             fail("설정이 변경됐습니다. 다시 열어 확인하세요.")

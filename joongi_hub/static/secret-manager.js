@@ -103,6 +103,8 @@ window.createSecretView = ({
       use: '사용 시도',
       release: '권한 회수',
       disconnect: '연결 종료',
+      confirm_handoff_once: '원문 1회 전달 승인',
+      handed_off_once: '에이전트 원문 수신',
     };
     const at = (t) => new Date(t * 1000).toLocaleString('ko-KR');
     const select = (options) =>
@@ -142,6 +144,7 @@ window.createSecretView = ({
               }
             } finally {
               delete body.values;
+              delete body.entry;
               delete body.variables;
             }
           }, b),
@@ -178,6 +181,54 @@ window.createSecretView = ({
           ),
         ),
       );
+      const automation = select({
+        auto: '허용 범위 안에서 자동 진행',
+        manual: '매번 확인',
+        away: '자리 비움 · 새 승인 요청 보류',
+        paused: '새 실행 일시 중지',
+      });
+      automation.value = data.automation.mode;
+      const automationNote = el('p', { class: 'vault-hint' });
+      const explainMode = () => {
+        automationNote.textContent = {
+          auto: '승인한 대상과 남은 횟수 안에서 진행합니다. 추가 권한이 필요하면 확인 창을 엽니다.',
+          manual: 'MCP 호출과 인증정보 사용을 매번 확인합니다. 이미 실행 중인 작업은 계속됩니다.',
+          away: '새 창을 열지 않습니다. 같은 세션에서 허용한 조회와 격리 작업만 진행하고 나머지 요청은 보류합니다.',
+          paused:
+            '이 범위에서 새 도구 호출과 실행을 막습니다. 실행 중인 작업은 해당 작업 화면에서 중지하세요.',
+        }[automation.value];
+      };
+      automation.onchange = explainMode;
+      explainMode();
+      root.append(
+        section(
+          '에이전트 실행',
+          el(
+            'div',
+            { class: 'form-actions' },
+            field('실행 모드', 'automation-mode', automation),
+            submit('모드 적용', () => ({
+              action: 'automation',
+              mode: automation.value,
+              revision: data.automation.revision,
+            })),
+          ),
+          automationNote,
+          el(
+            'p',
+            {},
+            '선택한 범위에만 적용합니다. 로컬 명령 실행과 에이전트에 원문 전달은 각각 승인이 필요합니다.',
+          ),
+        ),
+      );
+      for (const receipt of data.receiving || [])
+        root.append(
+          line(
+            receipt.alias + ' · 원문 수신 대기',
+            '세션 ' + receipt.recipient + ' · ' + at(receipt.expires) + ' 만료',
+            submit('전달 취소', () => ({ action: 'release', id: receipt.id })),
+          ),
+        );
       if (data.cleanup_pending)
         root.append(
           section(
@@ -218,8 +269,15 @@ window.createSecretView = ({
             const mode = select({
               process: '프로세스 환경변수',
               file: '임시 .env 파일',
-              ...(!req?.command?.length && Object.keys(e.compose).length
-                ? { compose: '실행 작업 · Compose secrets' }
+              ...(!req?.command?.length
+                ? Object.fromEntries(
+                    Object.values(e.compose).map((c) => [
+                      c.backend,
+                      c.backend === 'compose'
+                        ? '실행 작업 · Compose secrets'
+                        : '실행 작업 · k3s Secret',
+                    ]),
+                  )
                 : {}),
             });
             const argv = el('input', {
@@ -227,8 +285,8 @@ window.createSecretView = ({
               placeholder: '["node","server.js"]',
             });
             if (saved) {
-              if (saved.mode === 'compose' && !Object.hasOwn(e.compose, existing))
-                return note('실행 작업에서 이 Compose 구성을 다시 등록하세요.');
+              if (['compose', 'k3s'].includes(saved.mode) && !Object.hasOwn(e.compose, existing))
+                return note('실행 작업에서 고정된 이미지와 격리 조건을 다시 확인하세요.');
               mode.value = saved.mode;
             }
             const original = saved?.command || e.presets[existing || req?.name]?.command;
@@ -382,20 +440,25 @@ window.createSecretView = ({
             );
             const target = note('');
             function update() {
-              const compose = mode.value === 'compose';
+              const compose = ['compose', 'k3s'].includes(mode.value);
 
               command.hidden = compose;
               const config = Object.hasOwn(e.compose, name.value) && e.compose[name.value];
               target.textContent = compose
-                ? config
-                  ? JSON.stringify(config)
+                ? config && config.backend === mode.value
+                  ? config.image +
+                    ' · ' +
+                    (config.network || '네트워크 차단') +
+                    ' · ' +
+                    (config.command.join(' ') || '기본 명령')
                   : '실행 작업에서 허용된 구성 이름을 입력하세요. ' +
                     Object.keys(e.compose).join(', ')
                 : '';
               remember.disabled = !req || compose || !available;
               if (!req || compose) remember.checked = available;
-              auto.disabled = !remember.checked || compose;
-              if (auto.disabled) auto.checked = compose;
+              auto.disabled = true;
+              auto.checked = compose;
+              if (auto.parentElement) auto.parentElement.hidden = !compose;
             }
             mode.onchange = name.oninput = remember.onchange = update;
             update();
@@ -431,16 +494,11 @@ window.createSecretView = ({
                 ),
               ),
               el('label', { class: 'vault-remember' }, remember, 'OS 저장소로 보호해 이 구성 보관'),
-              el(
-                'label',
-                { class: 'vault-remember' },
-                auto,
-                '다음부터 같은 구성을 에이전트가 승인 없이 실행하도록 허용',
-              ),
+              el('label', { class: 'vault-remember' }, auto, '등록한 격리 작업에 한해 자동 사용'),
               el(
                 'p',
                 { class: 'vault-hint' },
-                risk + ' 자동 실행은 소스 코드 변경까지 검사하지 않습니다.',
+                risk + ' 호스트 명령은 실행할 때마다 승인해야 합니다.',
               ),
               send(
                 req ? '이 구성 승인' : '실행 구성 저장',
@@ -451,7 +509,7 @@ window.createSecretView = ({
                     throw new Error('기존 구성의 다시 설정을 사용하세요.');
                   const selected = Object.create(null);
                   let command = [];
-                  if (mode.value !== 'compose') {
+                  if (!['compose', 'k3s'].includes(mode.value)) {
                     try {
                       command = JSON.parse(argv.value);
                     } catch {
@@ -643,7 +701,9 @@ window.createSecretView = ({
                 ] || '대기';
             panel.append(
               line(
-                preset + ' · ' + (item.mode === 'compose' ? '실행 작업에서 관리' : status),
+                preset +
+                  ' · ' +
+                  (['compose', 'k3s'].includes(item.mode) ? '실행 작업에서 관리' : status),
                 [
                   item.mode,
                   item.needs_review
@@ -655,7 +715,7 @@ window.createSecretView = ({
                       : '매번 승인',
                   ...item.variables,
                 ].join(' · '),
-                item.mode === 'compose'
+                ['compose', 'k3s'].includes(item.mode)
                   ? null
                   : busy
                     ? act('중지', 'stop')
@@ -756,6 +816,13 @@ window.createSecretView = ({
             '대상과 별칭은 기록됩니다. 비밀을 넣지 마세요.',
           );
           const grantField = field('사용 기간', id + 'duration', duration);
+          const count = el('input', { type: 'number', min: 1, max: 100, value: '20' });
+          const countField = field(
+            '최대 사용 횟수',
+            id + 'uses',
+            count,
+            '1~100회 · 같은 세션과 대상에만 적용',
+          );
           const preset = el('input', { value: old?.preset || req?.preset || 'dev' });
           const mapPanel = el(
             'div',
@@ -803,8 +870,10 @@ window.createSecretView = ({
                 : mode.value === 'aws'
                   ? 'AWS CLI로 지정한 버킷 접근만 확인합니다. SSO는 먼저 aws sso login으로 로그인하세요.'
                   : '지정한 공개 HTTPS 주소로만 키를 보냅니다. 조회 전용 경로를 사용하세요. API Key는 X-API-Key 헤더로 보냅니다.';
-            duration.disabled = docker || req?.once_only === true;
+            duration.disabled =
+              docker || req?.once_only === true || data.automation.mode === 'manual';
             if (duration.disabled) duration.value = 'once';
+            countField.hidden = project || duration.value === 'once';
             if (compact) {
               const destination = project
                 ? '외부 전송 없음'
@@ -886,7 +955,7 @@ window.createSecretView = ({
           if (compact && mode.value === 'docker') body.append(hint);
           else settings.append(hint);
           if (req) {
-            settings.append(grantField);
+            settings.append(grantField, countField);
             if (!existing && available)
               settings.append(
                 el(
@@ -943,6 +1012,7 @@ window.createSecretView = ({
                 values,
                 version: old?.ref,
                 lifetime: duration.value,
+                max_uses: duration.value === 'once' ? 1 : Number(count.value),
                 remember: remember.checked,
               };
             },
@@ -986,6 +1056,53 @@ window.createSecretView = ({
           el('p', {}, (kinds[req.kind] || events[req.action]) + ' · 요청 만료 ' + at(req.expires)),
         );
         const reject = submit('거절', () => ({ action: 'deny', id: req.id }));
+        if (req.action === 'handoff') {
+          const entry = el('input', { type: 'password', autocomplete: 'new-password' });
+          const acknowledge = el('input', { type: 'checkbox' });
+          card.append(
+            el('strong', {}, '에이전트가 원문을 요청했습니다'),
+            el('p', {}, '수신 세션 ' + req.recipient + ' · ' + names[req.field]),
+            el('p', {}, '요청자가 적은 목적 · ' + req.purpose),
+            el(
+              'p',
+              {},
+              '프로그램 실행에는 이 절차가 필요 없습니다. 아래에 직접 입력한 값은 60초 안에 한 번 전달되며, 대화 기록에 남을 수 있습니다.',
+            ),
+            field('이번에 전달할 값', 'handoff-' + req.id, entry),
+            el(
+              'label',
+              { class: 'vault-remember' },
+              acknowledge,
+              '에이전트가 받은 값은 회수할 수 없음을 확인했습니다.',
+            ),
+            el(
+              'div',
+              { class: 'form-actions' },
+              reject,
+              submit(
+                '원문 한 번 전달',
+                () => {
+                  if (!acknowledge.checked || !entry.value)
+                    throw new Error('전달할 값과 수신 세션을 확인하세요.');
+                  const value = entry.value;
+                  entry.value = '';
+                  acknowledge.checked = false;
+                  return {
+                    action: 'handoff_once',
+                    id: req.id,
+                    recipient: req.recipient,
+                    entry: value,
+                    acknowledged: true,
+                  };
+                },
+                '',
+                'danger',
+              ),
+            ),
+          );
+          root.insertBefore(card, root.children[1] || null);
+          continue;
+        }
         if (req.action === 'request' && !data.enabled)
           card.append(
             el('p', {}, '위에서 비밀 관리를 켠 뒤 이 요청을 승인할 수 있습니다.'),
@@ -1035,7 +1152,11 @@ window.createSecretView = ({
             grants.map(([id, v]) =>
               line(
                 v.alias,
-                (v.once ? '한 번 · ' : '') + v.target + ' · ' + at(v.expires) + ' 만료',
+                (v.once ? '한 번 · ' : (v.remaining ?? 0) + '회 남음 · ') +
+                  v.target +
+                  ' · ' +
+                  at(v.expires) +
+                  ' 만료',
                 submit('회수', () => ({ action: 'release', id })),
               ),
             ),

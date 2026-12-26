@@ -144,6 +144,88 @@ def scan(root):
     return sorted(names), raw, inputs
 
 
+# Drift warning for owner-reviewed host programs. This cannot seal a live source tree.
+def source_stamp(root):
+    digest = hashlib.sha256()
+    remaining = 30000
+    budget = 64 * 1024 * 1024
+    ignored = {
+        ".git",
+        ".local",
+        "__pycache__",
+        ".venv",
+        "node_modules",
+        "target",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".mypy_cache",
+        ".gradle",
+        ".idea",
+    }
+
+    def failed(_):
+        fail("프로젝트 소스를 확인할 수 없습니다. 권한을 확인하세요.")
+
+    for directory, dirs, files in os.walk(root, onerror=failed):
+        dirs[:] = sorted(set(dirs) - ignored)
+        for filename in sorted(files + [d for d in dirs if (Path(directory) / d).is_symlink()]):
+            path = Path(directory) / filename
+            if filename == ".env":
+                continue
+            remaining -= 1
+            if remaining < 0:
+                fail("검사할 파일이 너무 많습니다. 실행 폴더를 좁히거나 고정 이미지를 사용하세요.")
+            info = path.lstat()
+            digest.update(
+                json.dumps(
+                    [
+                        str(path.relative_to(root)),
+                        info.st_mode,
+                        info.st_ino,
+                        info.st_size,
+                        info.st_mtime_ns,
+                        info.st_ctime_ns,
+                    ]
+                ).encode()
+            )
+            if (
+                stat.S_ISREG(info.st_mode)
+                and info.st_size <= min(2**20, budget)
+                and (
+                    path.suffix
+                    in {
+                        ".py",
+                        ".js",
+                        ".mjs",
+                        ".cjs",
+                        ".ts",
+                        ".tsx",
+                        ".sh",
+                        ".bash",
+                        ".go",
+                        ".rs",
+                        ".java",
+                        ".kt",
+                        ".lua",
+                        ".rb",
+                        ".php",
+                        ".ps1",
+                        ".toml",
+                        ".yaml",
+                        ".yml",
+                        ".json",
+                    }
+                    or not path.suffix
+                )
+            ):
+                budget -= info.st_size
+                data = read(root, path.relative_to(root), 2**20)
+                if data is None:
+                    fail("실행 파일이 변경됐습니다. 다시 확인하세요.")
+                digest.update(hashlib.sha256(data).digest())
+    return digest.hexdigest()
+
+
 def binding(root, command):
     require(
         isinstance(command, list)
@@ -173,7 +255,10 @@ def binding(root, command):
         data = read(root, name, 8 * 1024 * 1024)
         if data is not None:
             files[name] = hashlib.sha256(data).hexdigest()
+    folder = root.stat()
     return {
+        "folder": [folder.st_dev, folder.st_ino],
+        "project_stamp": source_stamp(root),
         "path": str(path),
         "target": str(path.resolve(strict=True)),
         "size": info.st_size,
@@ -214,8 +299,6 @@ def entry_script(command):
 
 def setup_binding(root, command):
     check = binding(root, command)
-    folder = root.stat()
-    check["folder"] = [folder.st_dev, folder.st_ino]
     argument = entry_script(command)
     if argument:
         path = root / argument
@@ -231,7 +314,7 @@ def setup_binding(root, command):
 
 def spawn(root, plan, values):
     command = plan["command"]
-    current = setup_binding(root, command) if plan.get("setup") else binding(root, command)
+    current = setup_binding(root, command)
     if current != plan["binding"]:
         fail("실행 파일이나 프로젝트 설정이 변경됐습니다. 다시 승인하세요.")
     env = {k: os.environ[k] for k in BASE if k in os.environ}

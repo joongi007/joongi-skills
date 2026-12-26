@@ -1,0 +1,336 @@
+"""Owner configuration, runtime policy, real resource units and data lifecycle invariants."""
+
+import copy
+import json
+import os
+import tempfile
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from unittest.mock import patch
+
+from joongi_hub import (
+    kube_guard,
+    kube_metrics,
+    kube_resources,
+    workspace_metrics,
+    workspace_settings,
+)
+from joongi_hub.errors import RpcError
+from joongi_hub.kube_resources import AdmissionError
+from joongi_hub.service import Hub
+from joongi_hub.workspace import entry, get_preset, tick
+from joongi_hub.workspace_runtime import Runtime, kubernetes_model
+from tests.test_workspace import sample
+from tests.test_workspace_live import PY
+
+
+def stamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+class KubernetesTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.hub = Hub(self.root / "skills", self.root / "state")
+        self.addCleanup(self.hub.close)
+        self.ws = self.hub.workspace
+        folder = self.root / "app"
+        folder.mkdir()
+        self.project = self.hub.projects.put({"id": "app", "root": str(folder)})
+        self.ns = "joongi-app"
+        self.config = self.root / "test-config.json"
+        self.config.write_text(
+            json.dumps(
+                {
+                    "contexts": [
+                        {
+                            "name": "x",
+                            "context": {"namespace": self.ns, "user": "app", "cluster": "here"},
+                        }
+                    ],
+                    "clusters": [{"name": "here", "cluster": {"server": "https://127.0.0.1:6443"}}],
+                    "users": [{"name": "app", "user": {"token": "test-only"}}],
+                }
+            )
+        )
+        self.config.chmod(0o600)
+        self.unit = {
+            "image": PY,
+            "requests": {"cpu_millicores": 100, "memory_mib": 120, "disk_mib": 16},
+            "limits": {"cpu_millicores": 900, "memory_mib": 512, "disk_mib": 256},
+        }
+        self.preset = {
+            "backend": "k3s",
+            "namespace": self.ns,
+            "context": "x",
+            "kubeconfig": str(self.config),
+            "kind": "service",
+            "components": {"demo": self.unit},
+        }
+        self.owner = workspace_settings.request(self.ws, self.project, {})["namespace_owner"]
+
+    def case(self):
+        self.ws.configure(self.project, {"presets": {"smoke": self.preset}})
+        job = self.ws.submit(self.project, "smoke")
+        with self.ws.db(write=False) as db:
+            return entry(self.ws.find(db, self.project, job["id"]))
+
+    def test_policy_bundle_requires_exact_rules_and_binding(self):
+        objs = kube_guard.resources(
+            self.ns, self.owner, ["pv-app"], [("joongi-db", "db", 5432, "Egress")]
+        )["items"]
+        rules = [
+            item for obj in objs if obj["kind"] in ("Role", "ClusterRole") for item in obj["rules"]
+        ]
+        kube_guard.verify_rules({"resourceRules": rules}, objs)
+        for invalid in (
+            [],
+            rules[:-2],
+            [{**r, "resourceNames": []} for r in rules],
+            rules + [kube_guard.rule("", "pods/exec secrets", "get create")],
+        ):
+            with self.assertRaises(AdmissionError):
+                kube_guard.verify_rules({"resourceRules": invalid}, objs)
+        spec = objs[-1]["spec"]
+        changed = copy.deepcopy(spec)
+        changed["matchResources"]["namespaceSelector"]["matchExpressions"] = [
+            {"key": "extra", "operator": "Exists"}
+        ]
+        self.assertFalse(kube_guard.policy_matches(changed, spec))
+        policies = [obj for obj in objs if obj["kind"] == "NetworkPolicy"]
+        kube_guard.check_network(policies)
+        policies[-1]["spec"]["egress"][0]["ports"].append({"port": 443})
+        with self.assertRaises(AdmissionError):
+            kube_guard.check_network(policies)
+
+    def test_replicas_requests_limits_and_quota(self):
+        self.unit["replicas"] = 2
+        work = self.case()
+        cfg = work["preset"]
+        self.assertEqual(kube_resources.totals(cfg, True)["cpu_millicores"], 200)
+        self.assertEqual(kube_resources.totals(cfg)["memory_mib"], 1024)
+        self.assertEqual(kube_resources.totals(cfg)["disk_mib"], 512)
+        deployment = kubernetes_model(work)["items"][0]["spec"]
+        self.assertEqual(deployment["replicas"], 2)
+        pod = deployment["template"]["spec"]
+        self.assertFalse(pod["automountServiceAccountToken"])
+        resources = pod["containers"][0]["resources"]
+        self.assertEqual(resources["limits"]["ephemeral-storage"], "256Mi")
+        self.assertEqual(resources["requests"]["cpu"], "100m")
+        node = {
+            "metadata": {"name": "here"},
+            "spec": {},
+            "status": {
+                "allocatable": {
+                    "cpu": "3",
+                    "memory": "2Gi",
+                    "ephemeral-storage": "10Gi",
+                    "pods": "8",
+                },
+                "conditions": [{"type": "Ready", "status": "True"}],
+            },
+        }
+        hard = {
+            "requests.cpu": "2",
+            "limits.cpu": "3",
+            "requests.memory": "2Gi",
+            "limits.memory": "2Gi",
+            "pods": "4",
+        }
+        quota = {
+            "spec": {"hard": hard},
+            "status": {"hard": dict(hard), "used": dict.fromkeys(hard, "0")},
+        }
+        observed = {
+            "metadata": {"name": "here"},
+            "timestamp": stamp(),
+            "usage": {"cpu": "503m", "memory": "23Mi"},
+        }
+
+        def check():
+            return kube_resources.check_budget(cfg, [quota], [node], [observed])
+
+        self.assertEqual(check()["limits.cpu"], 1800)
+        quota["status"]["used"]["limits.cpu"] = "1700m"
+        with self.assertRaisesRegex(AdmissionError, "namespace_quota"):
+            check()
+        observed["usage"]["cpu"] = "2980m"
+        with self.assertRaisesRegex(AdmissionError, "node_capacity"):
+            check()
+        observed["timestamp"] = "2019-01-01T00:00:00Z"
+        with self.assertRaisesRegex(AdmissionError, "node_metrics_stale"):
+            check()
+
+    def test_resource_ranges_and_backend_contracts(self):
+        for broken in (
+            {"replicas": 0},
+            {"requests": {"cpu_millicores": 930}},
+            {"limits": {"memory_mib": 90}},
+            {"data": "/data", "claim": "store"},
+            {"replicas": 2, "data": "/data", "claim": "store", "pvc_mib": 256},
+        ):
+            with self.assertRaises(RpcError):
+                get_preset(
+                    {**self.preset, "components": {"demo": {**self.unit, **broken}}}, self.root
+                )
+        with self.assertRaises(RpcError):
+            get_preset(
+                {"backend": "compose", "kind": "job", "components": {"demo": self.unit}}, self.root
+            )
+        with self.assertRaises(RpcError):
+            get_preset({**self.preset, "docker_socket": "/var/run/docker.sock"}, self.root)
+
+    def test_dedicated_secret_and_revocation_during_admission(self):
+        work = self.case()
+        model = kubernetes_model(work, {"DEMO": "synthetic-only"})["items"]
+        self.assertEqual([v["kind"] for v in model], ["Secret", "Deployment"])
+        self.assertTrue(model[0]["immutable"])
+        self.assertNotIn("synthetic-only", json.dumps(model[1]))
+        self.assertNotIn("synthetic-only", json.dumps(self.ws.status(self.project)))
+
+        def revoke(*args):
+            self.ws.stop(self.project, work["id"])
+
+        with (
+            patch.object(kube_guard, "preflight", side_effect=revoke) as check,
+            patch.object(Runtime, "kube") as kube,
+        ):
+            tick(self.ws, Runtime(), sample())
+            check.assert_called_once()
+            kube.assert_not_called()
+        self.assertNotEqual(self.ws.status(self.project, work["id"])["state"], "running")
+
+    def test_metrics_per_container_and_pressure_gate(self):
+        work = self.case()
+        meta = {
+            "namespace": self.ns,
+            "name": "only",
+            "uid": "0" * 36,
+            "labels": {kube_guard.LABEL: work["id"]},
+        }
+        info = {
+            "name": "demo",
+            "containerID": "containerd://" + "0" * 64,
+            "restartCount": 1,
+            "state": {"running": {"startedAt": "2020-01-01T12:00:00Z"}},
+            "lastState": {"terminated": {"reason": "OOMKilled"}},
+        }
+        pods = {
+            "items": [
+                {"metadata": meta, "status": {"phase": "Running", "containerStatuses": [info]}}
+            ]
+        }
+        measures = {
+            "items": [
+                {
+                    "metadata": meta,
+                    "timestamp": stamp(),
+                    "containers": [
+                        {"name": "demo", "usage": {"cpu": "212340000n", "memory": "102912Ki"}}
+                    ],
+                }
+            ]
+        }
+
+        def query(job, verb, path, *args):
+            return json.dumps(pods if path == "pods" else measures)
+
+        with patch.object(Runtime, "kube", side_effect=query):
+            point = kube_metrics.collect(Runtime(), work)
+            self.assertEqual(point["cpu_millicores"], 213)
+            self.assertEqual(point["memory_mib"], 101)
+            measures["items"][0]["timestamp"] = "2019-01-01T00:00:00Z"
+            with self.assertRaises(AdmissionError):
+                kube_metrics.collect(Runtime(), work)
+        history = workspace_metrics.record({}, point)
+        self.assertEqual(len(workspace_metrics.record(history, point)["points"]), 1)
+        self.assertIn("only", history["pods"])
+        stats = workspace_metrics.summarize(
+            [("running", history)], {"memory_mib": 512, "cpu_millicores": 900}
+        )
+        self.assertTrue({"oom_killed", "restarted", "throttling_unknown"}.issubset(stats["flags"]))
+        self.assertIsNone(stats["recommended"])
+        root = self.root / "cgroup"
+        cpu = root / "kubepods" / "burstable" / ("pod" + meta["uid"]) / ("0" * 64) / "cpu.stat"
+        cpu.parent.mkdir(parents=True)
+        cpu.write_text("nr_throttled 14\n")
+        self.assertEqual(
+            kube_metrics.throttle(meta["uid"], info["containerID"], "Burstable", root), 14
+        )
+
+    def test_yaml_review_never_executes_or_transfers_credentials(self):
+        def preview(kind, path):
+            return workspace_settings.request(
+                self.ws, self.project, {"import_file": {"path": path, "format": kind}}
+            )
+
+        folder = Path(self.project["root"])
+        project_file = folder / "compose.yaml"
+        app = {
+            "image": "app:dev",
+            "mem_limit": "128M",
+            "cpus": 0.25,
+            "command": ["sensitive-arg"],
+            "volumes": ["/private:/inside"],
+            "environment": {"TOKEN": "sensitive-content"},
+        }
+        project_file.write_text(json.dumps({"services": {"api": app}}))
+        result = preview("compose", "compose.yaml")
+        self.assertFalse(result["executed"])
+        self.assertFalse(result["saved"])
+        self.assertNotIn("sensitive", json.dumps(result))
+        self.assertEqual(result["excluded"], ["command", "environment", "volumes"])
+        self.assertEqual(
+            result["draft"]["presets"]["review-1"]["components"]["api"]["cpu_millicores"], 250
+        )
+        (folder / "deployment.yaml").write_text(
+            json.dumps(
+                {
+                    "kind": "Deployment",
+                    "spec": {
+                        "replicas": 2,
+                        "template": {
+                            "spec": {
+                                "volumes": [],
+                                "containers": [
+                                    {
+                                        "image": "app:dev",
+                                        "name": "web",
+                                        "resources": {"limits": {"cpu": "100m"}},
+                                    }
+                                ],
+                            }
+                        },
+                    },
+                }
+            )
+        )
+        (folder / "values.yml").write_text("image: {repository: app, tag: dev}\nreplicaCount: 2\n")
+        for kind, path, name in (
+            ("kubernetes", "deployment.yaml", "web"),
+            ("helm", "values.yml", "app"),
+        ):
+            data = preview(kind, path)
+            self.assertIn("kubeconfig", data["required"])
+            self.assertEqual(
+                data["draft"]["presets"]["review-1"]["components"][name]["replicas"], 2
+            )
+        for invalid in (
+            "services: &a [*a]",
+            "services: {}\nservices: {web: {image: app:dev}}",
+            "a: !!str 2\nservices: {web: {image: app:dev}}",
+            "x" * 70000,
+        ):
+            project_file.write_text(invalid)
+            with self.assertRaises(RpcError):
+                preview("compose", "compose.yaml")
+        with self.assertRaises(RpcError):
+            preview("compose", "../compose.yaml")
+        if os.name == "posix":
+            (folder / "docker-compose.yaml").symlink_to(project_file)
+            with self.assertRaises(RpcError):
+                preview("compose", "docker-compose.yaml")
+        self.assertFalse(self.ws.status(self.project)["enabled"])
