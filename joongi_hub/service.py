@@ -116,7 +116,9 @@ ROUTES = (
     "Skip status and permit for a session grant.\n"
     "실제 격리 앱 승인 ID가 주어진 경우만 → hub_environment(action=status,request_id)부터 호출. "
     "Never quote the ID. No capacity check before approval status.\n"
-    "등록된 개발 환경·Compose/k3s 검사·포트·DB는 로컬 실행 작업입니다. "
+    "공유 DB 임대는 hub_workspace_capacity({}) → "
+    "hub_infra_lease(action=acquire,service,revision)만 직접 호출.\n"
+    "등록된 개발 환경·Compose/k3s 검사·포트는 로컬 실행 작업입니다. "
     "For registered dev environments and jobs without receipts, skip search and server lists. "
     "call hub_workspace_capacity({}) directly once. Only to start, then "
     "hub_workspace_submit(preset,revision,request_id). Follow returned approval instructions.\n"
@@ -130,9 +132,9 @@ SETUP_ROUTE = (
     "No capacity check.\n"
 )
 COMPACT_ROUTE = (
-    "새 폴더 등록·첫 실행·첫 실행 비용 (new projects): use only hub_call. "
-    'Set name="hub_project_setup" and put setup fields directly inside arguments. '
-    "Never call hub_project_setup directly or nest hub_call. No capacity check.\n"
+    '새 폴더 등록·첫 실행·첫 실행 비용에만 use only hub_call(name="hub_project_setup", '
+    "arguments={...}). Setup actions: propose, status or stop. No capacity check. "
+    "Never call hub_project_setup directly or nest hub_call.\n"
 )
 HUB_INSTRUCTIONS = (
     "Only for 프로젝트 등록·첫 실행·비용 확인: action=propose "
@@ -221,7 +223,7 @@ WORKSPACE_INSTRUCTIONS = (
     "Retry with identical fields. Use script only with script_language and no secrets. "
     "If credential_scope, send exactly the returned next_tool and arguments once. "
     "Hold and continue independent work.\n"
-    "DB 임대: hub_infra_lease(action=acquire,service,revision) after capacity. "
+    "Use shared_services for lease fields. "
     "Preview YAML: hub_workspace_configure with ONLY "
     '{"import_file":{"format":"compose|kubernetes|helm","path":"relative path"}}. '
     "No mode or change. Never launch outside Hub. "
@@ -938,7 +940,7 @@ class Hub:
             (COMPACT_ROUTE if compact else SETUP_ROUTE)
             + ROUTES
             + (
-                "Compact mode: use listed tools directly. For hidden tools such as hub_secret "
+                "Use listed tools directly. For hidden tools such as hub_secret "
                 "and hub_environment call hub_call(name,arguments) with known inputs. "
                 if compact
                 else ""

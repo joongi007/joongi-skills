@@ -107,7 +107,8 @@ def catalog(workspace, project):
         yield descriptor(
             LEASE,
             (
-                "임대: action=acquire, service, revision "
+                "공유 PostgreSQL·Valkey 등 기존 서비스 임대. "
+                "Direct lease: action=acquire, service, revision "
                 "from hub_workspace_capacity.shared_services. "
                 "Return via action=release. For DB use a "
                 "matching approved database_client preset. No raw credentials."
