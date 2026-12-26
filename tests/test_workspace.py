@@ -321,7 +321,7 @@ class WorkspaceTests(unittest.TestCase):
 
         self.assertNotIn("auto_enable", call("hub_workspace_capacity"))
         with patch.object(self.workspace, "wake"):
-            a, b = Session(self.workspace), Session(self.workspace)
+            a, b = Session(self.workspace, pure_stdio=True), Session(self.workspace)
             token = current.set(a)
             try:
                 self.assertIn("routing", call("hub_workspace_capacity")["auto_enable"])
@@ -350,6 +350,29 @@ class WorkspaceTests(unittest.TestCase):
                 current.reset(token)
                 a.close()
                 b.close()
+
+    def test_http_sessions_cannot_inherit_stdio_or_stop_owner_work(self):
+        hub = self.hub.scoped("alpha")
+        self.workspace.configure(self.a, self.config)
+        self.workspace.apply_policy({"auto_modules": True})
+
+        def call(actor, name, **args):
+            return json.loads(hub.invoke(name, args, actor=actor)["content"][0]["text"])
+
+        self.assertNotIn("auto_enable", call("http-a", "hub_workspace_capacity"))
+        self.assertEqual(
+            call("http-a", "hub_module_propose", module="routing", enabled=True)["status"],
+            "pending",
+        )
+        owner = self.workspace.submit(self.a, "dev")
+        self.assertEqual(call("http-a", NAMES[1], preset="dev")["id"], owner["id"])
+        with self.assertRaises(RpcError):
+            call("http-a", NAMES[2], id=owner["id"])
+        self.workspace.stop(self.a, owner["id"])
+        job = call("http-a", NAMES[1], preset="dev")
+        with self.assertRaises(RpcError):
+            call("http-b", NAMES[2], id=job["id"])
+        self.assertEqual(call("http-a", NAMES[2], id=job["id"])["state"], "cancelled")
 
     def test_expired_session_and_kept_service(self):
         from joongi_hub.workspace_sessions import Session, current

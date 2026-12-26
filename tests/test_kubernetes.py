@@ -101,7 +101,19 @@ class KubernetesTests(unittest.TestCase):
         ]
         self.assertFalse(kube_guard.policy_matches(changed, spec))
         policies = [obj for obj in objs if obj["kind"] == "NetworkPolicy"]
-        kube_guard.check_network(policies)
+        kube_guard.check_network(
+            policies, kube_guard.approved(objs[0]["metadata"], self.ns, self.owner)
+        )
+        with self.assertRaisesRegex(AdmissionError, "network_scope_mismatch"):
+            kube_guard.check_network(policies[:1], objs)
+        with self.assertRaisesRegex(AdmissionError, "rbac_excessive"):
+            kube_guard.verify_rules(
+                {
+                    "resourceRules": rules
+                    + [kube_guard.rule("", "persistentvolumes", "get", ["unrelated"])]
+                },
+                objs,
+            )
         policies[-1]["spec"]["egress"][0]["ports"].append({"port": 443})
         with self.assertRaises(AdmissionError):
             kube_guard.check_network(policies)

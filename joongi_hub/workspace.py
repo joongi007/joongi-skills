@@ -1397,7 +1397,7 @@ class Workspace:
             fail("소유자가 직접 실행한 서비스는 임대할 수 없습니다.")
         leases = {k: v for k, v in (leases or {}).items() if v > time.time()}
         policy = self.setting(db, "policy", DEFAULTS)
-        if json.loads(row["config"]).get("database"):
+        if workspace_sessions.current.get():
             policy = {**policy, "agent_sessions": True}
         who = workspace_sessions.holder(policy, peer, leases, activate=action == "acquire")
         if action == "release":
@@ -1482,6 +1482,8 @@ class Workspace:
                         return {"id": identity, "state": "released", "other_sessions": len(holders)}
                 elif self.setting(db, "lease:" + identity) is not None:
                     fail("공유 서비스는 hub_infra_lease로 반납하세요.")
+                elif self.setting(db, "start:" + identity) != session.id:
+                    fail("이 세션이 시작한 작업만 중지할 수 있습니다.")
             result = self._stop(db, project, row)
         if result["state"] == "cleaning":
             self.wake()
@@ -1986,7 +1988,8 @@ def tick(workspace, runtime, sample):
         )
         db.execute(
             "DELETE FROM setting WHERE (key LIKE 'stats:%' OR key LIKE "
-            "'lease:%' OR key LIKE 'agent:%' OR key LIKE 'check:%' OR key LIKE 'owner:%') "
+            "'lease:%' OR key LIKE 'agent:%' OR key LIKE 'check:%' "
+            "OR key LIKE 'owner:%' OR key LIKE 'start:%') "
             "AND substr(key,7) NOT IN (SELECT id FROM jobs)"
         )
         identities = Projects(workspace.directory.parent).registrations()

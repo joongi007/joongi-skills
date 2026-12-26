@@ -2429,7 +2429,7 @@ class Hub:
                             request_state=resumed.get("requestState", request_state),
                             app_call=app_call,
                             expected_approval=approval_id,
-                            actor=owner,
+                            actor=None if owner == "ui" else owner,
                         )
                         self.tasks.update(task["taskId"], status="completed", result=result)
                         return

@@ -90,6 +90,40 @@ class Cluster:
         path = self.case.root / (profile + "-kube.json")
         path.write_text(json.dumps(config))
         path.chmod(0o600)
+        # The disposable cluster contains no user accounts. Report only RBAC verbs
+        # and resource types, never credentials or responses from the API server.
+        result = self.admin(
+            "--kubeconfig",
+            str(path),
+            "--context",
+            "test",
+            "create",
+            "--raw",
+            "/apis/authorization.k8s.io/v1/selfsubjectrulesreviews",
+            "-f",
+            "-",
+            payload={
+                "apiVersion": "authorization.k8s.io/v1",
+                "kind": "SelfSubjectRulesReview",
+                "spec": {"namespace": ns},
+            },
+        )
+        status = json.loads(result)["status"]
+        try:
+            kube_guard.verify_rules(status, manifest["items"])
+        except ValueError:
+            expected = set(
+                kube_guard.tuples(
+                    rule
+                    for obj in manifest["items"]
+                    if obj["kind"] in ("Role", "ClusterRole")
+                    for rule in obj["rules"]
+                )
+            )
+            actual = set(kube_guard.tuples(status["resourceRules"]))
+            print("Additional role rules", [(g, r, v, len(n)) for g, r, v, n in actual - expected])
+            print("Missing role rules", [(g, r, v, len(n)) for g, r, v, n in expected - actual])
+            raise
         return {"backend": "k3s", "kubeconfig": str(path), "namespace": ns, "context": "test"}
 
     def claim(self, profile, preset, component, policy="retain"):

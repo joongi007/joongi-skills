@@ -1,4 +1,4 @@
-"""Lease only work acquired by a local stdio process. The worker reaps crashed clients."""
+"""Track leases held by individual stdio and HTTP connections. The worker reaps crashed clients."""
 
 import json
 import sqlite3
@@ -12,7 +12,8 @@ TTL = 120
 
 
 class Session:
-    def __init__(self, workspace):
+    def __init__(self, workspace, *, pure_stdio=False):
+        self.pure_stdio = pure_stdio
         self.workspace = workspace
         self.id = uuid.uuid4().hex
         self.done = threading.Event()
@@ -103,6 +104,9 @@ def attach(workspace, db, row, project, policy, new=False, task_id=None):
     spec = json.loads(row["config"])
     if row["finished"]:
         return
+    session = current.get()
+    if new and session:
+        workspace.save(db, "start:" + row["id"], session.id)
     who = project["id"]
     if not spec.get("keep_running") and (new or holders is not None):
         guarded = any(k in spec for k in ("_env_ref", "_script_digest", "database_client"))

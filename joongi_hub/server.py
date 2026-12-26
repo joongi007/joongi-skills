@@ -848,9 +848,16 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path.startswith("/api/v1/tasks/") and self.path.endswith("/cancel"):
                 self.send_data(200, hub.cancel_task(self.path.split("/")[-2]))
             elif self.path.startswith("/api/v1/tasks/") and self.path.endswith("/input"):
-                self.send_data(
-                    200, hub.respond_task(self.path.split("/")[-2], body.get("inputResponses"))
-                )
+                try:
+                    result = hub.respond_task(self.path.split("/")[-2], body.get("inputResponses"))
+                except RpcError as exc:
+                    if (
+                        not getattr(exc, "consent_required", False)
+                        or exc.data.get("next_method") != "tasks/update"
+                    ):
+                        raise
+                    result = {"status": "approval_required", "approval_id": exc.data["approval_id"]}
+                self.send_data(200, result)
             else:
                 self.send_data(404, {"error": "Not found"})
         except RpcError as exc:

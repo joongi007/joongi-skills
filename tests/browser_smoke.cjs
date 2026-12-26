@@ -133,12 +133,20 @@ async function main() {
   await page
     .getByRole('textbox', { name: '작업 입력 응답 JSON', exact: true })
     .fill('{"name":{"action":"accept","content":{"name":"Browser"}}}');
+  let reviewed = false;
+  page.once('dialog', async (dialog) => {
+    if (dialog.type() === 'confirm' && dialog.message().includes('Browser')) {
+      reviewed = true;
+      await dialog.accept();
+    } else await dialog.dismiss();
+  });
   await page.getByRole('button', { name: '입력 보내기', exact: true }).click();
   await page
     .locator('tr')
     .filter({ hasText: 'browser-check__ask' })
     .getByText('완료', { exact: true })
     .waitFor();
+  if (!reviewed) throw new Error('Remote task input was not reviewed');
   await page.getByRole('button', { name: 'MCP 연결', exact: true }).click();
   await toolsDisclosure
     .locator('.tool-row')
@@ -149,6 +157,14 @@ async function main() {
   const appFrame = page.frameLocator('.app-frame').frameLocator('#mcp-origin-view');
   await appFrame.getByText('App 연결됨', { exact: true }).waitFor();
   await appFrame.getByRole('button', { name: 'App에서 도구 호출', exact: true }).click();
+  await page
+    .getByRole('region', { name: 'App 호출 승인' })
+    .getByText('app-sdk-roundtrip', { exact: false })
+    .waitFor();
+  await page
+    .getByRole('region', { name: 'App 호출 승인' })
+    .getByRole('button', { name: '이 호출 한 번 승인' })
+    .click();
   try {
     await appFrame
       .locator('#app-result')
@@ -163,6 +179,14 @@ async function main() {
     .getByText('App resource content', { exact: false })
     .waitFor();
   await appFrame.getByRole('button', { name: 'App에서 Task 실행', exact: true }).click();
+  await page
+    .getByRole('region', { name: 'App 호출 승인' })
+    .getByText('app-task-roundtrip', { exact: false })
+    .waitFor();
+  await page
+    .getByRole('region', { name: 'App 호출 승인' })
+    .getByRole('button', { name: '이 호출 한 번 승인' })
+    .click();
   await appFrame.locator('#app-task-result').getByText('Task 완료:', { exact: false }).waitFor();
   await appFrame
     .locator('#app-task-result')

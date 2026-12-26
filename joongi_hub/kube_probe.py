@@ -7,7 +7,7 @@ import subprocess
 import time
 from contextlib import ExitStack
 
-from joongi_hub.kube_guard import OWNER, VERIFIED, check_network
+from joongi_hub.kube_guard import OWNER, VERIFIED, approved, check_network
 from joongi_hub.kube_resources import require
 
 IMAGE = "python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e"
@@ -68,7 +68,10 @@ def verify(namespace, owner, admin):
     def metadata():
         ns = json.loads(query("get", "ns", namespace, "-o", "json"))["metadata"]
         require(ns["labels"].get(OWNER) == owner, "namespace_mismatch")
-        check_network(json.loads(query("get", "networkpolicy", "-o", "json"))["items"])
+        check_network(
+            json.loads(query("get", "networkpolicy", "-o", "json"))["items"],
+            approved(ns, namespace, owner),
+        )
         return ns
 
     ns = metadata()

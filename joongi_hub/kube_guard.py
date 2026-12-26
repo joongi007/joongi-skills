@@ -13,6 +13,7 @@ TARGET = "hub.joongi.io/workload"
 ROLE = "jh-operator"
 RUNNER = "jh-workload"
 VERIFIED = "hub.joongi.io/verified-at"
+BOUNDARY = "hub.joongi.io/approved-resources"
 LABEL = "io.joongi.workspace"
 
 
@@ -35,6 +36,18 @@ def resources(namespace, owner, volumes=(), connections=()):
         re.fullmatch("joongi-[a-z][a-z0-9-]{0,39}", namespace)
         and re.fullmatch("[0-9a-f]{24}", owner)
     )
+    require(
+        isinstance(volumes, (list, tuple))
+        and isinstance(connections, (list, tuple))
+        and len(volumes) <= 48
+        and len(connections) <= 64
+        and all(
+            isinstance(v, str) and re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}", v) for v in volumes
+        )
+        and len(set(volumes)) == len(volumes)
+        and len(set(map(tuple, connections))) == len(connections),
+        "invalid_namespace_scope",
+    )
     name = "guard-" + namespace
     result = []
 
@@ -48,6 +61,11 @@ def resources(namespace, owner, volumes=(), connections=()):
 
     ns = add("Namespace", namespace, cluster=True)
     ns["metadata"]["labels"] = {OWNER: owner, "pod-security.kubernetes.io/enforce": "restricted"}
+    ns["metadata"]["annotations"] = {
+        BOUNDARY: json.dumps(
+            {"pvs": sorted(volumes), "links": sorted(connections)}, separators=(",", ":")
+        )
+    }
     for account in (ROLE, RUNNER):
         add("ServiceAccount", account, automountServiceAccountToken=False)
     net = "networking.k8s.io/v1"
@@ -204,7 +222,17 @@ def network(peer, selector, port, direction):
     }
 
 
-def check_network(policies):
+def approved(metadata, namespace, owner):
+    # The cluster administrator declares the exact scope. The Hub cannot update namespaces.
+    bounds = json.loads(metadata.get("annotations", {}).get(BOUNDARY, "null"))
+    require(isinstance(bounds, dict) and set(bounds) == {"pvs", "links"}, "missing_namespace_scope")
+    return resources(namespace, owner, bounds["pvs"], bounds["links"])["items"]
+
+
+def check_network(policies, expected=None):
+    if expected is not None:
+        declared = {obj["metadata"]["name"] for obj in expected if obj["kind"] == "NetworkPolicy"}
+        require(declared == {obj["metadata"]["name"] for obj in policies}, "network_scope_mismatch")
     base = False
     for rule_obj in policies:
         name = rule_obj["metadata"]["name"]
@@ -260,15 +288,6 @@ def verify_rules(rules, expected):
         } and verb == "create":
             continue
         item = group, resource, verb, names
-        if (
-            group == ""
-            and resource == "persistentvolumes"
-            and verb == "get"
-            and names
-            and item not in approved
-        ):
-            require(not any(c[:3] == item[:3] for c in approved), "rbac_excessive")
-            continue
         require(item in approved, "rbac_excessive")
         present.add(item)
     require(present == approved, "rbac_missing")
@@ -297,7 +316,6 @@ def preflight(runtime, job, claims=(), secret=False):
     ns = cfg["namespace"]
     owner = cfg.get("namespace_owner")
     require(owner, "kube_registration_required")
-    expected = resources(ns, owner)["items"]
 
     def get(*parts):
         return json.loads(runtime.kube(job, "get", *parts, "-o", "json"))
@@ -335,6 +353,7 @@ def preflight(runtime, job, claims=(), secret=False):
             and labels.get("pod-security.kubernetes.io/enforce") == "restricted",
             "namespace_mismatch",
         )
+        expected = approved(metadata, ns, owner)
         age = time.time() - float(metadata.get("annotations", {}).get(VERIFIED, 0))
         require(0 <= age <= 30 * 86400, "network_probe_required")
         stage = "workload_account"
@@ -347,7 +366,7 @@ def preflight(runtime, job, claims=(), secret=False):
         stage = "rbac"
         verify_rules(review("authorization", "SelfSubjectRulesReview", {"namespace": ns}), expected)
         stage = "network"
-        check_network(get("networkpolicy")["items"])
+        check_network(get("networkpolicy")["items"], expected)
         for obj in expected[-2:]:
             stage = "admission_binding" if obj["kind"].endswith("Binding") else "admission"
             live = get(obj["kind"].lower(), obj["metadata"]["name"])

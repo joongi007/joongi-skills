@@ -652,6 +652,7 @@ class EnvironmentTests(unittest.TestCase):
                 **self.body,
                 "command": [],
                 "mode": "compose",
+                "workspace_revision": environment.configuration_id(self.m.presets()["dev"]),
                 "variables": {
                     "TOKEN": {"source": "dotenv"},
                     "PASSWORD": {"source": "hub://global/account/password"},

@@ -654,7 +654,7 @@ def main(argv=None):
             else:
                 from joongi_hub.workspace_sessions import Session, current
 
-                session = Session(hub.workspace)
+                session = Session(hub.workspace, pure_stdio=True)
                 token = current.set(session)
                 try:
                     serve_stdio(scoped, None, args.profile)

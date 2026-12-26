@@ -261,6 +261,61 @@ window.createSecretView = ({
             ),
             note('필요한 변수만 골라 실행 구성에 연결하세요. .env 원본은 그대로 유지됩니다.'),
           );
+          const isolated = (mode) => ['compose', 'k3s'].includes(mode);
+          const describe = (config) =>
+            [
+              config.backend === 'k3s' ? 'k3s' : 'Compose',
+              config.image,
+              config.command.length ? JSON.stringify(config.command) : '이미지 기본 명령',
+              '외부 통신 차단',
+              config.limits.cpu_millicores + 'm CPU',
+              config.limits.memory_mib + ' MiB',
+              '최대 ' + config.seconds + '초',
+            ].join(' · ');
+          function permission(req) {
+            const id = 'work-permit-' + ++seq;
+            const duration = select({
+              once: '한 번만 · 최대 10분',
+              hour: '같은 세션에서 1시간',
+              session: '세션 종료까지 · 최대 8시간',
+            });
+            duration.disabled =
+              !req || req.once_only || ['manual', 'paused'].includes(e.automation);
+            const count = el('input', { type: 'number', min: 1, max: 100, value: '20' });
+            const uses = field(
+              '최대 실행 횟수',
+              id + '-uses',
+              count,
+              '1~100회 · 새 작업을 제출할 때 차감합니다.',
+            );
+            duration.onchange = () => {
+              uses.hidden = duration.value === 'once';
+            };
+            duration.onchange();
+            const view = el(
+              'div',
+              { class: 'vault-fields' },
+              field(
+                '이 구성의 실행 허용 기간',
+                id,
+                duration,
+                '기간이 끝나거나 허용을 회수하면 이 권한으로 시작한 작업도 종료됩니다.',
+              ),
+              uses,
+            );
+            return {
+              view,
+              value() {
+                if (view.hidden || !req) return {};
+                if (duration.value !== 'once' && (!count.value || !count.checkValidity()))
+                  throw new Error('실행 횟수를 1~100 사이의 정수로 입력하세요.');
+                return {
+                  lifetime: duration.value,
+                  max_uses: duration.value === 'once' ? 1 : Number(count.value),
+                };
+              },
+            };
+          }
           function setup(req, existing, saved) {
             const id = 'recipe-' + ++seq + '-';
             const name = el('input', { autocomplete: 'off' });
@@ -288,6 +343,8 @@ window.createSecretView = ({
               if (['compose', 'k3s'].includes(saved.mode) && !Object.hasOwn(e.compose, existing))
                 return note('실행 작업에서 고정된 이미지와 격리 조건을 다시 확인하세요.');
               mode.value = saved.mode;
+            } else if (req && !req.command?.length && Object.hasOwn(e.compose, name.value)) {
+              mode.value = e.compose[name.value].backend;
             }
             const original = saved?.command || e.presets[existing || req?.name]?.command;
             if (original?.length) argv.value = JSON.stringify(original);
@@ -295,8 +352,9 @@ window.createSecretView = ({
               argv.value = JSON.stringify(req.command);
               argv.readOnly = true;
             }
-            const remember = el('input', { type: 'checkbox' }),
-              auto = el('input', { type: 'checkbox' });
+            const remember = el('input', { type: 'checkbox' });
+            const grant = permission(req);
+            const hint = el('p', { class: 'vault-hint' });
             const rows = el('div', { class: 'vault-fields' });
             const sources = { skip: '사용 안 함', input: '직접 입력' };
             const versions = new Map();
@@ -446,19 +504,16 @@ window.createSecretView = ({
               const config = Object.hasOwn(e.compose, name.value) && e.compose[name.value];
               target.textContent = compose
                 ? config && config.backend === mode.value
-                  ? config.image +
-                    ' · ' +
-                    (config.network || '네트워크 차단') +
-                    ' · ' +
-                    (config.command.join(' ') || '기본 명령')
+                  ? describe(config)
                   : '실행 작업에서 허용된 구성 이름을 입력하세요. ' +
                     Object.keys(e.compose).join(', ')
                 : '';
               remember.disabled = !req || compose || !available;
               if (!req || compose) remember.checked = available;
-              auto.disabled = true;
-              auto.checked = compose;
-              if (auto.parentElement) auto.parentElement.hidden = !compose;
+              grant.view.hidden = !compose || !req;
+              hint.textContent = compose
+                ? '선택한 값을 이 이미지의 /run/secrets/ 아래에 파일로 연결합니다. 에이전트의 실행 권한은 별도입니다. 실행 비용은 추정치입니다.'
+                : risk + ' 호스트 명령은 실행할 때마다 승인해야 합니다.';
             }
             mode.onchange = name.oninput = remember.onchange = update;
             update();
@@ -494,12 +549,8 @@ window.createSecretView = ({
                 ),
               ),
               el('label', { class: 'vault-remember' }, remember, 'OS 저장소로 보호해 이 구성 보관'),
-              el('label', { class: 'vault-remember' }, auto, '등록한 격리 작업에 한해 자동 사용'),
-              el(
-                'p',
-                { class: 'vault-hint' },
-                risk + ' 호스트 명령은 실행할 때마다 승인해야 합니다.',
-              ),
+              hint,
+              grant.view,
               send(
                 req ? '이 구성 승인' : '실행 구성 저장',
                 () => {
@@ -552,8 +603,8 @@ window.createSecretView = ({
                       '이 프로젝트의 실행 구성에 공용 키를 전달할까요?\n' +
                         sharedVariables.map(([k, v]) => k + ' ← ' + v.source).join('\n') +
                         '\n' +
-                        (auto.checked
-                          ? '이후 자동 실행도 허용합니다.'
+                        (isolated(mode.value)
+                          ? '위에서 선택한 격리 환경에만 연결합니다.'
                           : '승인한 실행에서만 사용합니다.'),
                     )
                   )
@@ -567,7 +618,11 @@ window.createSecretView = ({
                     mode: mode.value,
                     command,
                     remember: remember.checked,
-                    auto: auto.checked,
+                    auto: isolated(mode.value),
+                    workspace_revision: isolated(mode.value)
+                      ? e.compose[preset]?.revision
+                      : undefined,
+                    ...grant.value(),
                   };
                 },
                 existing || (req && Object.hasOwn(e.presets, req.name))
@@ -594,12 +649,33 @@ window.createSecretView = ({
                 })),
               ),
             );
+          for (const grant of e.grants || []) {
+            panel.append(
+              line(
+                grant.name + ' · ' + (grant.lifetime === 'once' ? '한 번 허용' : '반복 허용'),
+                '세션 ' +
+                  grant.recipient +
+                  ' · ' +
+                  grant.remaining +
+                  '회 남음 · ' +
+                  at(grant.expires) +
+                  ' 만료',
+                send(
+                  '실행 허용 회수',
+                  () => ({ action: 'cancel_grant', preset: grant.name, id: grant.id }),
+                  '이 권한에 연결된 작업도 종료됩니다. 허용을 회수할까요?',
+                ),
+              ),
+            );
+          }
           for (const req of e.requests) {
             const old = Object.hasOwn(e.presets, req.name) ? e.presets[req.name] : null;
             const details = el('details', {}, el('summary', {}, '명령과 변수 선택'), setup(req));
             const newBindings = Object.keys(req.bindings || {}).length > 0;
+            const workspace =
+              old?.auto && isolated(old.mode) && e.compose[req.name]?.backend === old.mode;
             const canReuse =
-              old?.command?.length &&
+              (workspace || old?.command?.length) &&
               !old.needs_review &&
               !newBindings &&
               (!req.command?.length || JSON.stringify(req.command) === JSON.stringify(old.command));
@@ -608,6 +684,7 @@ window.createSecretView = ({
               details,
               JSON.stringify([
                 req.id,
+                e.automation,
                 old?.ref,
                 old?.needs_review,
                 req.bindings,
@@ -625,7 +702,7 @@ window.createSecretView = ({
             );
             panel.append(
               line(
-                req.name + ' 실행 준비',
+                req.name + ' 실행 준비 · 세션 ' + req.recipient,
                 req.command?.length
                   ? JSON.stringify(req.command)
                   : '에이전트가 입력을 요청했습니다. 미리 선택된 변수와 실행 명령을 확인하세요.',
@@ -642,23 +719,28 @@ window.createSecretView = ({
                   '실행 파일이나 프로젝트 설정이 바뀌었습니다. 명령과 변수를 확인하고 다시 승인하세요.',
                 ),
               );
-            if (canReuse)
+            if (canReuse) {
+              const grant = permission(req);
+              grant.view.hidden = !workspace;
               panel.append(
+                grant.view,
                 line(
-                  JSON.stringify(old.command),
+                  workspace ? describe(e.compose[req.name]) : JSON.stringify(old.command),
                   old.mode + ' · ' + old.variables.join(', '),
                   send(
-                    '기존 구성으로 한 번 허용',
+                    workspace ? '선택한 범위로 실행 허용' : '기존 구성으로 한 번 허용',
                     () => ({
                       action: 'allow',
                       preset: req.name,
                       id: req.id,
                       ref: old.ref,
+                      ...grant.value(),
                     }),
-                    risk,
+                    workspace ? '' : risk,
                   ),
                 ),
               );
+            }
             panel.append(details);
           }
           for (const [preset, item] of Object.entries(e.presets)) {
@@ -711,7 +793,7 @@ window.createSecretView = ({
                       ? '명령과 변수를 다시 확인하세요'
                       : '실행 구성을 다시 확인하세요'
                     : item.auto
-                      ? '자동 허용'
+                      ? '키 연결됨 · 세션별로 허용'
                       : '매번 승인',
                   ...item.variables,
                 ].join(' · '),

@@ -135,7 +135,7 @@ def invoke(workspace, project, name, args):
             project
             and args["enabled"]
             and module in ("routing", "observability")
-            and workspace_sessions.current.get()
+            and getattr(workspace_sessions.current.get(), "pure_stdio", False)
             and workspace.path.is_file()
         ):
             with workspace.db() as db:
@@ -211,7 +211,11 @@ def invoke(workspace, project, name, args):
     )
     if project and policy.get("infrastructure"):
         status["shared_services"] = workspace.shared(project)
-    if policy.get("auto_modules") and status.get("presets") and workspace_sessions.current.get():
+    if (
+        policy.get("auto_modules")
+        and status.get("presets")
+        and getattr(workspace_sessions.current.get(), "pure_stdio", False)
+    ):
         status["auto_enable"] = ["routing", "observability"]
         status["activation"] = (
             "Delegated modules may use hub_module_propose. Other changes require review."

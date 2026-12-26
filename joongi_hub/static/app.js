@@ -2030,6 +2030,9 @@ function approvalPanel() {
           ),
         ]),
     el('h3', {}, '반복 허용 내역'),
+    grants.some((g) => g.remaining == null)
+      ? el('p', {}, '횟수 제한이 없는 이전 허용은 관리자 직접 실행에만 적용합니다.')
+      : null,
     ...(grants.length
       ? grants.map((grant) =>
           el(
@@ -2312,44 +2315,12 @@ function connection(server) {
     allowed.disabled = true;
     allowed.placeholder = '브라우저 호출은 승인함에서 검토합니다.';
   }
-  const candidates = (server.tools || []).filter((t) => server.auto_reads?.includes(t.name));
-  if (candidates.length) {
-    const profile = activeProfile;
-    const choices = candidates.map((t) => [t, el('input', { type: 'checkbox' })]);
+  if (server.auto_reads?.length) {
     settings.append(
       el(
-        'fieldset',
-        { class: 'trusted-reads' },
-        el('legend', {}, '읽기 자동 승인'),
-        el(
-          'p',
-          {},
-          '신뢰하는 서버에서 직접 검토한 도구만 고르세요. 다른 인수와 비공개 자료에도 적용됩니다. 쓰기와 미분류 도구는 기존 정책을 따릅니다.',
-        ),
-        ...choices.map(([t, input]) =>
-          el('label', {}, input, ' ', t.name, el('small', {}, shortDescription(t.description))),
-        ),
-        button(
-          '선택한 읽기 자동 승인',
-          () =>
-            run(async () => {
-              const tools = choices.filter(([, i]) => i.checked).map(([t]) => t);
-              if (!tools.length) throw new Error('읽기 도구를 선택하세요.');
-              if (profile !== activeProfile) throw new Error('현재 프로젝트를 다시 확인하세요.');
-              await api('/api/v1/permissions/auto', {
-                method: 'POST',
-                body: JSON.stringify({
-                  server: server.id,
-                  tools,
-                  profile,
-                  revision: server.review_revision,
-                }),
-              });
-              await load();
-              showNotice('읽기 자동 승인을 저장했습니다. 도구 호출 승인에서 취소할 수 있습니다.');
-            }),
-          'small',
-        ),
+        'p',
+        { class: 'hint' },
+        '에이전트가 요청한 읽기 도구는 승인함에서 확인하세요. 같은 세션에서 같은 인수로 조회할 때만 최대 20회까지 허용할 수 있습니다.',
       ),
     );
   }
@@ -2382,9 +2353,9 @@ function connection(server) {
     el(
       'p',
       {},
-      '이 화면에서 새로 등록한 서버와 인증을 쓰는 서버는 허용 목록 밖의 도구를 호출할 때 승인을 받습니다. 기존에 인증과 정책이 모두 없는 서버에도 적용하려면 정책을 저장하세요. 읽기 표시만으로 자동 허용하지 않습니다. *는 모든 도구를 뜻하므로 신뢰 범위를 확인하세요.',
+      '차단 목록은 모든 호출에 적용됩니다. 아래 허용 목록은 관리자가 직접 실행할 때만 적용합니다. 에이전트는 별도 승인이 필요합니다. *는 모든 도구를 뜻합니다.',
     ),
-    el('label', {}, '항상 허용할 도구', allowed),
+    el('label', {}, '관리자 직접 실행 허용', allowed),
     el('label', {}, '차단할 도구', denied),
     el(
       'div',
@@ -2716,18 +2687,117 @@ function renderCallPanel(selection) {
               if (appView) await appView.close();
               appView = null;
               if (activeCall !== selection || profile !== activeProfile) return;
+              let appSession;
+              const reviews = new Map();
+              async function forward(path, options) {
+                const opening = path === '/api/v1/apps';
+                const request = {
+                  ...options,
+                  headers: opening
+                    ? connectionHeaders(server, profile)
+                    : { 'X-Hub-Profile': profile },
+                };
+                const result = await api(path, request);
+                if (opening) {
+                  appSession = result.approval_session;
+                  return result;
+                }
+                if (!path.endsWith('/rpc') || !appSession || !appArea.isConnected) return result;
+                const call = JSON.parse(options.body);
+                const isTask = call.method === 'tasks/get' && result?.status === 'input_required';
+                const ticket =
+                  call.method === 'tools/call' &&
+                  result?._meta?.['joongi-hub/approval']?.approval_id;
+                if (!ticket && !isTask) return result;
+                const rows = await api('/api/v1/approvals', { headers: request.headers });
+                const row = rows.find(
+                  (r) =>
+                    r.session === appSession &&
+                    r.server === server.id &&
+                    r.status === 'pending' &&
+                    (isTask ? r.task_id === call.params.taskId : r.id === ticket && !r.task_id),
+                );
+                if (
+                  !row ||
+                  !appArea.isConnected ||
+                  profile !== activeProfile ||
+                  activeCall !== selection
+                )
+                  return result;
+                if (!reviews.has(row.id)) {
+                  const panel = el(
+                    'section',
+                    { class: 'form-panel', 'aria-label': 'App 호출 승인' },
+                    el('h3', {}, '이 App의 요청을 허용할까요?'),
+                    el('p', {}, row.server + ' · ' + row.tool + ' · 이번 한 번만'),
+                    el('pre', {}, JSON.stringify(row.arguments, null, 2)),
+                  );
+                  appArea.prepend(panel);
+                  reviews.set(
+                    row.id,
+                    new Promise((resolve, reject) => {
+                      let busy = false;
+                      const expires = setTimeout(() => {
+                        panel.remove();
+                        resolve(false);
+                      }, 45000);
+                      const decide = async (approve) => {
+                        if (
+                          busy ||
+                          !panel.isConnected ||
+                          activeProfile !== profile ||
+                          selection !== activeCall
+                        )
+                          return;
+                        busy = true;
+                        clearTimeout(expires);
+                        panel.remove();
+                        try {
+                          await api('/api/v1/approvals/' + encodeURIComponent(row.id), {
+                            method: 'POST',
+                            headers: request.headers,
+                            body: JSON.stringify({ approve, scope: 'once' }),
+                          });
+                          resolve(approve);
+                        } catch (error) {
+                          reject(error);
+                        }
+                      };
+                      panel.append(
+                        el(
+                          'div',
+                          { class: 'form-actions' },
+                          button('거절', () => decide(false), 'small'),
+                          button('이 호출 한 번 승인', () => decide(true), 'primary small'),
+                        ),
+                      );
+                    }),
+                  );
+                } else return result;
+                const ok = await reviews.get(row.id);
+                if (
+                  !ok ||
+                  !appArea.isConnected ||
+                  profile !== activeProfile ||
+                  selection !== activeCall
+                )
+                  return isTask
+                    ? result
+                    : {
+                        isError: true,
+                        content: [{ type: 'text', text: 'App request not approved.' }],
+                      };
+                if (!isTask) {
+                  call.params._meta = { ...call.params._meta, 'joongi-hub/retryApproval': ticket };
+                  request.body = JSON.stringify(call);
+                }
+                return api(path, request);
+              }
               const mounted = await window.JoongiApps.mount(appArea, {
                 server: server.id,
                 tool: tool.name,
                 arguments: input,
-                api: (path, options) =>
-                  api(path, {
-                    ...options,
-                    headers:
-                      path === '/api/v1/apps'
-                        ? connectionHeaders(server, profile)
-                        : { 'X-Hub-Profile': profile },
-                  }),
+                api: forward,
               });
               if (activeCall === selection && profile === activeProfile && appArea.isConnected)
                 appView = mounted;
@@ -3019,10 +3089,26 @@ function taskInput(task) {
       () =>
         run(async () => {
           const inputResponses = JSON.parse(input.value);
-          await api(`/api/v1/tasks/${encodeURIComponent(task.taskId)}/input`, {
-            method: 'POST',
-            body: JSON.stringify({ inputResponses }),
-          });
+          const endpoint = `/api/v1/tasks/${encodeURIComponent(task.taskId)}/input`;
+          const params = { method: 'POST', body: JSON.stringify({ inputResponses }) };
+          const result = await api(endpoint, params);
+          if (result?.status === 'approval_required') {
+            if (!input.isConnected) return;
+            const approve = window.confirm(
+              '이 응답을 ' +
+                (task.name || task.tool || task.taskId) +
+                ' 작업에 보낼까요?\n' +
+                JSON.stringify(inputResponses, null, 2),
+            );
+            await api('/api/v1/approvals/' + encodeURIComponent(result.approval_id), {
+              method: 'POST',
+              body: JSON.stringify({ approve, scope: 'once' }),
+            });
+            if (!approve) return;
+            const sent = await api(endpoint, params);
+            if (sent?.status === 'approval_required')
+              throw new Error('작업이 바뀌었습니다. 승인함에서 확인하세요.');
+          }
           await load();
         }),
       'small',
