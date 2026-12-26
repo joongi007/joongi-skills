@@ -657,12 +657,24 @@ class KubernetesTests(unittest.TestCase):
         self.assertEqual(
             (preview.project, preview.format, preview.path), ("demo", "helm", "charts/values.yaml")
         )
-        release = cli.parse_args(
-            "workspace claim demo cache db --release-uid abc --revision def".split()
-        )
+        guide = Path(__file__).resolve().parents[1] / "docs/operations/19-k3s.md"
+        command = "workspace claim infra store db"
+        self.assertIn(f"`joongi-hub {command}`", guide.read_text(encoding="utf-8"))
+        inspect = cli.parse_args(command.split())
         self.assertEqual(
-            (release.preset, release.component, release.release_uid, release.revision),
-            ("cache", "db", "abc", "def"),
+            (inspect.project, inspect.preset, inspect.component), ("infra", "store", "db")
+        )
+        self.assertIsNone(inspect.release_uid)
+        release = cli.parse_args([*command.split(), "--release-uid", "abc", "--revision", "def"])
+        self.assertEqual(
+            (
+                release.project,
+                release.preset,
+                release.component,
+                release.release_uid,
+                release.revision,
+            ),
+            ("infra", "store", "db", "abc", "def"),
         )
 
     def test_review_ignores_access_time_but_rechecks_open_file_identity(self):

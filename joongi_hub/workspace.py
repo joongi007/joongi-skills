@@ -776,7 +776,10 @@ class Workspace:
                     new["backend"],
                 )
             ):
-                fail("DB 종류나 허용 프로젝트가 달라지면 새 구성 이름을 사용하세요.")
+                fail(
+                    "DB 종류, RLS, 허용 프로젝트나 실행 환경이 "
+                    "달라지면 새 구성 이름과 볼륨을 사용하세요."
+                )
             if new and old["backend"] == new["backend"]:
                 for name, unit in new["components"].items():
                     existing = old["components"].get(name, {})
