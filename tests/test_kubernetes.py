@@ -86,6 +86,12 @@ class KubernetesTests(unittest.TestCase):
             item for obj in objs if obj["kind"] in ("Role", "ClusterRole") for item in obj["rules"]
         ]
         kube_guard.verify_rules({"resourceRules": rules}, objs)
+        trust = kube_guard.rule("certificates.k8s.io", "clustertrustbundles", "get list watch")
+        kube_guard.verify_rules({"resourceRules": rules + [trust]}, objs)
+        with self.assertRaisesRegex(AdmissionError, "rbac_excessive"):
+            kube_guard.verify_rules(
+                {"resourceRules": rules + [{**trust, "verbs": ["patch"]}]}, objs
+            )
         for invalid in (
             [],
             rules[:-2],
@@ -175,6 +181,44 @@ class KubernetesTests(unittest.TestCase):
         observed["timestamp"] = "2019-01-01T00:00:00Z"
         with self.assertRaisesRegex(AdmissionError, "node_metrics_stale"):
             check()
+
+    def test_runtime_distinguishes_pending_and_missing_replicas(self):
+        work = self.case()
+        deployment = kubernetes_model(work)["items"][0]
+        deployment["metadata"].update(uid="accepted", generation=1)
+        deployment["spec"]["replicas"] = 0
+        deployment["status"] = {"readyReplicas": 0, "availableReplicas": 0, "observedGeneration": 1}
+        runtime = Runtime()
+        with patch.object(runtime, "kube", return_value=json.dumps({"items": [deployment]})):
+            self.assertEqual(runtime.state(work), "starting")
+        job = {"metadata": deployment["metadata"], "status": {"active": 1}}
+        pod = {
+            "metadata": {"ownerReferences": [{"uid": "accepted", "controller": True}]},
+            "status": {"phase": "Pending"},
+        }
+        work["preset"]["kind"] = "job"
+        for phase, want in (("Pending", "starting"), ("Running", "running")):
+            pod["status"]["phase"] = phase
+            with patch.object(
+                runtime, "kube", side_effect=[json.dumps({"items": [obj]}) for obj in (job, pod)]
+            ):
+                self.assertEqual(runtime.state(work), want)
+
+    def test_nonowned_pvc_is_never_detached(self):
+        work = self.case()
+        runtime = Runtime()
+        unit = work["preset"]["components"]["demo"]
+        unit.update(pvc_policy="temporary", pv="local-app", claim="test-data")
+        record = {"metadata": {"uid": "another"}}
+        with patch.object(runtime, "kube", return_value="") as command:
+            runtime.stop(work)
+            self.assertEqual(command.call_count, 1)
+        with patch.object(runtime, "kube", return_value=json.dumps(record)) as command:
+            work["claim_ids"] = {"test-data": "our-uid"}
+            runtime.stop(work)
+            self.assertEqual(command.call_count, 2)
+            self.assertIn("get", command.call_args.args)
+            self.assertNotIn("delete", command.call_args.args)
 
     def test_resource_ranges_and_backend_contracts(self):
         for broken in (

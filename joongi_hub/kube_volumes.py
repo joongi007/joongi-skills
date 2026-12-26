@@ -59,7 +59,14 @@ def ensure(runtime, job, name, unit):
                     "resources": {"requests": {"storage": str(unit["pvc_mib"]) + "Mi"}},
                 },
             }
-            runtime.kube(job, "create", "-f", "-", payload=model)
+            created = json.loads(
+                runtime.kube(job, "create", "-f", "-", "-o", "json", payload=model)
+            )
+            if mode == "temporary":
+                created_uid = created["metadata"]["uid"]
+                if callback := job.get("record_claim"):
+                    callback(claim, created_uid)
+                job.setdefault("claim_ids", {})[claim] = created_uid
             for _ in range(20):
                 current = find(runtime, job, claim)
                 if current and current.get("status", {}).get("phase") == "Bound":
@@ -67,6 +74,10 @@ def ensure(runtime, job, name, unit):
                 time.sleep(0.25)
         if (
             not current
+            or (
+                mode == "temporary"
+                and current["metadata"].get("uid") != job.get("claim_ids", {}).get(claim)
+            )
             or current["spec"].get("volumeName") != unit["pv"]
             or any(current["metadata"].get("labels", {}).get(k) != v for k, v in labels.items())
         ):
@@ -82,6 +93,9 @@ def remove(runtime, job, unit, expected_uid=None):
     meta = pvc["metadata"]
     labels = meta.get("labels", {})
     mode = unit["pvc_policy"]
+    if mode == "temporary" and (not expected_uid or meta.get("uid") != expected_uid):
+        # A conflicting or recreated claim belongs to another run.
+        return
     if (
         not meta.get("uid")
         or not cfg.get("namespace_owner")

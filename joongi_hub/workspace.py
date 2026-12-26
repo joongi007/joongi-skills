@@ -684,6 +684,11 @@ class Workspace:
 
     @staticmethod
     def save(db, key, value):
+        if key.startswith("lease:"):
+            previous = Workspace.setting(db, key, {})
+            expired = {h for h, t in previous.items() if t <= time.time() or h not in value}
+            if expired:
+                workspace_databases.end_clients(db, key[6:], expired)
         db.execute("INSERT OR REPLACE INTO setting VALUES (?, ?)", (key, json.dumps(value)))
 
     def configure(self, project, value):
@@ -1549,12 +1554,7 @@ class Workspace:
         with self.db() as db:
             if not db.execute("SELECT 1 FROM jobs WHERE finished IS NULL LIMIT 1").fetchone():
                 return
-            if (
-                not self.setting(db, "policy", DEFAULTS)["auto_worker"]
-                and not db.execute(
-                    "SELECT 1 FROM setting JOIN jobs ON key='agent:'||id WHERE finished IS NULL"
-                ).fetchone()
-            ):
+            if not self.setting(db, "policy", DEFAULTS)["auto_worker"]:
                 return
             now = time.time()
             if now - self.setting(db, "worker_seen", 0) < 90:
@@ -1874,6 +1874,9 @@ def reconcile(workspace, runtime, row):
                 )
                 target = db.execute("SELECT target FROM jobs WHERE id=?", (identity,)).fetchone()[0]
         if target:
+            if config["backend"] == "k3s":
+                with workspace.db(write=False) as db:
+                    job["claim_ids"] = workspace.setting(db, "claim:" + identity, {})
             runtime.stop(job)
             with workspace.db() as db:
                 db.execute(
@@ -1989,7 +1992,7 @@ def tick(workspace, runtime, sample):
         db.execute(
             "DELETE FROM setting WHERE (key LIKE 'stats:%' OR key LIKE "
             "'lease:%' OR key LIKE 'agent:%' OR key LIKE 'check:%' "
-            "OR key LIKE 'owner:%' OR key LIKE 'start:%') "
+            "OR key LIKE 'owner:%' OR key LIKE 'start:%' OR key LIKE 'claim:%') "
             "AND substr(key,7) NOT IN (SELECT id FROM jobs)"
         )
         identities = Projects(workspace.directory.parent).registrations()
@@ -2013,6 +2016,8 @@ def tick(workspace, runtime, sample):
                 for k, v in leases.items()
                 if shared_with(shared_config, k.split(":")[0], identities) and v > time.time()
             }
+            if not workspace.setting(db, "policy", {}).get("infrastructure"):
+                valid = {}
             if valid != leases:
                 workspace.save(db, "lease:" + row["id"], valid)
             if (
@@ -2076,16 +2081,22 @@ def before_create(workspace, job):
             "SELECT config FROM presets WHERE profile=? AND root=? AND name=?",
             (job["profile"], job["root"], job["name"]),
         ).fetchone()
+        active = db.execute(
+            "SELECT profile,config FROM jobs WHERE state IN ('starting','running','cleaning')"
+        ).fetchall()
+        allocations = [resources(effective(json.loads(r["config"]))) for r in active]
         kube_resources.require(
-            record["state"] == "starting"
+            len(active) <= policy["parallel"]
+            and sum(r["profile"] == job["profile"] for r in active) <= policy["per_project"]
+            and all(sum(alloc[k] for alloc in allocations) <= policy[k] for k in resources(cfg))
+            and record["state"] == "starting"
             and not record["target"]
             and present
             and present[0] == original(record)
             and cfg.get("project_registration", vault.hub.registration) == vault.hub.registration
             and allowed(cfg, policy)
             and not policy["pause_new"]
-            and time.time() < record["started"] + cfg["seconds"]
-            and all(v <= policy[k] for k, v in resources(cfg).items()),
+            and time.time() < record["started"] + cfg["seconds"],
             "policy_changed",
         )
         for kind in ("lease:", "agent:"):
@@ -2168,6 +2179,17 @@ def launch(workspace, runtime, work):
         options = {}
         if isinstance(runtime, Runtime):
             options["verify"] = lambda: before_create(workspace, work)
+            if cfg["backend"] == "k3s":
+
+                def remember_claim(name, uid):
+                    with workspace.db() as db:
+                        key = "claim:" + work["id"]
+                        known = workspace.setting(db, key, {})
+                        if name in known and known[name] != uid:
+                            raise ValueError("PVC identity changed")
+                        workspace.save(db, key, {**known, name: uid})
+
+                work["record_claim"] = remember_claim
         if work["preset"].get("_env_ref"):
             options["secrets"] = lambda: environment.workspace_values(
                 workspace.directory.parent, work

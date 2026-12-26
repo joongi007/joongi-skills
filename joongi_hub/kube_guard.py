@@ -287,6 +287,13 @@ def verify_rules(rules, expected):
             ("authentication.k8s.io", "selfsubjectreviews"),
         } and verb == "create":
             continue
+        # A default read-only role for public trust anchors on newer clusters.
+        if (
+            group == "certificates.k8s.io"
+            and resource == "clustertrustbundles"
+            and verb in {"get", "list", "watch"}
+        ):
+            continue
         item = group, resource, verb, names
         require(item in approved, "rbac_excessive")
         present.add(item)

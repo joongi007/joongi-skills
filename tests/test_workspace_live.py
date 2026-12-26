@@ -1,7 +1,9 @@
 """Explicit opt-in only. Real Linux runtimes with disposable projects and a fake keyring."""
 
+import hashlib
 import json
 import os
+import secrets
 import socket
 import subprocess
 import tempfile
@@ -10,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from joongi_hub import workspace_databases, workspace_settings
+from joongi_hub import environment, secret_manager, workspace_databases, workspace_settings
 from joongi_hub.errors import RpcError
 from joongi_hub.service import Hub
 from joongi_hub.workspace import entry, tick
@@ -167,6 +169,93 @@ class LiveWorkspace(unittest.TestCase):
             self.wait(accepted, "succeeded")
             self.assertNotIn(code.encode(), self.ws.path.read_bytes())
             self.assertFalse((self.ws.directory / "inputs" / accepted["id"]).exists())
+
+    def test_credential_file_bound_to_approved_session_and_image(self):
+        private = secrets.token_urlsafe(32)
+        checksum = hashlib.sha256(private.encode()).hexdigest()
+        check = (
+            "import hashlib,os,pathlib,time;"
+            "assert 'BILLING_KEY' not in os.environ;"
+            "p=pathlib.Path('/run/secrets/BILLING_KEY');"
+            f"assert hashlib.sha256(p.read_bytes()).hexdigest()=='{checksum}';"
+            "assert not pathlib.Path('/workspace').exists();"
+            "print('ready');time.sleep(150)"
+        )
+        cfg = {
+            **self.backend,
+            "kind": "service",
+            "components": {
+                "app": {
+                    "image": PY,
+                    "command": ["python3", "-I", "-B", "-c", check],
+                    "memory_mib": 128,
+                }
+            },
+        }
+        if BACKEND == "compose":
+            cfg["network"] = "none"
+        self.ws.configure(self.svc, {"presets": {"isolate": cfg}})
+        hub = self.hub.scoped("svc")
+        agent = "isolated-agent"
+        env = hub.environments
+        hub.secret_manager.manage({"profile": "svc", "action": "enable"})
+
+        def owner(action, **kwargs):
+            return env.manage({"action": action, "profile": "svc", "preset": "isolate", **kwargs})
+
+        def submit(key, session=agent):
+            current = self.ws.status(self.svc)["presets"][0]
+            result = hub.invoke(
+                "hub_workspace_submit",
+                {"preset": "isolate", "request_id": key, "revision": current["revision"]},
+                actor=session,
+            )
+            return json.loads(result["content"][0]["text"])
+
+        with patch.object(secret_manager, "CredentialStore", fake_store):
+            args = {"action": "prepare", "preset": "isolate"}
+            req = env.call(args, agent, False)
+            identity = environment.digest(req["request_id"])
+            snapshot = env.inspect(env.vault.state(), True)["compose"]["isolate"]
+            owner(
+                "configure",
+                id=identity,
+                mode=BACKEND,
+                remember=True,
+                auto=True,
+                command=[],
+                variables={"BILLING_KEY": {"source": "input", "value": private}},
+                workspace_revision=snapshot["revision"],
+                lifetime="hour",
+                max_uses=2,
+            )
+            self.assertEqual(env.call(args, agent, False)["remaining"], 2)
+            self.assertEqual(submit("other", "independent")["status"], "approval_required")
+            first = submit("mount-check")
+            self.assertEqual(submit("mount-check")["id"], first["id"])
+            self.assertEqual(env.call(args, agent, False)["remaining"], 1)
+            self.wait(first, "running")
+            time.sleep(2)
+            self.wait(first, "running")
+            owner("cancel_grant", id=identity)
+            self.wait(first, "stopped")
+            self.assertEqual(submit("after-revoke")["status"], "approval_required")
+            self.assertNotIn(private.encode(), self.ws.path.read_bytes())
+            self.assertNotIn(private, json.dumps(self.ws.status(self.svc, first["id"])))
+            self.assertNotIn(private, json.dumps(hub.secret_manager.view()))
+            if BACKEND == "k3s":
+                self.assertFalse(
+                    self.cluster.admin(
+                        "-n",
+                        self.backend["namespace"],
+                        "get",
+                        "secrets",
+                        "-l",
+                        "io.joongi.workspace=" + first["id"],
+                        "-o",
+                        "name",
+                    )
+                )
 
     def test_temporary_data_and_release(self):
         unit = {
@@ -365,7 +454,10 @@ class LiveWorkspace(unittest.TestCase):
         ongoing = self.ws.submit(project, "reader")
         self.wait(ongoing, "running", project)
         self.ws.lease(project, "svc/store", "release")
+        self.assertEqual(self.ws.status(project, ongoing["id"])["state"], "cleaning")
+        self.ws.lease(project, "svc/store", "acquire")
         self.wait(ongoing, "stopped", project)
+        self.ws.lease(project, "svc/store", "release")
         self.assertEqual(self.ws.status(self.svc, job["id"])["state"], "running")
         with self.assertRaises(RpcError):
             self.ws.submit(project, "reader")

@@ -295,9 +295,38 @@ def provider(workspace, db, project, config, holder):
     return source
 
 
+def end_clients(db, provider_id, holders):
+    from joongi_hub.workspace import finish_lease
+
+    # Reacquiring a lease must never revive an old job, even between worker ticks.
+    for row in db.execute(
+        "SELECT * FROM jobs WHERE finished IS NULL AND target IS NULL"
+    ).fetchall():
+        cfg = json.loads(row["config"])
+        if cfg.get("_provider") == provider_id and cfg.get("_holder") in holders:
+            finish_lease(db, row)
+
+
 def validate(workspace, work):
+    from joongi_hub.workspace import original
+
     cfg = work["preset"]
     with workspace.db(write=False) as db:
+        row = db.execute(
+            "SELECT * FROM jobs WHERE id=? AND target IS NULL AND finished IS NULL", (work["id"],)
+        ).fetchone()
+        approved = db.execute(
+            "SELECT config FROM presets WHERE profile=? AND root=? AND name=?",
+            (work["profile"], work["root"], work["name"]),
+        ).fetchone()
+        current = Projects(workspace.directory.parent).registrations().get(work["profile"])
+        if (
+            not row
+            or not approved
+            or approved["config"] != original(row)
+            or current != (work["root"], cfg.get("project_registration"))
+        ):
+            raise ValueError("database_consumer_changed")
         return provider(workspace, db, {"id": work["profile"]}, cfg, cfg["_holder"])
 
 
@@ -315,6 +344,24 @@ def client_values(workspace, work, runtime):
 
         if cluster(db["preset"]) != cluster(work["preset"]):
             raise ValueError("Cluster mismatch")
+        from joongi_hub import kube_guard
+
+        port = ENGINES[db["preset"]["database"]][0]
+        for local, remote, direction in ((work, db, "Egress"), (db, work, "Ingress")):
+            cfg = local["preset"]
+            policy_name = kube_guard.network_name(
+                remote["preset"]["namespace"], db["name"], port, direction
+            )
+            ns = json.loads(runtime.kube(local, "get", "ns", cfg["namespace"], "-o", "json"))[
+                "metadata"
+            ]
+            if ns["labels"].get(kube_guard.OWNER) != cfg["namespace_owner"]:
+                raise ValueError("Namespace changed")
+            rules = kube_guard.approved(ns, cfg["namespace"], cfg["namespace_owner"])
+            live = json.loads(runtime.kube(local, "get", "networkpolicy", "-o", "json"))["items"]
+            kube_guard.check_network(live, rules)
+            if not any(item["metadata"]["name"] == policy_name for item in live):
+                raise ValueError("Missing database network link")
         svc = json.loads(runtime.kube(db, "get", "svc", host, "-o", "json"))
         if (
             svc["metadata"]["labels"].get("io.joongi.workspace") != db["id"]

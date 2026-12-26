@@ -307,6 +307,32 @@ class WorkspaceTests(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.workspace.submit(self.a, "dev", limits={"memory_mib": 150})
 
+    def test_tightening_limits_checks_all_reserved_jobs_before_create(self):
+        from joongi_hub.kube_resources import AdmissionError
+        from joongi_hub.workspace import before_create, reserve_launches
+
+        self.workspace.configure(self.a, self.config)
+        self.workspace.apply_policy({"parallel": 2, "per_project": 2})
+        self.workspace.submit(self.a, "dev")
+        self.workspace.submit(self.a, "test", "full validation")
+        reserved = reserve_launches(self.workspace, sample(), {"alpha": self.a["root"]}, 2)
+        self.assertEqual(len(reserved), 2)
+        for job in reserved:
+            before_create(self.workspace, job)
+        self.workspace.apply_policy({"parallel": 1, "per_project": 1})
+        for job in reserved:
+            with self.assertRaisesRegex(AdmissionError, "policy_changed"):
+                before_create(self.workspace, job)
+
+    def test_protected_session_does_not_enable_worker_implicitly(self):
+        self.workspace.configure(self.a, self.config)
+        job = self.workspace.submit(self.a, "dev")
+        with self.workspace.db() as db:
+            self.workspace.save(db, "agent:" + job["id"], {"alpha:fixture": time.time() + 60})
+        with patch("joongi_hub.workspace.subprocess.Popen") as start:
+            self.workspace.wake()
+            start.assert_not_called()
+
     def test_session_owners_and_auto_port(self):
         from joongi_hub.workspace_sessions import Session, current
 

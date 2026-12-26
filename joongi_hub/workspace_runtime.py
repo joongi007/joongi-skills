@@ -690,14 +690,42 @@ class Runtime:
             raise ValueError("Invalid Kubernetes state")
         if not found:
             return "missing"
+        expected = {
+            "jh-" + entry["id"] + "-" + key: unit.get("replicas", 1)
+            for key, unit in preset["components"].items()
+        }
+        if (
+            len(found) != len(expected)
+            or {obj["metadata"]["name"] for obj in found} != set(expected)
+            or any(obj["metadata"].get("deletionTimestamp") for obj in found)
+        ):
+            return "starting"
         if kind == "job":
             for condition in found[0].get("status", {}).get("conditions", []):
                 if condition["status"] == "True" and condition["type"] in {"Complete", "Failed"}:
                     return "succeeded" if condition["type"] == "Complete" else "failed"
-            return "running" if found[0].get("status", {}).get("active") else "starting"
-        ready = len(found) == len(preset["components"]) and all(
-            obj.get("status", {}).get("availableReplicas", 0)
-            == obj.get("spec", {}).get("replicas", 1)
+            if not found[0].get("status", {}).get("active"):
+                return "starting"
+            pods = json.loads(
+                self.kube(entry, "get", "pods", "-l", f"{LABEL}={entry['id']}", "-o", "json")
+            )["items"]
+            running = any(
+                pod.get("status", {}).get("phase") == "Running"
+                and not pod["metadata"].get("deletionTimestamp")
+                and any(
+                    r.get("uid") == found[0]["metadata"]["uid"] and r.get("controller")
+                    for r in pod["metadata"].get("ownerReferences", [])
+                )
+                for pod in pods
+            )
+            return "running" if running else "starting"
+        ready = all(
+            obj["spec"].get("replicas", 1) == expected[obj["metadata"]["name"]]
+            and obj.get("status", {}).get("observedGeneration") == obj["metadata"]["generation"]
+            and all(
+                obj["status"].get(field, 0) == expected[obj["metadata"]["name"]]
+                for field in ("updatedReplicas", "readyReplicas", "availableReplicas")
+            )
             for obj in found
         )
         return "running" if ready else "starting"
@@ -725,7 +753,9 @@ class Runtime:
                 self.kube(entry, "delete", "secret", name, "--ignore-not-found", "--wait=false")
             for unit in cfg["components"].values():
                 if unit.get("pvc_policy") == "temporary":
-                    kube_volumes.remove(self, entry, unit)
+                    uid = entry.get("claim_ids", {}).get(unit["claim"])
+                    if uid:
+                        kube_volumes.remove(self, entry, unit, expected_uid=uid)
 
     def logs(self, entry):
         if entry["preset"]["backend"] == "compose":
