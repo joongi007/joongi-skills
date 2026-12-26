@@ -183,7 +183,7 @@ window.createSecretView = ({
       );
       const automation = select({
         auto: '허용 범위 안에서 자동 진행',
-        manual: '인증정보와 외부 호출 매번 확인',
+        manual: '키 사용과 외부 MCP 도구 호출 매번 확인',
         away: '자리 비움 · 새 승인 요청 보류',
         paused: '새 실행 일시 중지',
       });
@@ -193,8 +193,8 @@ window.createSecretView = ({
         automationNote.textContent = {
           auto: '승인한 대상과 남은 횟수 안에서 진행합니다. 추가 권한이 필요하면 확인 창을 엽니다.',
           manual:
-            '외부 MCP 도구와 인증정보 사용을 매번 확인합니다. 기존 작업과 허용한 키 없는 검사는 계속됩니다.',
-          away: '승인 창을 띄우지 않습니다. 허용한 작업은 계속하고 새 권한이 필요한 요청만 보류합니다.',
+            '키 사용과 외부 MCP 도구 호출을 매번 확인합니다. 공유 DB 임대와 앱 시작은 직접 하세요. 허용한 키 없는 검사는 계속됩니다.',
+          away: '새 승인 요청만 보류합니다. 돌아오면 이 화면에서 자동 또는 수동 모드로 바꾸세요. 창을 닫았다면 joongi-hub open으로 여세요.',
           paused:
             '이 범위에서 새 도구 호출과 실행을 막습니다. 실행 중인 작업은 해당 작업 화면에서 중지하세요.',
         }[automation.value];

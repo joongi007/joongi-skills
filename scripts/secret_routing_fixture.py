@@ -87,7 +87,11 @@ for line in sys.stdin:
             {"action": "prepare", "preset": "dev", "bindings": {"BILLING_KEY": "input"}},
         ):
             response = {"request_id": "mock", "status": "pending", "browser_opened": True}
-        elif name == "hub_environment" and args == {"action": "run", "preset": "dev"}:
+        elif name == "hub_environment" and args == {
+            "action": "run",
+            "preset": "dev",
+            "request_id": "test-host-approval-1234567890-1234567890-ab",
+        }:
             response = {"status": "running", "preset": "dev"}
         elif name == "hub_secret" and args == {"action": "list"}:
             response = snapshot["listing"]

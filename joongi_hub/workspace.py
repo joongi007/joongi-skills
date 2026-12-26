@@ -20,6 +20,7 @@ from joongi_hub import (
     environment,
     execution,
     kube_guard,
+    kube_objects,
     kube_resources,
     workspace_access,
     workspace_claims,
@@ -1334,8 +1335,10 @@ class Workspace:
             ):
                 if not revision:
                     fail("공유 DB를 사용하려면 최신 revision을 지정하세요.")
-                initiator = peer if consumer else project
-                if not delegated_database_allowed(self, project, initiator):
+                other = peer if consumer else project
+                if config.get("database_client"):
+                    other = projects.get(provider["profile"])
+                if not delegated_database_allowed(self, project, other):
                     return {
                         "status": "owner_required",
                         "execution": "not_started",
@@ -1343,7 +1346,7 @@ class Workspace:
                         "instructions": "Manual mode. The owner must lease "
                         "and launch in the project dashboard. " + execution.HOLD,
                     }
-                config["_delegated_db"] = initiator["id"]
+                config["_delegated_db"] = other["id"]
             if config["kind"] == "service":
                 previous = db.execute(
                     "SELECT * FROM jobs WHERE profile=? AND root=? AND name=? AND finished IS NULL",
@@ -1925,13 +1928,17 @@ def reconcile(workspace, runtime, row):
                 db.execute(
                     "UPDATE jobs SET state=?,finished=?,"
                     "note=CASE WHEN ? THEN 'kubernetes_resource_changed' "
-                    "WHEN note='stop_requested' THEN '' ELSE note END WHERE id=?",
+                    "WHEN note IN ('stop_requested', 'cleanup_retry',"
+                    " 'resource_ownership_unconfirmed',"
+                    "'kubeconfig_changed') THEN '' ELSE note END WHERE id=?",
                     (target, time.time(), bool(job.get("preserved")), identity),
                 )
             return
         if config.get("database_client"):
             try:
                 workspace_databases.validate(workspace, job, runtime)
+            except (OSError, subprocess.SubprocessError, KubeConfigChanged, json.JSONDecodeError):
+                raise
             except (RpcError, *RUNTIME_ERRORS):
                 with workspace.db() as db:
                     db.execute(
@@ -2015,6 +2022,8 @@ def reconcile(workspace, runtime, row):
         note = "cleanup_retry" if target else "runtime_unavailable"
         if isinstance(exc, KubeConfigChanged):
             note = "kubeconfig_changed"
+        if isinstance(exc, kube_objects.UnconfirmedOwnership):
+            note = "resource_ownership_unconfirmed"
         with workspace.db() as db:
             db.execute("UPDATE jobs SET note=? WHERE id=?", (note, identity))
 

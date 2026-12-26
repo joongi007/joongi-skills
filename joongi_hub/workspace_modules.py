@@ -48,8 +48,8 @@ def catalog(workspace, project):
     yield descriptor(
         CAPACITY,
         (
-            "For managed container jobs, ports and presets. Local project setup uses "
-            "hub_project_setup. "
+            "Start here for existing dev environments (등록된 환경), jobs, ports and shared DBs. "
+            "Check presets and pass the selected revision to hub_workspace_submit. "
             "When explaining monitoring mention Compose totals and k3s pods, not JVM heap, "
             "storage cost and consent. "
             "Use next_tool and session_cleanup. Reports Hub RSS, not proof of a leak. "

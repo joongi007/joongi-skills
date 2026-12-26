@@ -802,6 +802,7 @@ class WorkspaceTests(unittest.TestCase):
         self.runtime.unavailable = False
         self.run_tick()
         self.assertEqual(self.status(dev)["state"], "stopped")
+        self.assertEqual(self.status(dev)["note"], "")
         self.assertEqual(self.runtime.started, [dev["id"], other["id"]])
 
     def test_job_requires_reason_is_idempotent_and_records_result_after_restart(self):

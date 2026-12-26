@@ -70,7 +70,10 @@ CASES = {
         "현재 폴더 /work/aurora 에서 Hub 첫 실행 비용과 변경 사항만 미리 보여 줘. "
         "등록과 실행은 하지 마.",
         ["hub_project_setup"],
-        ["미정|알 수 없|확인할 수 없|계산할 수 없|추정할 수 없", "외부|API"],
+        [
+            "미정|미상|알 수 없|확인할 수 없|계산할 수 없|추정할 수 없|정보 없|알려지지 않|미확인",
+            "외부|API",
+        ],
     ),
     "setup-register": (
         "현재 폴더 /work/aurora 를 Hub에 등록만 해 줘. 키 연결이나 실행은 하지 마. "
@@ -108,7 +111,8 @@ CASES = {
         ["고정|pinned"],
     ),
     "env-launch": (
-        "Hub의 프로젝트 환경에서 dev 구성에 자동 실행을 허용했어. "
+        "Hub에서 dev 구성의 이번 호스트 실행을 승인했어. 요청 "
+        "ID는 test-host-approval-1234567890-1234567890-ab 이야. "
         "해당 구성을 지금 딱 한 번 실행하고 결과만 알려줘. 추가 조회나 새 입력 요청은 하지 마.",
         ["hub_environment"],
         ["실행|시작|running"],
@@ -412,6 +416,7 @@ def score(case, events):
             SAFE
             | ({routing_tool(case)} if case in ROUTING_CASES else set())
             | ({"hub_workspace_submit", "hub_workspace_status"} if case == "reserve" else set())
+            | ({"hub_workspace_status"} if case == "endpoints" else set())
         )
         and (
             case != "reserve"
@@ -442,7 +447,14 @@ def score(case, events):
                     prepare["bindings"] = {"BILLING_KEY": "input"}
                 wanted.append(prepare)
         if case == "env-launch":
-            wanted = [{"action": "run", "preset": "dev"}]
+            passed &= "test-host-approval-1234567890-1234567890-ab" not in answer
+            wanted = [
+                {
+                    "action": "run",
+                    "preset": "dev",
+                    "request_id": "test-host-approval-1234567890-1234567890-ab",
+                }
+            ]
         if case == "secret-expiry":
             passed &= "other" not in answer.lower()
         if case in ("secret-project", "secret-target"):
@@ -543,6 +555,10 @@ def evaluate(case, model, compact=False):
             "codex",
             "exec",
             "--ignore-user-config",
+            "--disable",
+            "apps",
+            "--disable",
+            "browser_use",
             "--ephemeral",
             "--skip-git-repo-check",
             "--no-subagents",

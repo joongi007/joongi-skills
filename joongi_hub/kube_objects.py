@@ -13,6 +13,10 @@ ENDPOINTS = {
 }
 
 
+class UnconfirmedOwnership(ValueError):
+    """Cleanup must retain its reservation until the original object is gone."""
+
+
 def identity(kind, name):
     return kind + "/" + name
 
@@ -76,6 +80,36 @@ def fetch(runtime, work, kind, name):
     return json.loads(data) if data else None
 
 
+def check_services(runtime, work):
+    cfg = work["preset"]
+    for component, unit in cfg["components"].items():
+        port = unit.get("port")
+        if not port:
+            continue
+        name = f"jh-{work['id']}-{component}"
+        item = fetch(runtime, work, "Service", name)
+        if not item or not matches(work.get("resource_ids", {}), "Service", item):
+            raise ValueError("Service replaced")
+        meta = item["metadata"]
+        spec = item["spec"]
+        labels = {kube_guard.LABEL: work["id"], "app.kubernetes.io/name": name}
+        ports = spec["ports"]
+        if (
+            meta["name"] != name
+            or meta.get("deletionTimestamp")
+            or meta.get("namespace") != cfg["namespace"]
+            or any(meta.get("labels", {}).get(k) != v for k, v in labels.items())
+            or spec.get("type") != "ClusterIP"
+            or spec.get("selector") != labels
+            or spec.get("externalIPs")
+            or len(ports) != 1
+            or ports[0].get("protocol", "TCP") != "TCP"
+            or ports[0].get("port") != port
+            or ports[0].get("targetPort") != port
+        ):
+            raise ValueError("Service changed")
+
+
 def stop(runtime, work):
     cfg = work["preset"]
     controller = "Job" if cfg["kind"] == "job" else "Deployment"
@@ -96,11 +130,19 @@ def stop(runtime, work):
             if (
                 meta.get("name") != name
                 or meta.get("namespace") != cfg["namespace"]
-                or meta.get("labels", {}).get(kube_guard.LABEL) != work["id"]
-                or not matches(registry, kind, item)
+                or not meta.get("uid")
             ):
+                raise UnconfirmedOwnership()
+            pinned = expected(registry, kind, name)
+            if pinned and pinned != meta["uid"]:
                 work["preserved"] = True
+                if kind == controller:
+                    work.setdefault("preserved_controllers", set()).add(component)
                 continue
+            if meta.get("labels", {}).get(kube_guard.LABEL) != work["id"] or not matches(
+                registry, kind, item
+            ):
+                raise UnconfirmedOwnership()
             if not meta.get("deletionTimestamp"):
                 api, resource = ENDPOINTS[kind]
                 path = f"/{api}/namespaces/{cfg['namespace']}/{resource}/{name}"

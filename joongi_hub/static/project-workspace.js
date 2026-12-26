@@ -39,6 +39,8 @@ window.createProjectViews = ({
     };
     const reasons = {
       manual_database: '수동 모드입니다. 소유자가 직접 DB를 임대하고 앱을 실행하세요.',
+      resource_ownership_unconfirmed:
+        '기존 k3s 리소스를 확인할 수 없습니다. 소유권을 확인할 때까지 정리와 할당 해제를 보류합니다.',
       kubernetes_resource_changed: 'k3s 리소스가 교체되었습니다. 다른 리소스는 남겨 두었습니다.',
       module_disabled: '필요한 모듈이 꺼져 있습니다.',
       policy_changed: '실행 전에 공용 정책이 바뀌었습니다. 자원 한도를 다시 확인하세요.',

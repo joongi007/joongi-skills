@@ -111,15 +111,25 @@ TOOL_SEARCH_ALIASES = {
     "hub_auth_poll": ("로그인 결과 확인",),
 }
 
-SETUP_ROUTE = "Project setup (프로젝트 등록·첫 실행·비용 확인): use only hub_project_setup. "
+ROUTES = (
+    "Host launch with approval ID (승인한 호스트 실행): hub_environment(action=run, "
+    "preset,request_id) once. Saved host commands and .env also use hub_environment. "
+    "Registered dev environment (등록된 환경), ports, DB or Compose/k3s jobs: "
+    "hub_workspace_capacity first, then hub_workspace_submit(preset,revision,request_id) "
+    "only to start. Neither case needs project setup. "
+)
+SETUP_ROUTE = (
+    "New folder registration, first launch or first-run cost only: use only hub_project_setup. "
+)
 COMPACT_ROUTE = (
-    "Project setup (프로젝트 등록·첫 실행·비용 확인): use only hub_call. "
+    "New folder registration, first launch or first-run cost only: use only hub_call. "
     'Set name="hub_project_setup" and put setup fields directly inside arguments. '
     "Never call hub_project_setup directly or nest hub_call. "
 )
 HUB_INSTRUCTIONS = (
-    "Setup fields: action=propose once, root=current absolute folder, intent=one keyword. "
-    'Launch requested (even with cost and registration): intent="run". '
+    "Only for 프로젝트 등록·첫 실행·비용 확인: action=propose "
+    "once, root=current absolute folder, intent=one keyword. "
+    'First launch (even with cost and registration): intent="run". '
     'Register only: intent="register" (omit script, bindings and estimate). '
     'Inspect only: intent="preview". Never put prose in intent. '
     "Include bindings={VAR:'hub://global/alias/key'} for named keys or {VAR:'input'} "
@@ -903,7 +913,17 @@ class Hub:
 
     def session_instructions(self):
         compact = self.catalog_preferences.get()["exposure"] == "compact"
-        instructions = (COMPACT_ROUTE if compact else SETUP_ROUTE) + HUB_INSTRUCTIONS
+        instructions = (
+            (
+                "Compact mode: for hub_environment, hub_secret and other hidden builtins "
+                "call hub_call(name,arguments) directly when you know the inputs. "
+                if compact
+                else ""
+            )
+            + ROUTES
+            + (COMPACT_ROUTE if compact else SETUP_ROUTE)
+            + HUB_INSTRUCTIONS
+        )
         try:
             info = self.updates.read()
             if info.get("mode") == "notify" and info.get("status") == "available":

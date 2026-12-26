@@ -21,8 +21,11 @@ def descriptor():
     return {
         "name": TOOL,
         "description": (
-            "Project registration, cost preview or first local launch. Use this tool alone. "
-            "propose once with absolute root. intent=run if asked to launch (also shows costs "
+            "New project registration, first-run cost preview or first launch only. "
+            "Use hub_workspace_capacity for registered dev "
+            "environments, hub_environment for saved commands. "
+            "For setup propose once with absolute root. "
+            "intent=run for first launch (also shows costs "
             "before starting), register to register only, preview to inspect only. "
             "Hub suggests command and keys. Owner reviews once. "
             "Never send secrets. Use next_call once if present. Later status or stop uses the "

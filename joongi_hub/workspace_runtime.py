@@ -731,6 +731,17 @@ class Runtime:
             ):
                 return "running"
             return "starting"
+        try:
+            state = self.cluster_state(entry)
+        except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+            kube_forward.stop(self, entry["id"])
+            raise
+        if state != "running":
+            kube_forward.stop(self, entry["id"])
+        return state
+
+    def cluster_state(self, entry):
+        preset = entry["preset"]
         kind = "job" if preset["kind"] == "job" else "deployment"
         found = json.loads(
             self.kube(entry, "get", kind, "-l", f"{LABEL}={entry['id']}", "-o", "json")
@@ -757,14 +768,16 @@ class Runtime:
             )
             for item in found
         ):
-            kube_forward.stop(self, entry["id"])
             return "failed"
-        if preset.get("database"):
-            try:
+        try:
+            if preset.get("database"):
                 workspace_databases.check_target(self, entry)
-            except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
-                kube_forward.stop(self, entry["id"])
-                return "failed"
+            elif kind == "deployment":
+                kube_objects.check_services(self, entry)
+        except (KubeConfigChanged, json.JSONDecodeError):
+            raise
+        except (ValueError, TypeError, KeyError):
+            return "failed"
         if kind == "job":
             for condition in found[0].get("status", {}).get("conditions", []):
                 if condition["status"] == "True" and condition["type"] in {"Complete", "Failed"}:
@@ -803,10 +816,10 @@ class Runtime:
         else:
             kube_forward.stop(self, entry["id"])
             kube_objects.stop(self, entry)
-            if entry.get("preserved"):
-                return
             cfg = entry["preset"]
-            for unit in cfg["components"].values():
+            for name, unit in cfg["components"].items():
+                if name in entry.get("preserved_controllers", ()):
+                    continue
                 if unit.get("pvc_policy") == "temporary":
                     uid = entry.get("claim_ids", {}).get(unit["claim"])
                     if uid:

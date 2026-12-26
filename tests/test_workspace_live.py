@@ -508,6 +508,20 @@ class LiveWorkspace(unittest.TestCase):
         }
         project = self.projects["one"]
         self.ws.configure(project, {"presets": {"reader": client}})
+        revision = self.ws.status(project)["presets"][0]["revision"]
+        provider_dir = self.hub.scoped("svc").state_dir
+        execution.change(provider_dir, "manual", 0)
+        blocked = self.ws.submit(
+            project, "reader", request_id="manual", actor="agent", revision=revision
+        )
+        self.assertEqual(blocked["status"], "owner_required")
+        execution.change(provider_dir, "auto", 1)
+        queued = self.ws.submit(
+            project, "reader", request_id="queued", actor="agent", revision=revision
+        )
+        execution.change(provider_dir, "manual", 2)
+        self.assertEqual(self.wait(queued, "failed", project)["note"], "manual_database")
+        execution.change(provider_dir, "auto", 3)
         read = self.ws.submit(project, "reader", request_id="read-own-key")
         self.wait(read, "succeeded", project)
         if BACKEND == "k3s":

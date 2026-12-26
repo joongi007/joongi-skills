@@ -260,13 +260,13 @@ def kubernetes(pod, container, job):
         container["command"] = VALKEY
 
 
-def provider(workspace, db, project, config, holder):
+def provider(workspace, db, project, config, holder, *, monitoring=False):
     from joongi_hub.workspace import entry, original, shared_with
 
     profile, name = config["database_client"].split("/")
     row = db.execute(
         "SELECT * FROM jobs WHERE profile=? AND name=? AND state='running' AND target IS NULL "
-        "AND finished IS NULL AND note=''",
+        "AND finished IS NULL",
         (profile, name),
     ).fetchone()
     if row is None:
@@ -286,12 +286,15 @@ def provider(workspace, db, project, config, holder):
         or spec["backend"] != config["backend"]
         or spec.get("docker_socket") != config.get("docker_socket")
         or workspace.setting(db, "lease:" + row["id"], {}).get(holder, 0) <= time.time()
-        or time.time() - workspace.setting(db, "check:" + row["id"], 0) > 45
         or row["started"] + spec["seconds"] <= time.time()
         or not workspace.setting(db, "policy", {}).get("infrastructure")
         or config.get("_provider", row["id"]) != row["id"]
     ):
         raise ValueError("database_lease_required")
+    if row["note"] or time.time() - workspace.setting(db, "check:" + row["id"], 0) > 45:
+        if monitoring:
+            raise OSError("Database not verified")
+        raise ValueError("database_not_ready")
     if spec["backend"] == "k3s":
         source["resource_ids"] = workspace.setting(db, "kuids:" + row["id"], {})
     return source
@@ -329,7 +332,14 @@ def validate(workspace, work, runtime=None):
             or current != (work["root"], cfg.get("project_registration"))
         ):
             raise ValueError("database_consumer_changed")
-        service = provider(workspace, db, {"id": work["profile"]}, cfg, cfg["_holder"])
+        service = provider(
+            workspace,
+            db,
+            {"id": work["profile"]},
+            cfg,
+            cfg["_holder"],
+            monitoring=runtime is not None,
+        )
     if runtime and cfg["backend"] == "k3s":
         check_target(runtime, service)
     return service
@@ -348,7 +358,10 @@ def cluster_target(runtime, db):
     }
     uids = {}
     for kind in ("deployment", "svc"):
-        obj = json.loads(runtime.kube(db, "get", kind, host, "-o", "json"))
+        raw = runtime.kube(db, "get", kind, host, "--ignore-not-found", "-o", "json")
+        if not raw:
+            raise ValueError("Database workload missing")
+        obj = json.loads(raw)
         meta = obj["metadata"]
         if (
             not meta.get("uid")

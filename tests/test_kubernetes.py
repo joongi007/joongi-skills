@@ -306,6 +306,13 @@ class KubernetesTests(unittest.TestCase):
             side_effect=[json.dumps({"items": [dep]}), json.dumps(dep), json.dumps(svc)],
         ):
             self.assertEqual(Runtime().state(work), "failed")
+        with patch.object(
+            Runtime,
+            "kube",
+            side_effect=[json.dumps({"items": [dep]}), json.dumps(dep), TimeoutError()],
+        ):
+            with self.assertRaises(TimeoutError):
+                Runtime().state(work)
         work["resource_ids"] = {"deployment": "different", "svc": "Service"}
         with patch.object(Runtime, "kube", return_value=json.dumps({"items": [dep]})):
             self.assertEqual(Runtime().state(work), "failed")
@@ -334,12 +341,64 @@ class KubernetesTests(unittest.TestCase):
             self.assertIn("--raw", api.call_args_list[1].args)
         job["resource_ids"] = saved[-1]
         self.assertEqual(job["resource_ids"]["Deployment/" + name], "original")
+        unlabelled = copy.deepcopy(deployment)
+        unlabelled["metadata"].pop("labels")
+        for resource in (unlabelled, deployment):
+            if resource is deployment:
+                job["resource_ids"] = {}
+            with patch.object(runtime, "kube", return_value=json.dumps(resource)) as api:
+                with self.assertRaises(kube_objects.UnconfirmedOwnership):
+                    runtime.stop(job)
+                self.assertEqual(api.call_count, 1)
+                self.assertFalse(job.get("preserved"))
+        job["resource_ids"] = saved[-1]
         deployment["metadata"]["uid"] = "new"
         with patch.object(runtime, "kube", return_value=json.dumps(deployment)) as api:
             runtime.stop(job)
             self.assertTrue(job["preserved"])
             self.assertEqual(api.call_count, 1)
             self.assertIn("get", api.call_args.args)
+
+    def test_replaced_service_cannot_forward_and_does_not_pin_an_unrelated_pvc(self):
+        self.unit.update(port=8080)
+        job = self.case()
+        svc, dep = kubernetes_model(job)["items"]
+        svc = copy.deepcopy(svc)
+        svc["metadata"].update(uid="s")
+        svc["spec"]["type"] = "ClusterIP"
+        dep["metadata"].update(uid="d", generation=1)
+        dep["status"] = {
+            "observedGeneration": 1,
+            "readyReplicas": 1,
+            "updatedReplicas": 1,
+            "availableReplicas": 1,
+        }
+        name = dep["metadata"]["name"]
+        job["resource_ids"] = {"Deployment/" + name: "d", "Service/" + name: "s"}
+        runtime = Runtime()
+        listed = json.dumps({"items": [dep]})
+        for item, want in (
+            (svc, "running"),
+            ({**svc, "spec": {**svc["spec"], "selector": {}}}, "failed"),
+        ):
+            with patch.object(runtime, "kube", side_effect=[listed, json.dumps(item)]):
+                self.assertEqual(runtime.state(job), want)
+        with patch.object(runtime, "kube", side_effect=[listed, TimeoutError()]):
+            with self.assertRaises(TimeoutError):
+                runtime.state(job)
+        self.assertFalse(runtime.forwards)
+        svc["metadata"]["uid"] = "changed"
+        with patch.object(runtime, "kube", side_effect=[listed, json.dumps(svc)]):
+            self.assertEqual(runtime.state(job), "failed")
+        job["preset"]["components"]["demo"].update(pvc_policy="temporary", claim="data")
+        job["claim_ids"] = {"data": "original-claim"}
+        with (
+            patch.object(runtime, "kube", side_effect=[json.dumps(svc), ""]),
+            patch.object(kube_volumes, "remove") as release,
+        ):
+            runtime.stop(job)
+            release.assert_called_once()
+            self.assertEqual(release.call_args.kwargs["expected_uid"], "original-claim")
 
     def test_nonowned_pvc_is_never_detached(self):
         work = self.case()
