@@ -6,7 +6,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { spawn } = require('node:child_process');
+const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
 const { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
 const { createRequire } = require('node:module');
@@ -70,6 +70,7 @@ function createState(name) {
       },
     ]),
   );
+  writeFileSync(join(directory, 'execution.json'), JSON.stringify({ mode: 'away', revision: 1 }));
   return directory;
 }
 
@@ -120,7 +121,38 @@ async function startHttp(state) {
   return { child, address };
 }
 
-async function commonChecks(client, label) {
+async function commonChecks(client, label, state) {
+  async function approved(request) {
+    const first = await client.callTool(request);
+    const pending = first.structuredContent ?? JSON.parse(first.content[0].text);
+    assert.equal(pending.status, 'approval_required');
+    assert.equal(pending.execution, 'not_started');
+    // A separate owner process reviews each synthetic request, including exact arguments.
+    execFileSync(
+      python,
+      [
+        '-B',
+        '-c',
+        [
+          'import json,sys',
+          'from joongi_hub.tool_policy import ToolPolicy',
+          'owner=ToolPolicy(sys.argv[1])',
+          'ticket=owner.get(sys.argv[2])',
+          "assert ticket['server']=='sdk-upstream' and ticket['tool']=='echo'",
+          "assert ticket['arguments']==json.loads(sys.argv[3])",
+          'owner.decide(sys.argv[2], True)',
+        ].join('\n'),
+        state,
+        pending.approval_id,
+        JSON.stringify(request.arguments.arguments ?? request.arguments),
+      ],
+      { cwd: root },
+    );
+    return client.callTool({
+      ...request,
+      _meta: { 'joongi-hub/retryApproval': pending.approval_id },
+    });
+  }
   const tools = await client.listTools();
   assert(
     tools.tools.some((tool) => tool.name === 'hub_search'),
@@ -145,7 +177,7 @@ async function commonChecks(client, label) {
     arguments: { server: 'sdk-upstream' },
   });
   assert(!connect.isError, `${label}: upstream connection`);
-  const echo = await client.callTool({
+  const echo = await approved({
     name: 'hub_call',
     arguments: { name: 'sdk-upstream__echo', arguments: { message: label } },
   });
@@ -166,7 +198,7 @@ async function commonChecks(client, label) {
   });
   const definition = JSON.parse(detail.content[0].text);
   assert(definition.inputSchema?.type === 'object', `${label}: exact detail schema missing`);
-  const direct = await client.callTool({
+  const direct = await approved({
     name: definition.name,
     arguments: { message: 'native-proxy' },
   });
@@ -257,7 +289,7 @@ async function runCase(era, transportKind) {
       assert.equal(client.getProtocolEra(), 'modern', `${label}: fallback would hide failure`);
       assert.equal(client.getNegotiatedProtocolVersion(), '2026-07-28', `${label}: wrong version`);
     }
-    await commonChecks(client, label);
+    await commonChecks(client, label, state);
     if (modernEra) await skillChecks(client, label);
     console.log(
       `PASS ${label}: official SDK connect/tools/search/resources/upstream/prompts${modernEra ? '/native Skills verified' : ''}`,

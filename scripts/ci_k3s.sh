@@ -26,6 +26,8 @@ for _ in {1..80}; do
   fi
   sleep 2
 done
+# The API server may be ready before kubelet has registered this node.
+kubectl wait node/jh-ci --for=create --timeout=120s
 kubectl wait node/jh-ci --for=condition=Ready --timeout=120s
 images=$(python -B -c 'from tests.test_workspace_live import PY,PG,VK; print(PY, PG,VK,sep="\n")')
 while IFS= read -r image; do
