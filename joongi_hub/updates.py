@@ -101,10 +101,92 @@ def apply_release(manager, revision, automatic=False):
     return {a: manager.skipped.get(a, "updated" if a in selected else "review") for a in detected}
 
 
+def wsl_distribution():
+    """Some stdio clients omit WSL_DISTRO_NAME. Verify the actual WSL root."""
+    if sys.platform != "linux" or "microsoft" not in os.uname().release.lower():
+        return ""
+    try:
+        root = (
+            subprocess.check_output(
+                ["/usr/bin/wslpath", "-w", "/"],
+                stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=3,
+            )
+            .decode("utf-8")
+            .rstrip("\r\n")
+        )
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        return ""
+    match = re.fullmatch(r"\\\\(?:wsl\.localhost|wsl\$)\\([A-Za-z0-9_.-]{1,80})\\?", root, re.I)
+    if not match or match[1] in (".", ".."):
+        return ""
+    declared = os.environ.get("WSL_DISTRO_NAME")
+    return match[1] if not declared or declared == match[1] else ""
+
+
+def external_path_status(manager, agent):
+    # Shared skills do not attest to a separate local registration (e.g. ~/.claude.json).
+    if agent not in manager.manifest.get("configs", {}):
+        return "external_path"
+    try:
+        if manager.registration_matches(agent):
+            return "external_path"
+    except (InstallError, OSError, ValueError):
+        pass
+    return "local_conflict"
+
+
+def host_results(manager, local, peer):
+    hosts = {"local": dict(local)}
+    if peer:
+        hosts["windows"] = dict(peer)
+        for agent, value in peer.items():
+            if value == "linked":
+                if local.get(agent) == "external_path":
+                    hosts["local"][agent] = (
+                        "shared"
+                        if external_path_status(manager, agent) == "external_path"
+                        else "local_conflict"
+                    )
+                hosts["windows"][agent] = "updated"
+    issues = {v for host in hosts.values() for v in host.values()} - {"updated", "shared"}
+    return hosts, issues
+
+
+def record_cli_update(manager, peer):
+    """Reconcile only a verified full repair of the same installation and release."""
+    revision = manager.manifest.get("release_revision")
+    if not peer or manager.dry_run or not revision or manager.manifest.get("download_base") != BASE:
+        return
+    tracker = Updates(None, manager.home)
+    with tracker.lock:
+        state = tracker.read()
+        if state.get("status") not in ("partial", "review") or state.get("latest") != revision:
+            return
+        active = installed(manager.home, ROOT)
+        if active.manifest != manager.manifest:
+            return
+        detected = manager.detect()
+        if any(a not in manager.skipped and not active.registration_matches(a) for a in detected):
+            return
+        local = {a: manager.skipped.get(a, "updated") for a in detected}
+        hosts, issues = host_results(active, local, peer)
+        if issues or any(
+            agent not in hosts[host]
+            for host in ("local", "windows")
+            for agent in state.get("result", {}).get(host, {})
+            if agent in AGENTS
+        ):
+            return
+        state.update(result=hosts, retry=False, status="updated", checked=int(time.time()))
+        tracker.write(state)
+
+
 def windows_peer(source, revision, automatic, *, dry=False):
     """Only the Windows account already delegating to this exact WSL installation."""
-    distro = os.environ.get("WSL_DISTRO_NAME")
-    if not distro or sys.platform != "linux":
+    distro = wsl_distribution()
+    if not distro:
         return {}
     system = Path("/mnt/c/Windows/System32")
 
@@ -250,9 +332,11 @@ class Updates:
                 if agent in known and not manager.registration_matches(agent):
                     agents[agent] = "local_conflict"
             except InstallError:
-                agents[agent] = "external_path"
+                agents[agent] = external_path_status(manager, agent)
             except (OSError, ValueError):
                 agents[agent] = "local_conflict"
+            if agents[agent] == "local_conflict" and state.get("result"):
+                state["result"].setdefault("local", {})[agent] = "local_conflict"
         return {
             **state,
             "current": current,
@@ -328,23 +412,9 @@ class Updates:
                             return self.status()
                         phase = "install"
                         manager.source = source
-                        hosts = {"local": apply_release(manager, revision, automatic)}
+                        local = apply_release(manager, revision, automatic)
                         peer = windows_peer(source, revision, automatic)
-                        if peer:
-                            hosts["windows"] = peer
-                            for agent, value in peer.items():
-                                if (
-                                    value == "linked"
-                                    and hosts["local"].get(agent) == "external_path"
-                                ):
-                                    hosts["local"][agent] = "shared"
-                                if value == "linked":
-                                    peer[agent] = "updated"
-
-                        issues = {v for host in hosts.values() for v in host.values()} - {
-                            "updated",
-                            "shared",
-                        }
+                        hosts, issues = host_results(manager, local, peer)
                         state.update(
                             retry=bool(issues),
                             result=hosts,

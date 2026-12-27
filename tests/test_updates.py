@@ -14,6 +14,41 @@ from scripts.install_manager import Installer, InstallError, RollbackError
 REV = "a" * 40
 
 
+class WslDetectionTests(unittest.TestCase):
+    @patch.object(updates.sys, "platform", "linux")
+    @patch.object(updates.os, "uname", create=True)
+    @patch.object(updates.subprocess, "check_output")
+    def test_missing_client_environment_and_mismatched_distribution(self, output, uname):
+        uname.return_value.release = "6.18-microsoft-standard-WSL2"
+        with patch.dict(os.environ, clear=True):
+            for root in (b"\\\\wsl.localhost\\Ubuntu-22.04\\\n", b"\\\\wsl$\\Ubuntu-22.04\\"):
+                output.return_value = root
+                self.assertEqual(updates.wsl_distribution(), "Ubuntu-22.04")
+            self.assertEqual(output.call_args.args[0], ["/usr/bin/wslpath", "-w", "/"])
+            os.environ["WSL_DISTRO_NAME"] = "Other"
+            self.assertEqual(updates.wsl_distribution(), "")
+            os.environ.pop("WSL_DISTRO_NAME")
+            for root in (b"\\\\host\\Other", b"C:\\", b"\\\\wsl$\\..\\", b"\\\\wsl$\\A\\B"):
+                output.return_value = root
+                self.assertEqual(updates.wsl_distribution(), "")
+            output.side_effect = OSError()
+            self.assertEqual(updates.wsl_distribution(), "")
+            uname.return_value.release = "6.18-generic"
+            output.reset_mock()
+            self.assertEqual(updates.wsl_distribution(), "")
+            output.assert_not_called()
+
+    def test_missing_proof_does_not_start_a_windows_process(self):
+        with (
+            patch.object(updates, "wsl_distribution", return_value=""),
+            patch.object(updates.subprocess, "check_output") as lookup,
+            patch.object(updates.subprocess, "run") as command,
+        ):
+            self.assertEqual(updates.windows_peer(Path.cwd(), REV, True), {})
+            lookup.assert_not_called()
+            command.assert_not_called()
+
+
 class UpdateTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -138,6 +173,86 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(self.dest.read_text(), "new")
         self.assertFalse(list(external.iterdir()))
         self.assertFalse((self.home / ".claude.json").exists())
+
+    def test_verified_full_cli_repair_only_clears_its_own_partial_status(self):
+        self.peer.return_value = {"host": "failed"}
+        self.u.mode("auto")
+        self.assertEqual(self.u.check(daily=True)["status"], "partial")
+        original = self.u.status()
+        manager = Installer(self.home, self.source)
+        manager.dry_run = True
+        updates.record_cli_update(manager, {"codex": "updated"})
+        manager.dry_run = False
+        for report in ({}, {"host": "unlinked"}, {"codex": "local_conflict"}):
+            updates.record_cli_update(manager, report)
+        manager.manifest["release_revision"] = "b" * 40
+        updates.record_cli_update(manager, {"codex": "updated"})
+        manager.manifest["release_revision"] = REV
+        manager.skipped["codex"] = "local_conflict"
+        updates.record_cli_update(manager, {"codex": "updated"})
+        self.assertEqual(self.u.status(), original)
+        manager.skipped.clear()
+        updates.record_cli_update(manager, {"codex": "updated"})
+        result = self.u.status()
+        self.assertEqual(result["status"], "updated")
+        self.assertEqual(result["mode"], "auto")
+        self.assertFalse(result["retry"])
+        self.assertEqual(result["result"]["windows"]["codex"], "updated")
+        self.assertEqual(self.u.check()["status"], "current")
+
+    def test_new_agent_review_clears_only_after_confirmed_cli_registration(self):
+        self.u.mode("auto")
+        self.assertEqual(self.u.check(daily=True)["status"], "updated")
+        (self.home / ".claude").mkdir()
+        self.assertEqual(self.u.check(request=True)["status"], "review")
+        manager = Installer(self.home, self.source)
+        peer = {"codex": "updated"}
+        updates.record_cli_update(manager, peer)
+        self.assertEqual(self.u.status()["status"], "review")
+        manager.install(["claude", "codex"])
+        updates.record_cli_update(manager, peer)
+        self.assertEqual(self.u.status()["status"], "updated")
+        self.assertTrue(manager.registration_matches("claude"))
+
+    @unittest.skipIf(os.name == "nt", "Requires symlinks")
+    def test_shared_skills_do_not_mask_a_separate_managed_registration(self):
+        directory = self.home / ".claude"
+        directory.mkdir()
+        manager = Installer(self.home, self.source)
+        manager.install(["claude", "codex"])
+        config = self.home / ".claude.json"
+        original = config.read_bytes()
+        moved = directory.rename(self.home / "windows-skills")
+        directory.symlink_to(moved, target_is_directory=True)
+        self.peer.return_value = {"claude": "linked"}
+        self.u.mode("auto")
+        config.write_text("{}")
+        response = self.u.check(request=True)
+        self.assertEqual(response["status"], "partial")
+        self.assertEqual(response["result"]["local"]["claude"], "local_conflict")
+        self.assertEqual(config.read_text(), "{}")
+        repair = Installer(self.home, self.source)
+        repair.skipped["claude"] = "external_path"
+        config.unlink()
+        updates.record_cli_update(repair, self.peer.return_value)
+        self.assertEqual(self.u.status()["status"], "partial")
+        self.assertEqual(self.u.read()["status"], "partial")
+        config.write_bytes(original)
+        updates.record_cli_update(repair, self.peer.return_value)
+        self.assertEqual(self.u.status()["status"], "updated")
+        self.assertEqual(self.u.status()["result"]["local"]["claude"], "shared")
+        config.unlink()
+        self.assertEqual(self.u.status()["result"]["local"]["claude"], "local_conflict")
+
+    def test_shared_path_only_counts_when_windows_updated_the_same_agent(self):
+        local = {"claude": "external_path", "codex": "updated"}
+        hosts, issues = updates.host_results(self.inst, local, {"claude": "linked"})
+        self.assertFalse(issues)
+        self.assertEqual(hosts["local"]["claude"], "shared")
+        self.assertEqual(hosts["windows"]["claude"], "updated")
+        for peer in ({}, {"codex": "linked"}, {"claude": "updated"}):
+            self.assertEqual(updates.host_results(self.inst, local, peer)[1], {"external_path"})
+        self.assertEqual(local["claude"], "external_path")
 
     def test_windows_recovery_is_not_reported_as_a_normal_partial_update(self):
         self.peer.return_value = {"host": "recovery_required"}
