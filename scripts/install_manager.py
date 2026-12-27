@@ -1459,17 +1459,19 @@ def main(argv: list[str] | None = None) -> int:
                     and not args.exclude_category
                     and not args.skill
                     and not args.reset_skill_selection
-                    and os.environ.get("WSL_DISTRO_NAME")
+                    and sys.platform == "linux"
                     and installer.home == Path.home()
                     and (Path(__file__).resolve().parents[1] / "joongi_hub/updates.py").is_file()
                 ):
-                    from joongi_hub.updates import windows_peer
+                    from joongi_hub.updates import record_cli_update, windows_peer
 
                     peer = windows_peer(
                         source, installer.manifest.get("release_revision"), False, dry=args.dry_run
                     )
                     if peer:
                         installer.messages.append("Windows: " + json.dumps(peer))
+                        if installed_command and download_base:
+                            record_cli_update(installer, peer)
                         if peer.get("host") == "recovery_required":
                             print("Windows: " + RollbackError.notice, file=sys.stderr)
                             return 2

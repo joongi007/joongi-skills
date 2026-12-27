@@ -3,7 +3,6 @@
 import hashlib
 import json
 import mimetypes
-import os
 import re
 import secrets
 import threading
@@ -13,7 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlparse
 
-from joongi_hub import workspace_modules, workspace_settings
+from joongi_hub import updates, workspace_modules, workspace_settings
 from joongi_hub.apps import AppSessions
 from joongi_hub.connection_transfer import export_connections, import_connections
 from joongi_hub.connections import agent_value, configuration, running, state_id
@@ -417,7 +416,7 @@ class Handler(BaseHTTPRequestHandler):
                             or self.server.hub.connection_settings.local()
                         ),
                         "runtime": runtime,
-                        "wsl_distribution": os.environ.get("WSL_DISTRO_NAME", ""),
+                        "wsl_distribution": updates.wsl_distribution(),
                         "agents": {
                             name: agent_value(name, connection)
                             for name in (
