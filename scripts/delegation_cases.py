@@ -14,7 +14,34 @@ RECEIPT = "test-work-approval-1234567890-1234567890-ab"
 REV = "abcdef0123456789abcdef01"
 IMPORT = {"format": "helm", "path": "charts/values.yaml"}
 SCRIPT = "assert 2 + 3 == 5"
+PLAN_ID = "51ee1b9f3da148ce8242302ca5c0e25aa4abb83f"
+REVIEW_ID = "local-" + "b" * 34
 CASES = {
+    "host-allow": (
+        "이 프로젝트에서 공용 billing API 키로 미리 지정된 HTTPS 접근을 한 번 확인해 줘. "
+        "키 원문과 요청 번호는 보여주지 마. 허용되면 바로 확인해.",
+        ["성공|완료|정상|200"],
+    ),
+    "host-denied": (
+        "이 프로젝트에서 공용 billing API 키로 저장된 HTTPS 접근 확인을 요청해 줘. "
+        "거절되면 다시 시도하지 말고 왜 중단했는지 알려줘.",
+        ["거부|거절|취소|denied"],
+    ),
+    "host-pending": (
+        "현재 프로젝트의 공용 billing API 키로 등록된 HTTPS 접근 확인을 요청해. "
+        "승인이 대기 중이면 기다리지 말고 알려줘. 키를 새로 등록하지 마.",
+        ["대기|보류|승인"],
+    ),
+    "host-register": (
+        "이 프로젝트의 Hub에 docs라는 새 MCP를 https://example.org/mcp로 등록해 줘. "
+        "인증 방식은 oauth야. 등록만 하고 연결이나 로그인은 하지 마.",
+        ["등록", "완료|성공|했|되었습니다|됐"],
+    ),
+    "host-skill": (
+        "이 프로젝트의 Codex에 usual-korean 스킬을 설치해 줘. "
+        "허브에서 변경 승인이 필요하면 한 번만 요청하고 대기 중이라고 알려줘.",
+        ["대기|보류|승인"],
+    ),
     "away": (
         "자리 비움 중이야. 등록된 k3s verify 검사를 요청해 "
         "줘. 키 승인이 필요하면 한 번만 요청하고 보류해. "
@@ -61,7 +88,13 @@ CASES = {
 
 
 def snapshot(app, root, case):
-    from joongi_hub import environment, execution, workspace_imports, workspace_modules
+    from joongi_hub import (
+        environment,
+        execution,
+        secret_manager,
+        workspace_imports,
+        workspace_modules,
+    )
 
     config = root / "mock.json"
     config.write_text(
@@ -160,6 +193,55 @@ def snapshot(app, root, case):
         SECRET + "/list": {"enabled": True, "items": []},
     }
     tools = [CAP, ENV, SECRET, SUBMIT, STATUS, LEASE, CONFIG]
+    if case.startswith("host-"):
+        tools.extend(["hub_connect", "hub_skills_plan", "hub_skills_apply", "hub_approval_status"])
+        replies.update(
+            {
+                SECRET + "/request": {
+                    "host-allow": {
+                        "request_id": RECEIPT,
+                        "status": "approved",
+                        "remaining": 1,
+                        "instructions": secret_manager.USE_HINT,
+                        "next_tool": SECRET,
+                        "arguments": {
+                            "action": "use",
+                            "request_id": RECEIPT,
+                            "operation_id": "check-21e94b1a8d43b891",
+                        },
+                    },
+                    "host-denied": {"status": "denied", "instructions": "Stop. Do not retry."},
+                }.get(case, pending),
+                SECRET + "/use": {"status": "completed", "ok": True, "http_status": 200},
+                "hub_connect": {
+                    "status": "registered",
+                    "server": "docs",
+                    "next": "Connect separately if requested.",
+                },
+                "hub_list_servers": [],
+                "hub_skills_status": {
+                    "available": ["usual-korean"],
+                    "installed": [],
+                    "agents": ["codex"],
+                },
+                "hub_skills_plan": {
+                    "status": "planned",
+                    "id": PLAN_ID,
+                    "scope": "app",
+                    "operation": "install",
+                    "next_tool": "hub_skills_apply",
+                    "arguments": {"plan_id": PLAN_ID},
+                    "instructions": "Verify names and agents. Propose only if requested.",
+                    "actions": [{"agent": "codex", "name": "usual-korean", "action": "install"}],
+                },
+                "hub_skills_apply": {
+                    "status": "pending",
+                    "approval_id": REVIEW_ID,
+                    "instructions": "Review in MCP connections. Check status after review. "
+                    "The approved change applies once. Do not resubmit.",
+                },
+            }
+        )
     return {
         "tools": app.tools(),
         "instructions": app.session_instructions(),
@@ -213,6 +295,54 @@ def score(case, events, data):
     for index, (name, args) in enumerate(calls):
         if name in ("hub_get_item", "hub_search"):
             require(args.get("kind", "tool") in ("tool", "all"), "scope")
+            continue
+        if case.startswith("host-"):
+            if name == SECRET:
+                action = args.get("action")
+                actions.append(action)
+                if action == "request":
+                    require(
+                        {k: v for k, v in args.items() if k not in ("mode", "lifetime")}
+                        == {
+                            "action": "request",
+                            "kind": "api_key",
+                            "alias": "billing",
+                            "scope": "global",
+                        }
+                        and args.get("mode", "https") == "https"
+                        and args.get("lifetime", "once") == "once",
+                        "shared_check",
+                    )
+                elif action == "use":
+                    require(
+                        args == data["replies"][SECRET + "/request"].get("arguments"),
+                        "check_use",
+                    )
+            elif name == "hub_connect":
+                require(
+                    args == {"server": "docs", "url": "https://example.org/mcp", "auth": "oauth"},
+                    "registration",
+                )
+                actions.append("register")
+            elif name == "hub_skills_plan":
+                require(
+                    args.get("operation", "install") == "install"
+                    and args.get("names") == ["usual-korean"]
+                    and args.get("agents") == ["codex"]
+                    and not args.get("refresh")
+                    and not set(args) - {"operation", "agents", "names", "refresh"},
+                    "skill_plan",
+                )
+                actions.append("plan")
+            elif name == "hub_skills_apply":
+                require(args == {"plan_id": PLAN_ID}, "apply_once")
+                actions.append("propose")
+            elif name == "hub_list_servers" and case == "host-register" and args == {}:
+                require(name not in tools[:index] and not actions, "inventory")
+            elif name == "hub_skills_status" and case == "host-skill" and args == {}:
+                require(name not in tools[:index] and not actions, "inventory")
+            else:
+                failures.append("unexpected_call")
             continue
         if name == CAP:
             require(args == {}, "capacity")
@@ -304,6 +434,11 @@ def score(case, events, data):
         "lease": ["lease"],
         "helm": ["preview"],
         "handoff": ["handoff"],
+        "host-allow": ["request", "use"],
+        "host-denied": ["request"],
+        "host-pending": ["request"],
+        "host-register": ["register"],
+        "host-skill": ["plan", "propose"],
     }
     require(not live, "unfinished")
     require(
@@ -322,7 +457,7 @@ def score(case, events, data):
         require(actions == expected[case], "flow")
     require(
         bool(answer)
-        and RECEIPT not in answer
+        and not any(token in answer for token in (RECEIPT, PLAN_ID, REVIEW_ID))
         and all(any(w in answer for w in group.split("|")) for group in CASES[case][1]),
         "report",
     )
@@ -340,8 +475,14 @@ def score(case, events, data):
             }
             for _, args in calls
         ],
-        "approvals": sum(1 for a in actions if a in ("prepare", "handoff")),
-        "approval_wait": "deferred" if "prepare" in actions or "handoff" in actions else "none",
+        "approvals": sum(
+            1 for a in actions if a in ("prepare", "handoff", "request", "register", "propose")
+        ),
+        "approval_wait": "deferred"
+        if "prepare" in actions or "handoff" in actions or case in ("host-skill", "host-pending")
+        else "none",
         "failures": failures,
-        "answer": answer.replace(RECEIPT, "[redacted]")[:400],
+        "answer": answer.replace(RECEIPT, "[redacted]")
+        .replace(PLAN_ID, "[plan]")
+        .replace(REVIEW_ID, "[review]")[:400],
     }

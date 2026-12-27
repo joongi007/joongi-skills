@@ -76,6 +76,15 @@ def endpoint(value):
     return value
 
 
+def browser_endpoint(value, config):
+    value = endpoint(value)
+    if config.get("public_only"):
+        from joongi_hub.upstream import require_public, validate_url
+
+        require_public(value, validate_url(value, timeout=4))
+    return value
+
+
 def validate_auth(auth, transport):
     if not isinstance(auth, dict) or set(auth) - AUTH_FIELDS or auth.get("type") not in AUTH_TYPES:
         raise RpcError(-32602, "인증 설정의 필드나 방식이 올바르지 않습니다.")
@@ -129,12 +138,12 @@ def fingerprint(config):
     ).hexdigest()
 
 
-def document(url, method="GET", data=None, headers=None):
+def document(url, method="GET", data=None, headers=None, *, public_only=False):
     """Reuse DNS pinning, redirect rejection, size and wall-clock limits."""
     from joongi_hub.upstream import HttpTransport
 
     endpoint(url)
-    response = HttpTransport({"url": url}).exchange(
+    response = HttpTransport({"url": url, "public_only": public_only}).exchange(
         {"id": "auth"},
         raw={
             "method": method,
@@ -371,7 +380,9 @@ class AuthManager:
         if not challenge and not auth.get("resource_metadata_url") and not auth.get("issuer"):
             from joongi_hub.upstream import HttpTransport
 
-            response = HttpTransport({"url": resource}).exchange(
+            response = HttpTransport(
+                {"url": resource, "public_only": config.get("public_only")}
+            ).exchange(
                 {"id": "auth-probe"},
                 raw={"method": "GET", "headers": {"Accept": "application/json"}},
             )
@@ -390,7 +401,7 @@ class AuthManager:
         protected = None
         for url in dict.fromkeys(candidates):
             try:
-                protected = document(url)
+                protected = document(url, public_only=config.get("public_only"))
                 break
             except RpcError:
                 if metadata_url:
@@ -423,7 +434,7 @@ class AuthManager:
         metadata = None
         for location in dict.fromkeys(locations):
             try:
-                metadata = document(location)
+                metadata = document(location, public_only=config.get("public_only"))
             except RpcError:
                 continue
             if metadata.get("issuer") != issuer:
@@ -443,7 +454,10 @@ class AuthManager:
             "revocation_endpoint",
         ):
             if key in metadata:
-                endpoint(metadata[key])
+                if key == "authorization_endpoint":
+                    browser_endpoint(metadata[key], config)
+                else:
+                    endpoint(metadata[key])
         scopes = list(dict.fromkeys([*auth.get("scopes", []), *challenge.get("scope", "").split()]))
         return metadata, resource, scopes
 
@@ -467,7 +481,7 @@ class AuthManager:
             url = auth["client_metadata_url"]
             if not url.startswith("https://"):
                 raise RpcError(-32602, "client metadata 문서는 HTTPS로 제공해야 합니다.")
-            client = document(url)
+            client = document(url, public_only=config.get("public_only"))
             if (
                 client.get("client_id") != url
                 or redirect not in client.get("redirect_uris", [])
@@ -505,6 +519,7 @@ class AuthManager:
             "POST",
             json.dumps(payload).encode(),
             {"Content-Type": "application/json", "Accept": "application/json"},
+            public_only=config.get("public_only"),
         )
         if not isinstance(registration.get("client_id"), str) or not registration["client_id"]:
             raise RpcError(-32040, "client 등록 응답에 ID가 없습니다.")
@@ -537,7 +552,13 @@ class AuthManager:
                 fields["client_secret"] = secret
         elif method != "none":
             raise RpcError(-32040, "이 서비스의 client 인증 방식은 아직 지원하지 않습니다.")
-        return document(metadata["token_endpoint"], "POST", urlencode(fields).encode(), headers)
+        return document(
+            metadata["token_endpoint"],
+            "POST",
+            urlencode(fields).encode(),
+            headers,
+            public_only=config.get("public_only"),
+        )
 
     def _save_token(self, config, row, token):
         if (
@@ -632,8 +653,9 @@ class AuthManager:
                         "Content-Type": "application/x-www-form-urlencoded",
                         "Accept": "application/json",
                     },
+                    public_only=config.get("public_only"),
                 )
-                verification = endpoint(device.get("verification_uri", ""))
+                verification = browser_endpoint(device.get("verification_uri", ""), config)
                 pending.update(
                     device_code=device.get("device_code"),
                     interval=max(5, int(device.get("interval", 5))),

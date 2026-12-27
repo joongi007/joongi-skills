@@ -52,11 +52,17 @@ def main(argv=None):
             server = manage("start", state, ROOT / "skills", 0)
             cleanup.callback(manage, "stop", state, ROOT / "skills")
             if args.mode == "http":
-                installer.connection = {"url": server["url"] + "/mcp"}
+                # The direct HTTP path is authenticated even on loopback.
+                from joongi_hub.local_auth import local_token
+
+                installer.connection = {
+                    "url": server["url"] + "/mcp",
+                    "headers": {"Authorization": "Bearer " + local_token(state, "global")},
+                }
             else:
                 installer.connection = {
                     "command": str(directory / ".local/bin/joongi-hub"),
-                    "args": ["stdio", "--mode", "hybrid"],
+                    "args": ["stdio", "--mode", "hybrid", "--fallback", "error"],
                 }
         installer.install(["claude", "codex"])
         environment = {
@@ -74,7 +80,7 @@ def main(argv=None):
             CLAUDE_CONFIG_DIR=str(directory),
             CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1",
             DISABLE_TELEMETRY="1",
-            JOONGI_HUB_STATE_DIR=str(directory / "hub-state"),
+            JOONGI_HUB_STATE_DIR=str(state),
         )
         codex_version = run([args.codex, "--version"], environment, directory).strip()
         claude_version = run([args.claude, "--version"], environment, directory).strip()
@@ -90,7 +96,9 @@ def main(argv=None):
             if detail["transport"].get("url") != server["url"] + "/mcp":
                 raise RuntimeError("Codex resolved an unexpected HTTP URL")
         elif detail["transport"].get("command") != expected or detail["transport"]["args"] != (
-            ["stdio", "--mode", "hybrid"] if args.mode == "hybrid" else ["stdio"]
+            ["stdio", "--mode", "hybrid", "--fallback", "error"]
+            if args.mode == "hybrid"
+            else ["stdio"]
         ):
             raise RuntimeError("Codex resolved an unexpected MCP command")
         claude = run([args.claude, "mcp", "get", "joongi-hub"], environment, directory)
@@ -98,7 +106,7 @@ def main(argv=None):
             raise RuntimeError("Claude did not connect to the installed user-scoped Hub")
         print(f"{codex_version}: installed {args.mode} MCP configuration recognized")
         print(f"{claude_version}: real MCP connection health check passed")
-        print("No credentials or model API calls were used; temporary home cleaned on exit.")
+        print("No personal credentials or model API calls. Disposable home cleaned on exit.")
     return 0
 
 

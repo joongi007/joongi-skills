@@ -13,9 +13,10 @@ from joongi_hub import __version__
 from joongi_hub.connections import ConnectionSettings, running, select_bridge
 from joongi_hub.credential_lock import CredentialLock
 from joongi_hub.errors import RpcError
+from joongi_hub.host_approval import HostApprovals
 from joongi_hub.lifecycle import manage
 from joongi_hub.local_auth import LocalAuth
-from joongi_hub.native_consent import StdioChannel, review, supports_form
+from joongi_hub.native_consent import StdioChannel
 from joongi_hub.server import HubServer
 from joongi_hub.service import Hub
 from joongi_hub.state_store import (
@@ -32,31 +33,123 @@ from joongi_hub.upstream import MAX_MESSAGE, HttpTransport
 def serve_stdio(hub, bridge=None, profile="global"):
     from joongi_hub.workspace_sessions import Session, current
 
-    owner = "stdio-" + secrets.token_hex(20)
+    context = {"owner": "stdio-" + secrets.token_hex(20), "profile": profile, "local_owner": True}
     try:
         if not isinstance(hub, Hub):
-            return _serve_stdio(hub, bridge, profile, owner)
+            return _serve_stdio(hub, bridge, profile, context)
         # Local work belongs to this stdio process, including in HTTP bridge mode.
         session = Session(hub.workspace, pure_stdio=bridge is None)
         token = current.set(session)
         try:
-            _serve_stdio(hub, bridge, profile, owner)
+            _serve_stdio(hub, bridge, profile, context)
         finally:
+            active = current.get()
             current.reset(token)
-            session.close()
+            active.close()
     finally:
         if isinstance(bridge, HttpTransport):
             bridge.close()
         if isinstance(hub, Hub):
             scope = hub if hub.profile_id == profile else hub.profile_hubs.get(profile)
             if scope:
-                scope.close_session(owner)
+                scope.close_session(context["owner"])
 
 
-def _serve_stdio(hub, bridge, profile, owner):
+def _bridge_exchange(hub, bridge, profile, message, context):
+    try:
+        if not isinstance(message.get("method"), str):
+            raise RpcError(-32600, "Missing request method")
+        params = message.get("params", {})
+        if not isinstance(params, dict):
+            raise RpcError(-32602, "params must be an object")
+        meta = params.get("_meta", {})
+        if not isinstance(meta, dict):
+            raise RpcError(-32602, "_meta must be an object")
+        if meta.get("joongi-hub/profile", profile) != profile:
+            raise RpcError(-32602, "이 연결의 프로젝트를 변경할 수 없습니다.")
+        meta = {**meta, "joongi-hub/profile": profile}
+        params = {**params, "_meta": meta}
+        message = {**message, "params": params}
+        if profile != "global":
+            hub.ensure_registered()
+            meta["joongi-hub/registration"] = hub.registration
+        version = meta.get("io.modelcontextprotocol/protocolVersion")
+        if version is not None:
+            if not isinstance(version, str) or not version.isascii() or not version.isprintable():
+                raise RpcError(-32602, "Invalid protocol version")
+            bridge.version = version
+        if message["method"] == "initialize" and isinstance(bridge, HttpTransport):
+            bridge.close()
+        # Owner-only review is handled in this local process, never
+        # authorized by an HTTP bearer or client-controlled metadata.
+        call = params if message.get("method") == "tools/call" else {}
+        tool_name = call.get("name")
+        tool_args = call.get("arguments", {})
+        if tool_name == "hub_call" and isinstance(tool_args, dict):
+            tool_name, tool_args = tool_args.get("name"), tool_args.get("arguments", {})
+        if tool_name is not None and not isinstance(tool_name, str):
+            raise RpcError(-32602, "Invalid tool name")
+        if tool_name in {
+            "hub_skills_plan",
+            "hub_skills_apply",
+            "hub_approval_request",
+            "hub_approval_status",
+            "hub_update",
+            "hub_environment",
+            "hub_workspace_submit",
+            "hub_workspace_stop",
+            "hub_workspace_status",
+            "hub_workspace_capacity",
+            "hub_infra_lease",
+            "hub_module_propose",
+            "hub_project_setup",
+            "hub_secret",
+            "hub_open_settings",
+            "hub_catalog_configure",
+            "hub_catalog_reset",
+            "hub_catalog_usage_reset",
+        } or (tool_name == "hub_connect" and isinstance(tool_args, dict) and "url" in tool_args):
+            if "task" in params or (
+                call.get("name") == "hub_call" and set(call["arguments"]) != {"name", "arguments"}
+            ):
+                raise RpcError(-32602, "Use only name and arguments for approval helpers")
+            result = hub.rpc(
+                {
+                    **message,
+                    "params": {**params, "name": tool_name, "arguments": tool_args},
+                },
+                {**context, "version": bridge.version, "ready": True},
+            )
+        else:
+            result = bridge.exchange(message)
+        if isinstance(result, dict) and isinstance(result.get("result"), dict):
+            value = result["result"]
+            meta_value = value.get("_meta", {})
+            data = meta_value.get("joongi-hub/approval") if isinstance(meta_value, dict) else None
+            if message.get("method") == "tools/call" and isinstance(data, dict):
+                exc = RpcError(-32043, "사용자 승인 대기", data)
+                hub.approval_error(exc, not context.get("consent_in_host"))
+                result["result"] = hub.approval_result(exc.data, bridge.version == "2026-07-28")
+            if message.get("method") == "tasks/get" and isinstance(meta_value, dict):
+                waiting = meta_value.get("joongi-hub/approval-wait")
+                if isinstance(waiting, dict) and waiting.get("approval_id"):
+                    exc = RpcError(-32043, "사용자 승인 대기", waiting)
+                    hub.approval_error(exc, True, params.get("taskId"))
+                    meta_value["joongi-hub/approval-wait"] = exc.data
+        if message.get("method") == "initialize" and result and "result" in result:
+            bridge.version = result["result"]["protocolVersion"]
+            context.update(
+                version=bridge.version,
+                capabilities=message.get("params", {}).get("capabilities", {}),
+            )
+    except RpcError as exc:
+        result = {"jsonrpc": "2.0", "id": message.get("id"), "error": exc.as_dict()}
+    return result
+
+
+def _serve_stdio(hub, bridge, profile, context):
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", newline="\n")
-    context = {"owner": owner, "profile": profile, "local_owner": True}
 
     def send(value):
         print(json.dumps(value, ensure_ascii=False), flush=True)
@@ -64,6 +157,13 @@ def _serve_stdio(hub, bridge, profile, owner):
     if hub:
         hub.updates.startup()
     channel = StdioChannel(sys.stdin.buffer, send, MAX_MESSAGE)
+    forms = HostApprovals()
+
+    def dispatch(request, active):
+        if bridge:
+            return _bridge_exchange(hub, bridge, profile, request, active)
+        return hub.rpc(request, active)
+
     while True:
         line = channel.next()
         if not line:
@@ -102,157 +202,13 @@ def _serve_stdio(hub, bridge, profile, owner):
                     "id": None,
                     "error": {"code": -32600, "message": "Invalid JSON-RPC request"},
                 }
-            elif bridge:
-                try:
-                    if not isinstance(message.get("method"), str):
-                        raise RpcError(-32600, "Missing request method")
-                    params = message.setdefault("params", {})
-                    if not isinstance(params, dict):
-                        raise RpcError(-32602, "params must be an object")
-                    meta = params.setdefault("_meta", {})
-                    if not isinstance(meta, dict):
-                        raise RpcError(-32602, "_meta must be an object")
-                    if meta.get("joongi-hub/profile", profile) != profile:
-                        raise RpcError(-32602, "이 연결의 프로젝트를 변경할 수 없습니다.")
-                    meta["joongi-hub/profile"] = profile
-                    if profile != "global":
-                        hub.ensure_registered()
-                        meta["joongi-hub/registration"] = hub.registration
-                    version = meta.get("io.modelcontextprotocol/protocolVersion")
-                    if version is not None:
-                        if (
-                            not isinstance(version, str)
-                            or not version.isascii()
-                            or not version.isprintable()
-                        ):
-                            raise RpcError(-32602, "Invalid protocol version")
-                        bridge.version = version
-                    if message["method"] == "initialize" and isinstance(bridge, HttpTransport):
-                        bridge.close()
-                    # Owner-only review is handled in this local process, never
-                    # authorized by an HTTP bearer or client-controlled metadata.
-                    call = params if message.get("method") == "tools/call" else {}
-                    tool_name = call.get("name")
-                    tool_args = call.get("arguments", {})
-                    if tool_name == "hub_call" and isinstance(tool_args, dict):
-                        tool_name, tool_args = tool_args.get("name"), tool_args.get("arguments", {})
-                    if tool_name is not None and not isinstance(tool_name, str):
-                        raise RpcError(-32602, "Invalid tool name")
-                    if tool_name in {
-                        "hub_approval_request",
-                        "hub_approval_status",
-                        "hub_update",
-                        "hub_environment",
-                        "hub_workspace_submit",
-                        "hub_workspace_stop",
-                        "hub_workspace_status",
-                        "hub_workspace_capacity",
-                        "hub_infra_lease",
-                        "hub_module_propose",
-                        "hub_project_setup",
-                        "hub_secret",
-                        "hub_open_settings",
-                        "hub_catalog_configure",
-                        "hub_catalog_reset",
-                        "hub_catalog_usage_reset",
-                    }:
-                        if "task" in params:
-                            raise RpcError(
-                                -32602, "Approval helpers do not accept task augmentation"
-                            )
-                        result = hub.rpc(
-                            {
-                                **message,
-                                "params": {**params, "name": tool_name, "arguments": tool_args},
-                            },
-                            {**context, "version": bridge.version, "ready": True},
-                        )
-                    else:
-                        result = bridge.exchange(message)
-                    if isinstance(result, dict) and isinstance(result.get("result"), dict):
-                        value = result["result"]
-                        meta_value = value.get("_meta", {})
-                        data = (
-                            meta_value.get("joongi-hub/approval")
-                            if isinstance(meta_value, dict)
-                            else None
-                        )
-                        if message.get("method") == "tools/call" and isinstance(data, dict):
-                            exc = RpcError(-32043, "사용자 승인 대기", data)
-                            hub.approval_error(exc, not supports_form(context, message))
-                            result["result"] = hub.approval_result(
-                                exc.data, bridge.version == "2026-07-28"
-                            )
-                        if message.get("method") == "tasks/get" and isinstance(meta_value, dict):
-                            waiting = meta_value.get("joongi-hub/approval-wait")
-                            if isinstance(waiting, dict) and waiting.get("approval_id"):
-                                exc = RpcError(-32043, "사용자 승인 대기", waiting)
-                                hub.approval_error(exc, True, params.get("taskId"))
-                                meta_value["joongi-hub/approval-wait"] = exc.data
-                    if message.get("method") == "initialize" and result and "result" in result:
-                        bridge.version = result["result"]["protocolVersion"]
-                        context.update(
-                            version=bridge.version,
-                            capabilities=message.get("params", {}).get("capabilities", {}),
-                        )
-                except RpcError as exc:
-                    result = {"jsonrpc": "2.0", "id": message.get("id"), "error": exc.as_dict()}
             else:
-                context["consent_in_host"] = supports_form(context, message)
-                result = hub.rpc(message, context)
-            if (
-                isinstance(message, dict)
-                and isinstance(message.get("params", {}), dict)
-                and supports_form(context, message)
-                and isinstance(result, dict)
-            ):
-                value = result.get("result", {})
-                meta = value.get("_meta", {}) if isinstance(value, dict) else {}
-                pending = meta.get("joongi-hub/approval") if isinstance(meta, dict) else None
-                if (
-                    message.get("method") == "tools/call"
-                    and isinstance(pending, dict)
-                    and not pending.get("deferred")
-                ):
-                    scoped = hub if profile == hub.profile_id else hub.scoped(profile)
-                    accepted, outcome = review(
-                        scoped, pending["approval_id"], channel, parent_id=message.get("id")
-                    )
-                    if accepted:
-                        # The retry must consume this decision, even if the server policy changes.
-                        message["params"].setdefault("_meta", {})["joongi-hub/retryApproval"] = (
-                            pending["approval_id"]
-                        )
-                        channel.deferred.appendleft(
-                            json.dumps(message, ensure_ascii=False, separators=(",", ":")).encode()
-                        )
-                        continue
-                    data = {**pending, "host_consent": outcome}
-                    if outcome in {"changed", "decline", "cancel"}:
-                        data.pop("next_tool", None)
-                        data.pop("arguments", None)
-                        data["instructions"] = (
-                            "승인 요청이 변경되거나 만료되었습니다. "
-                            "실행하지 않았습니다. 여기서 중단하세요."
-                            if outcome == "changed"
-                            else "사용자가 거절하거나 취소했습니다. 다시 요청하지 말고 중단하세요."
-                        )
-                    else:
-                        data["instructions"] = (
-                            "이번 호출은 아직 승인되지 않았습니다. 사용자가 요청하면 "
-                            "hub_approval_request로 승인함을 여세요."
-                        )
-                        data.update(
-                            next_tool="hub_approval_request",
-                            arguments={"approval_id": pending["approval_id"]},
-                        )
-                    result["result"] = hub.approval_result(data, False)
+                result = forms.exchange(hub, context, message, dispatch, channel)
         if result is not None:
             send(result)
         # Do not keep the preceding request/result alive while idle on stdin.
         # Dropping references reduces lifetime; immutable Python data is not zeroized.
-        message = result = line = value = meta = pending = None
-        params = call = tool_args = data = None
+        message = result = line = None
 
 
 def main(argv=None):

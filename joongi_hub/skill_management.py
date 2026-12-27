@@ -11,6 +11,7 @@ import time
 from contextlib import ExitStack
 from pathlib import Path
 
+from joongi_hub import execution
 from joongi_hub.credential_lock import CredentialLock
 from joongi_hub.errors import RpcError
 from joongi_hub.skills import NAME_PATTERN, Skills
@@ -136,12 +137,13 @@ class SkillManager:
         except (InstallError, OSError, ValueError) as exc:
             raise RpcError(-32602, "스킬 설치 상태를 읽을 수 없습니다.") from exc
 
-    def plan(self, operation="install", names=None, agents=None, refresh=False):
+    def plan(self, operation="install", names=None, agents=None, refresh=False, *, session=None):
         if (
             operation not in {"install", "update", "remove", "pin", "unpin"}
             or type(refresh) is not bool
         ):
             raise RpcError(-32602, "지원하지 않는 스킬 작업입니다.")
+        execution.allowed(self.hub.state_dir)
         with self.lock, ExitStack() as stack:
             self._collect_plans()
             directory = None
@@ -250,6 +252,12 @@ class SkillManager:
                                 "pinned": pinned,
                                 "incoming": incoming,
                                 "current": current,
+                                "file_changes": sum(
+                                    (current or {}).get(k) != (incoming or {}).get(k)
+                                    for k in set(current or {}) | set(incoming or {})
+                                )
+                                if operation in {"install", "remove", "update"}
+                                else 0,
                                 "source_digest": digest(
                                     json.dumps(incoming, sort_keys=True).encode()
                                 ),
@@ -259,11 +267,13 @@ class SkillManager:
                     raise RpcError(-32602, "선택한 에이전트에 관리 중인 스킬이 없습니다.")
                 plan = {
                     "id": identity,
+                    "session": session,
                     "scope": self.hub.profile_id,
                     "registration": self.hub.registration,
                     "expires_at": time.time() + 900,
                     "operation": operation,
                     "source": str(origin),
+                    "download": installer.manifest.get("download_base") if refresh else None,
                     "snapshot": str(snapshot),
                     "manifest_digest": digest(installer.original_manifest),
                     "version": version,
@@ -286,7 +296,7 @@ class SkillManager:
         return {
             k: v
             for k, v in plan.items()
-            if k not in {"snapshot", "manifest_digest", "registration"}
+            if k not in {"snapshot", "manifest_digest", "registration", "session"}
         } | {
             "actions": [
                 {k: v for k, v in action.items() if k not in {"incoming", "current", "key"}}
@@ -294,27 +304,43 @@ class SkillManager:
             ]
         }
 
-    def apply(self, identity):
+    def _reviewed(self, identity, session):
         if not isinstance(identity, str) or not re.fullmatch(r"[a-f0-9]{40}", identity):
             raise RpcError(-32602, "설치 계획 ID가 올바르지 않습니다.")
+        self._collect_plans()
+        directory = self.directory / "plans" / identity
+        path = directory / "plan.json"
+        if path.is_symlink() or directory.is_symlink() or not path.is_file():
+            raise RpcError(-32602, "설치 계획을 찾을 수 없습니다.")
+        plan = json.loads(path.read_text(encoding="utf-8"))
+        if (
+            plan.get("id") != identity
+            or plan.get("snapshot") != str(directory / "source")
+            or plan["scope"] != self.hub.profile_id
+            or plan.get("registration") != self.hub.registration
+            or plan.get("session") != session
+            or not plan.get("actions")
+            or plan["expires_at"] < time.time()
+            or plan["status"] != "planned"
+        ):
+            raise RpcError(-32602, "설치 계획의 범위·유효 기간·상태를 확인하세요.")
+        self.hub.ensure_registered()
+        return plan, path
+
+    def review(self, identity, session):
         with self.lock:
-            self._collect_plans()
-            directory = self.directory / "plans" / identity
-            path = directory / "plan.json"
-            if path.is_symlink() or directory.is_symlink() or not path.is_file():
-                raise RpcError(-32602, "설치 계획을 찾을 수 없습니다.")
-            plan = json.loads(path.read_text(encoding="utf-8"))
-            if (
-                plan.get("id") != identity
-                or plan.get("snapshot") != str(directory / "source")
-                or plan["scope"] != self.hub.profile_id
-                or plan.get("registration") != self.hub.registration
-                or not plan.get("actions")
-                or plan["expires_at"] < time.time()
-                or plan["status"] != "planned"
-            ):
-                raise RpcError(-32602, "설치 계획의 범위·유효 기간·상태를 확인하세요.")
-            self.hub.ensure_registered()
+            plan, _ = self._reviewed(identity, session)
+            if any(a["action"] == "blocked" for a in plan["actions"]):
+                raise RpcError(-32602, "보호할 파일이 있어 이 계획을 적용할 수 없습니다.")
+            return self.public(plan), digest(json.dumps(plan, sort_keys=True).encode())
+
+    def apply(self, identity, *, session=None, revision=None):
+        with self.hub.projects.lock, self.lock:
+            execution.allowed(self.hub.state_dir)
+            plan, path = self._reviewed(identity, session)
+            directory = path.parent
+            if session and revision != digest(json.dumps(plan, sort_keys=True).encode()):
+                raise RpcError(-32043, "승인할 때 본 계획이 달라졌습니다. 다시 확인하세요.")
             if (
                 plan["operation"] in {"install", "update"}
                 and not {a["name"] for a in plan["actions"]} <= self._available()
@@ -345,7 +371,9 @@ class SkillManager:
                             plan["operation"] == "install"
                         )
                     if action["action"] in {"install", "update"}:
-                        installer._stage(target, source, "tree")
+                        staged = installer._stage(target, source, "tree")
+                        if staged["files"] != action["incoming"]:
+                            raise RpcError(-32602, "승인한 파일과 적용할 파일이 다릅니다.")
                         pins[key] = pins.get(key, bool(self.hub.project))
                         versions[key] = {
                             "version": plan["version"],
@@ -388,6 +416,7 @@ class SkillManager:
                         (json.dumps(lock, ensure_ascii=False, indent=2) + "\n").encode(),
                         "file",
                     )
+                execution.allowed(self.hub.state_dir)
                 installer._apply(record_source=not installer.manifest.get("source"))
                 plan["status"] = "applied"
                 atomic_json(path, plan)

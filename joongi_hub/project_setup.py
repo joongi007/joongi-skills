@@ -22,6 +22,7 @@ def descriptor():
         "name": TOOL,
         "description": (
             "New project registration, first-run cost preview or first launch only. "
+            "For saved key HTTPS/S3 checks use hub_secret(action=request). "
             "Use hub_workspace_capacity for registered dev "
             "environments, hub_environment for saved commands. "
             "For setup propose once with absolute root. "

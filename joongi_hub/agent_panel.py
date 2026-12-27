@@ -31,6 +31,7 @@ class AgentPanels:
             "settings",
             "secrets",
             "projects",
+            "connections",
         ):
             raise RpcError(-32602, "설정 화면과 모드를 확인하세요.")
         if view != "settings" and mode != "temporary":

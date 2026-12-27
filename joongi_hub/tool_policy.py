@@ -16,6 +16,57 @@ from joongi_hub import execution
 from joongi_hub.errors import RpcError
 from joongi_hub.runtime import process_alive
 
+# Untrusted annotations alone never make a compound operation repeatable.
+MUTATION = re.compile(
+    r"delete|write|send|update|execute|shell|admin|password|credential|secret|token|payment|export"
+    r"|refund|purchase|transfer|checkout|charge|payout|withdraw|booking|cancel|redeem"
+    r"|(?:^|[-_.])(?:pay|buy|sell|order|create|set|replace|publish|remove|insert|edit|add|move"
+    r"|patch|upload|grant|revoke|post|run|invoke|modify|reset|drop|save|apply|share|deploy|approve"
+    r"|import|commit|mutate|forward|submit|dispatch|subscribe|merge|push)(?:$|[-_.])"
+    r"|삭제|결제|이체|환불|구매|전송|발송|송금|수정|취소|등록|실행",
+    re.I,
+)
+
+
+WRITE_QUERY = re.compile(
+    r"\b(?:mutation|insert\s+into|delete\s+from|update\s+\S+\s+set|"
+    r"(?:drop|alter|create|truncate)\s+(?:table|database|schema)|"
+    r"(?:post|delete|patch|put)\s+[/\w]+|execute\s+\w+)\b",
+    re.I,
+)
+
+
+def simple_read(arguments):
+    if isinstance(arguments, str):
+        return not WRITE_QUERY.search(arguments)
+    if isinstance(arguments, list):
+        return all(simple_read(v) for v in arguments)
+    if not isinstance(arguments, dict):
+        return True
+    return all(
+        not MUTATION.search(k)
+        and not re.search(
+            r"action|operation|command|method|mutation|(?<!de)script|(?:^|_)(op|sql|tool|mode|cmd|url)(?:$|_)",
+            k,
+            re.I,
+        )
+        and simple_read(v)
+        for k, v in arguments.items()
+    )
+
+
+def read_schema(schema):
+    if not isinstance(schema, dict):
+        return False
+    properties = schema.get("properties", {})
+    if not isinstance(properties, dict) or not simple_read(dict.fromkeys(properties)):
+        return False
+    return (
+        all(read_schema(value) for value in properties.values())
+        and ("items" not in schema or read_schema(schema["items"]))
+        and not any(k in schema for k in ("oneOf", "anyOf", "allOf", "$ref"))
+    )
+
 
 def validate_policy(value):
     if not isinstance(value, dict) or set(value) - {"allowed_tools", "denied_tools"}:
@@ -130,12 +181,9 @@ class ToolPolicy:
             or not re.search(
                 r"(?:^|[-_.])(get|read|search|list|fetch|lookup)(?:$|[-_.])", name, re.I
             )
-            or re.search(
-                r"delete|write|send|update|execute|shell|admin|password|credential|secret|token|payment|export"
-                r"|(?:^|[-_.])(?:create|set|replace|publish|remove|insert|edit|add|move|patch|upload|grant|revoke|post|run|invoke|modify|reset|drop|save|apply|share|deploy|approve|import)(?:$|[-_.])",
-                name,
-                re.I,
-            )
+            or MUTATION.search(name)
+            or WRITE_QUERY.search(str(tool.get("description", "")))
+            or not read_schema(tool.get("inputSchema", {}))
         ):
             return False
         return bool(
@@ -189,7 +237,7 @@ class ToolPolicy:
         actor=None,
         target=None,
     ):
-        mode = execution.allowed(self.path.parent)
+        execution.allowed(self.path.parent)
         policy = config.get("policy", {})
         name = tool["name"]
         if name in policy.get("denied_tools", []) or "*" in policy.get("denied_tools", []):
@@ -205,11 +253,6 @@ class ToolPolicy:
         # A new MCP session never inherits another session's signed decision.
         session = execution.session(actor)
         scoped = actor is not None
-        permit_legacy = (
-            mode == "auto"
-            and not scoped
-            and not any(v is not None for v in (continuation or {}).values())
-        )
         binding = self.binding(config, tool, auth_epoch)
         payload = {
             "binding": binding,
@@ -225,6 +268,7 @@ class ToolPolicy:
             payload["repeatable"] = bool(
                 session
                 and self.eligible(config, tool)
+                and simple_read(arguments)
                 and not any(v is not None for v in (continuation or {}).values())
             )
         fingerprint = hashlib.sha256(
@@ -245,9 +289,15 @@ class ToolPolicy:
                 allow_nan=False,
             ).encode()
         ).hexdigest()
-        now = time.time()
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            now = time.time()
+            mode = execution.allowed(self.path.parent)
+            permit_legacy = (
+                mode == "auto"
+                and not scoped
+                and not any(v is not None for v in (continuation or {}).values())
+            )
             # Refusals apply to the same arguments across sync and task calls.
             for (encoded,) in db.execute(
                 "SELECT payload FROM approvals WHERE status='denied' AND expires>?", (now,)
@@ -313,8 +363,9 @@ class ToolPolicy:
                 (config["id"], name, binding),
             )
             grant = db.execute(
-                "SELECT scope FROM grants WHERE server=? AND tool=? AND binding=?",
-                (config["id"], name, binding),
+                "SELECT scope FROM grants WHERE server=? AND tool=? AND binding=? "
+                "AND (expires IS NULL OR expires>?)",
+                (config["id"], name, binding, time.time()),
             ).fetchone()
             if (
                 grant
@@ -323,6 +374,7 @@ class ToolPolicy:
                     (grant[0] != "auto" and not scoped)
                     or (
                         self.eligible(config, tool)
+                        and simple_read(arguments)
                         and not any(v is not None for v in (continuation or {}).values())
                     )
                 )
@@ -344,7 +396,11 @@ class ToolPolicy:
                             "to your original approval_id.",
                         },
                     )
-                db.execute("DELETE FROM approvals WHERE id=?", approved)
+                consumed = db.execute(
+                    "DELETE FROM approvals WHERE id=? AND expires>?", (approved[0], time.time())
+                )
+                if not consumed.rowcount:
+                    raise RpcError(-32043, "승인 기한이 지났습니다. 실행하지 않았습니다.")
                 return
             pending = db.execute(
                 "SELECT id FROM approvals WHERE identity=? AND status='pending'", (identity,)
@@ -459,6 +515,8 @@ class ToolPolicy:
             ):
                 raise RpcError(-32043, "승인 요청이 만료되었거나 이미 처리됐습니다.")
             payload = json.loads(row[2])
+            if approve:
+                execution.allowed(self.path.parent)
             if approve and scope in {"session", "exact_hour"}:
                 if (
                     not payload.get("session")
@@ -640,6 +698,8 @@ class ToolPolicy:
             raise RpcError(-32602, "선택한 승인 요청을 확인하세요.")
         with self.db() as db:
             db.execute("BEGIN IMMEDIATE")
+            if approve:
+                execution.allowed(self.path.parent)
             for identity in identities:
                 row = db.execute(
                     "SELECT status,expires,payload FROM approvals WHERE id=?", (identity,)

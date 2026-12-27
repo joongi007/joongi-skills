@@ -682,6 +682,10 @@ def evaluate(case, model, compact=False):
             allowed = {"hub_call" if compact else routing_tool(case)}
             if delegated:
                 allowed.update((delegation_cases.SUBMIT, delegation_cases.LEASE))
+                if case.startswith("host-"):
+                    allowed.update(
+                        ("hub_connect", "hub_skills_plan", "hub_skills_apply", "hub_call")
+                    )
                 if not compact:
                     allowed.update(
                         (delegation_cases.ENV, delegation_cases.CONFIG, delegation_cases.SECRET)

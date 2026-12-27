@@ -201,6 +201,16 @@ class ScopedConsent(unittest.TestCase):
         ):
             self.assertFalse(self.policy.eligible(self.config, {**tool, "name": action}))
 
+    def test_web_auto_reads_reject_compound_calls_and_expired_one_shot(self):
+        read = {**self.tool, "annotations": {"readOnlyHint": True}}
+        self.policy.enable_reads(self.config, [read], [read], "")
+        self.policy.authorize(self.config, read, {"query": "page"})
+        identity = self.pending({"query": "mutation CreateThing { ... }"}, tool=read)
+        self.policy.decide(identity, True)
+        deadline = self.policy.get(identity)["expires_at"]
+        with patch("joongi_hub.tool_policy.time.time", return_value=deadline + 1):
+            self.pending({"query": "mutation CreateThing { ... }"}, tool=read)
+
     def test_untrusted_read_only_hint_does_not_create_auto_consent(self):
         self.pending(tool={**self.tool, "annotations": {"readOnlyHint": True}})
         self.assertEqual(self.policy.grants(), [])

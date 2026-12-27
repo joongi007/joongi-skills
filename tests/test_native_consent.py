@@ -7,9 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from joongi_hub.errors import RpcError
-from joongi_hub.native_consent import StdioChannel, review, supports_form
+from joongi_hub.native_consent import StdioChannel, private_input, review, supports_form
 from joongi_hub.tool_policy import ToolPolicy
 
 
@@ -125,6 +126,47 @@ class NativeConsent(unittest.TestCase):
         channel = StdioChannel(source, send, 4096)
         self.addCleanup(incoming.put, b"")
         self.assertIsNone(channel.ask({}, timeout=1, parent_id=7))
+
+    def test_timeout_and_reinitialize_supersede_queued_accept(self):
+        for reinitialize in (False, True):
+            incoming = queue.Queue()
+            source = SimpleNamespace(readline=lambda size, incoming=incoming: incoming.get())
+
+            def send(request, incoming=incoming, reinitialize=reinitialize):
+                if "id" not in request:
+                    return
+                if reinitialize:
+                    incoming.put(b'{"jsonrpc":"2.0","id":4,"method":"initialize"}\n')
+                incoming.put(
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": request["id"],
+                            "result": {"action": "accept", "content": {"request_0": True}},
+                        }
+                    ).encode()
+                )
+
+            channel = StdioChannel(source, send, 4096)
+            self.addCleanup(incoming.put, b"")
+            if reinitialize:
+                self.assertIsNone(channel.ask({}, timeout=1))
+                self.assertTrue(channel.cancelled)
+                self.assertEqual(json.loads(channel.next())["method"], "initialize")
+            else:
+                with patch("joongi_hub.native_consent.time.monotonic", side_effect=[10, 10, 12]):
+                    self.assertIsNone(channel.ask({}, timeout=1))
+
+    def test_form_excludes_private_query_fragment_and_nested_keys(self):
+        for suffix in (
+            "?token=fixture",
+            "#access_token=demo",
+            "?x=0&api%5Fkey=test",
+            "?code=123",
+            "?X-Amz-Signature=test",
+        ):
+            self.assertTrue(private_input({"nested": ["https://example.org/" + suffix]}))
+        self.assertFalse(private_input({"query": "https://example.org/?topic=weather"}))
 
     def test_raw_pipe_preserves_lines_and_eof_and_enforces_size_limit(self):
         for payload, limit, expected in (
