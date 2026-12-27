@@ -378,6 +378,7 @@ class Environments:
                 item.pop("aliases", None)
                 item.pop("shared", None)
                 item.pop("shared_epoch", None)
+                item.pop("fixed_sources", None)
         if private:
             for name, item in data["presets"].items():
                 item["verified"] = self.verified.get(name) == item["ref"]
@@ -448,6 +449,11 @@ class Environments:
                     k: {
                         "image": next(iter(v["components"].values()))["image"],
                         "backend": v["backend"],
+                        **(
+                            {k: v[k] for k in ("context", "namespace")}
+                            if v["backend"] == "k3s"
+                            else {}
+                        ),
                         "revision": configuration_id(v),
                         "network": v.get("network"),
                         "seconds": v["seconds"],
@@ -475,6 +481,7 @@ class Environments:
             grants.pop(key, None)
             self.drop(key)
 
+        current_presets = None
         for key, row in list(self.requests.items()):
             if (
                 row["epoch"] != state.get("env_epoch", 0)
@@ -484,6 +491,19 @@ class Environments:
             ):
                 invalidate(key)
                 continue
+            if row["status"] == "pending" and row.get("review_ref"):
+                try:
+                    if current_presets is None:
+                        current_presets = self.presets()
+                    item = state.get("environments", {}).get(row["name"])
+                    require(
+                        reviewable(item, current_presets.get(row["name"]))
+                        and item["ref"] == row["review_ref"]
+                        and state["enabled"]
+                    )
+                    check_references(self.vault, state, item)
+                except (RpcError, OSError, ValueError, KeyError):
+                    row["status"] = "superseded"
             if row["status"] != "approved":
                 continue
             if row.get("workspace") and key not in workspace_access.prune(state):
@@ -544,15 +564,15 @@ class Environments:
         for job in jobs:
             job["done"].wait(5)
 
-    def call(self, args, owner, local, command=None):
+    def call(self, args, owner, local, command=None, *, native=False):
         try:
-            return self._call(args, owner, local, command)
+            return self._call(args, owner, local, command, native=native)
         except RpcError:
             raise
         except Exception:
             env.fail("환경 설정과 OS 저장소를 확인하세요. 원문은 출력하지 않습니다.")
 
-    def _call(self, args, owner, local, command, web_ref=None):
+    def _call(self, args, owner, local, command, web_ref=None, *, native=False):
         require(isinstance(args, dict) and args.get("action") in ACTIONS)
         action = args["action"]
         if action == "inspect":
@@ -670,14 +690,18 @@ class Environments:
                     )
                 ):
                     return execution.connection_required()
-                if (
-                    isolated
-                    and not suggested
-                    and not command
-                    and reviewed_app(saved, self.presets().get(name))
-                    and workspace_access.permission(self.vault, state, name, owner, saved["ref"])
+                config = (
+                    self.presets().get(name) if isolated and not suggested and not command else None
+                )
+                reviewed = reviewed_app(saved, config)
+                if reviewed:
+                    try:
+                        check_references(self.vault, state, saved)
+                    except RpcError:
+                        reviewed = False
+                if reviewed and workspace_access.permission(
+                    self.vault, state, name, owner, saved["ref"]
                 ):
-                    check_references(self.vault, state, saved)
                     user_plan = self.inspect(state, owner=owner)["presets"][name]
                     return {
                         "status": "approved",
@@ -691,12 +715,14 @@ class Environments:
                         if (
                             pending["name"] == name
                             and pending["owner"] == owner
-                            and pending["status"] == "pending"
+                            and pending["status"] in ("pending", "denied")
                             and pending.get("project") == execution.binding(self.hub)
                             and pending["epoch"] == state.get("env_epoch", 0)
                             and pending.get("command") == command
                             and pending["bindings"] == suggested
                         ):
+                            if pending["status"] == "denied":
+                                return approval_status("denied")
                             return {
                                 "status": "pending",
                                 "request_id": pending["receipt"],
@@ -734,6 +760,19 @@ class Environments:
                 if self.watcher is None:
                     self.watcher = threading.Thread(target=self.watch, daemon=True)
                     self.watcher.start()
+                if (
+                    native
+                    and execution.session(owner)
+                    and state["enabled"]
+                    and isolated
+                    and not suggested
+                    and not command
+                    and execution.interactive(self.hub)
+                    and reviewed
+                    and reviewable(saved, config)
+                ):
+                    self.requests[key]["review_ref"] = saved["ref"]
+                    return {"status": "pending", "host_review": True, "request_id": receipt}
             elif action == "stop":
                 job = self.jobs.get(name)
                 require(job and (job["owner"] == owner or owner == "web"))
@@ -929,6 +968,75 @@ class Environments:
                     job["finished_at"] = time.monotonic()
                     job["done"].set()
 
+    def review_check(self, receipt, owner, decision=None):
+        """Review a saved, unchanged isolated job, without reading credentials for the form."""
+        key = digest(receipt)
+        with self.lock, self.vault.lock:
+            state = self.vault.state()
+            self.sweep(state)
+            row = self.requests.get(key)
+            require(
+                row
+                and row["owner"] == owner
+                and execution.session(owner)
+                and row["status"] == "pending"
+                and row.get("review_ref")
+                and not row["command"]
+                and not row["bindings"]
+                and state["enabled"]
+                and row["project"] == execution.binding(self.hub)
+                and row["epoch"] == state.get("env_epoch", 0)
+                and (decision == "deny" or execution.interactive(self.hub))
+            )
+            name = row["name"]
+            saved = state.get("environments", {}).get(name)
+            config = self.presets().get(name)
+            require(reviewable(saved, config) and saved["ref"] == row["review_ref"])
+            check_references(self.vault, state, saved)
+            repeatable = execution.settings(self.hub.state_dir)["mode"] == "auto"
+            if decision is None:
+                unit = next(iter(config["components"].values()))
+                target = "Compose · 네트워크 차단"
+                if config["backend"] == "k3s":
+                    target = (
+                        f"k3s · {config['context']}/{config['namespace']} · NetworkPolicy 적용 필요"
+                    )
+                return {
+                    "title": "저장한 키를 격리 작업에 연결",
+                    "details": {
+                        "요청한 세션": execution.session(owner)[:12],
+                        "대상": f"{name} · {target}",
+                        "이미지": unit["image"],
+                        "파일과 출처 (/run/secrets)": saved["fixed_sources"],
+                        "한도": (
+                            f"{unit['cpu_millicores']}m CPU · {unit['memory_mib']} MiB · "
+                            f"{config['seconds']}초"
+                        ),
+                        "권한": "작업이 키를 읽습니다. 실행은 별도입니다.",
+                        "비용": "로컬 리소스 사용 · 외부 비용 미확인",
+                    },
+                    "repeatable": repeatable,
+                }
+            require(decision in ("deny", "once") or decision == "session" and repeatable)
+            self.manage(
+                {
+                    "profile": self.hub.profile_id,
+                    "preset": name,
+                    "id": key,
+                    "ref": saved["ref"],
+                    "action": "deny" if decision == "deny" else "allow",
+                    "lifetime": decision,
+                    "max_uses": 20,
+                }
+            )
+            if decision == "deny":
+                return approval_status("denied")
+            return {
+                **self.call({"action": "status", "request_id": receipt}, owner, False),
+                "request_id": receipt,
+                "preset": name,
+            }
+
     def manage(self, body):
         require(self.root and body.get("profile") == self.hub.profile_id)
         action = body.get("action")
@@ -1012,6 +1120,11 @@ class Environments:
                     elif action == "allow":
                         require(row and (not row["command"] or plan["command"] == row["command"]))
                         require(not row["bindings"])
+                        require(row.get("review_ref", old["ref"]) == old["ref"])
+                        if row.get("review_ref"):
+                            require(
+                                fixed_sources(plan["links"], plan["values"]) == old["fixed_sources"]
+                            )
                         check_references(self.vault, state, references(plan["links"]))
                         if plan["mode"] in workspace_access.BACKENDS:
                             require(
@@ -1128,7 +1241,10 @@ class Environments:
                     "ref": ref,
                     "variables": list(maps),
                     **(
-                        {"workspace_revision": configuration_id(binding)}
+                        {
+                            "workspace_revision": configuration_id(binding),
+                            "fixed_sources": fixed_sources(links, values),
+                        }
                         if mode in workspace_access.BACKENDS
                         else {}
                     ),
@@ -1152,6 +1268,32 @@ class Environments:
 
 def configuration_id(preset):
     return hashlib.sha256(json.dumps(preset, sort_keys=True).encode()).hexdigest()
+
+
+def fixed_sources(links, values):
+    # Store only labels. A mutable dotenv source always needs the full owner review.
+    if any(link.get("scope") == "dotenv" or link.get("fallback") for link in links.values()):
+        return {}
+    return {
+        **dict.fromkeys(values, "저장된 값"),
+        **{
+            var: f"{link.get('scope', 'project')}/{link['alias']}/{link['field']}"
+            for var, link in links.items()
+        },
+    }
+
+
+def reviewable(item, config):
+    if not (
+        reviewed_app(item, config)
+        and item.get("auto")
+        and item.get("fixed_sources")
+        and item["mode"] == config["backend"]
+        and config["kind"] == "job"
+    ):
+        return False
+    unit = next(iter(config["components"].values()))
+    return not unit.get("command") and not unit.get("environment")
 
 
 def reviewed_app(item, config):

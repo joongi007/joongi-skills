@@ -367,7 +367,7 @@ class Handler(BaseHTTPRequestHandler):
             elif path == "/api/v1/permissions":
                 self.send_data(200, hub.tool_policy.grants())
             elif path == "/api/v1/approvals":
-                self.send_data(200, hub.tool_policy.list())
+                self.send_data(200, hub.owner_reviews.list() + hub.tool_policy.list())
             elif path == "/api/v1/projects":
                 with self.server.hub.projects.lock:
                     records = [
@@ -612,13 +612,10 @@ class Handler(BaseHTTPRequestHandler):
             elif self.path.startswith("/api/v1/approvals/"):
                 if set(body) - {"approve", "scope"} or type(body.get("approve")) is not bool:
                     raise RpcError(-32602, "승인 여부를 지정하세요.")
+                identity = self.path.removeprefix("/api/v1/approvals/")
+                inbox = hub.owner_reviews if identity.startswith("local-") else hub.tool_policy
                 self.send_data(
-                    200,
-                    hub.tool_policy.decide(
-                        self.path.removeprefix("/api/v1/approvals/"),
-                        body["approve"],
-                        body.get("scope", "once"),
-                    ),
+                    200, inbox.decide(identity, body["approve"], body.get("scope", "once"))
                 )
             elif self.path == "/api/v1/permissions/auto":
                 if (

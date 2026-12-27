@@ -28,6 +28,7 @@ try {
     panelPage = params.get('panel_page') || panelPage;
     activeProfile = params.get('profile') || 'global';
     if (params.get('view') === 'secrets') currentView = 'secrets';
+    if (params.get('view') === 'connections') currentView = 'connections';
     if (params.get('view') === 'settings') currentView = 'settings';
     if (params.get('view') === 'projects') {
       currentView = 'projects';
@@ -1957,6 +1958,11 @@ async function refreshApprovalPanel() {
     currentView !== 'connections'
   )
     return;
+  if (
+    JSON.stringify(state.approvals) === JSON.stringify(approvals) &&
+    JSON.stringify(state.permissions) === JSON.stringify(permissions)
+  )
+    return;
   state.approvals = approvals;
   state.permissions = permissions;
   placeApprovals();
@@ -1972,6 +1978,49 @@ function placeApprovals() {
   target.hidden = false;
   target.replaceChildren(approvalPanel());
 }
+function changeReview(row) {
+  const decide = (approve) =>
+    run(async () => {
+      const result = await api('/api/v1/approvals/' + encodeURIComponent(row.id), {
+        method: 'POST',
+        body: JSON.stringify({ approve }),
+      });
+      await load();
+      showNotice(
+        result.status === 'registered'
+          ? '서버를 등록했습니다. 로그인과 도구 실행은 별도로 요청하세요.'
+          : result.status === 'applied'
+            ? '스킬 변경을 적용했습니다.'
+            : '요청을 거절했습니다.',
+      );
+    });
+  return el(
+    'section',
+    { class: 'form-panel' },
+    el('h3', {}, row.tool + ' · ' + row.server),
+    el(
+      'p',
+      { class: 'muted' },
+      new Date(row.expires_at * 1000).toLocaleTimeString('ko-KR') + '까지 검토할 수 있습니다.',
+    ),
+    ...Object.entries(row.arguments).map(([label, value]) =>
+      el(
+        'div',
+        {},
+        el('strong', {}, label),
+        ...(Array.isArray(value) ? value : [value]).map((line) =>
+          el('p', { class: 'review-detail' }, String(line)),
+        ),
+      ),
+    ),
+    el(
+      'div',
+      { class: 'form-actions' },
+      button('거절', () => decide(false), 'quiet small'),
+      button('승인하고 적용', () => decide(true), 'primary small'),
+    ),
+  );
+}
 function approvalPanel() {
   const rows = state.approvals || [];
   const grants = state.permissions || [];
@@ -1986,41 +2035,49 @@ function approvalPanel() {
       ? el(
           'p',
           {},
-          '서버·도구·인수를 확인하세요. 에이전트의 반복 조회는 같은 세션과 인수에만 적용합니다. 작업 ID가 있으면 승인 후 자동으로 이어집니다.',
+          '승인하면 표시된 변경만 적용합니다. 반복 조회는 같은 세션과 인수에만 허용됩니다.',
         )
       : null,
     button('승인 요청 새로고침', () => run(refreshApprovalPanel), 'small'),
     ...(rows.length
       ? rows.map((row) =>
-          el(
-            'section',
-            { class: 'form-panel' },
-            el('h3', {}, `${row.server} · ${row.tool}`),
-            el(
-              'p',
-              {},
-              row.status === 'approved'
-                ? row.task_id
-                  ? '승인됨 · 기존 작업이 계속됩니다.'
-                  : '승인됨 · 직접 실행했다면 같은 인수로 한 번만 다시 실행하세요. 에이전트가 요청했다면 원래 대화에서 확인하세요.'
-                : '검토 대기 · 5분 후 만료',
-            ),
-            el(
-              'details',
-              {},
-              el('summary', {}, '실행할 인수와 이어가기 입력'),
-              el(
-                'pre',
-                {},
-                JSON.stringify(
-                  { arguments: row.arguments, continuation: row.continuation },
-                  null,
-                  2,
+          row.managed
+            ? changeReview(row)
+            : el(
+                'section',
+                { class: 'form-panel' },
+                el('h3', {}, `${row.server} · ${row.tool}`),
+                el(
+                  'p',
+                  { class: 'review-detail' },
+                  (row.review?.endpoint || row.review?.transport || '연결 정보 없음') +
+                    ' · 서비스 요금 확인 필요',
                 ),
+                el(
+                  'p',
+                  {},
+                  row.status === 'approved'
+                    ? row.task_id
+                      ? '승인됨 · 기존 작업이 계속됩니다.'
+                      : '승인됨 · 직접 실행했다면 같은 인수로 한 번만 다시 실행하세요. 에이전트가 요청했다면 원래 대화에서 확인하세요.'
+                    : '검토 대기 · 5분 후 만료',
+                ),
+                el(
+                  'details',
+                  {},
+                  el('summary', {}, '실행할 인수와 이어가기 입력'),
+                  el(
+                    'pre',
+                    {},
+                    JSON.stringify(
+                      { arguments: row.arguments, continuation: row.continuation },
+                      null,
+                      2,
+                    ),
+                  ),
+                ),
+                row.status === 'pending' ? approvalControls(row) : null,
               ),
-            ),
-            row.status === 'pending' ? approvalControls(row) : null,
-          ),
         )
       : [
           el(

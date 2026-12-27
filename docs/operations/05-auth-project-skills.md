@@ -2,6 +2,12 @@
 
 문서 ID: OPS-AUTH-PROJECTS · 요구사항: REQ-REGISTRY, REQ-SKILL, REQ-INSTALL
 
+## 새 MCP 등록 제안
+
+`hub_connect`에 `{"server":"docs","url":"https://example.org/mcp","auth":"oauth"}`처럼 실제 공개 HTTPS 주소를 지정한다. 등록할 때는 새 서버 ID만 허용한다. 인증 방식은 `none`, `oauth`, `bearer`, `api_key`, `basic` 중 하나다. 포트는 443만 지원한다. 쿼리, 프래그먼트, 비밀값, 실행 명령이나 환경변수를 넣지 않는다.
+
+소유자가 승인하면 주소를 검사하고 연결 정보만 저장한다. 등록된 공개 서버의 DNS 주소는 실제 접속 때도 검사한다. `pending`이면 같은 세션에서 `hub_approval_status`로 확인한다. 등록과 스킬 변경은 같은 프로세스의 **MCP 연결 → 도구 호출 승인**에서 검토할 수도 있다. `registered` 이후 실제 연결을 원할 때만 `{"server":"docs"}`로 별도 호출한다. 로그인은 다음 절을 따른다.
+
 ## 연결한 MCP에 로그인하기
 
 Hub는 단일 사용자 loopback 서비스다. Hub 자체에 Keycloak이나 사용자 로그인을 추가하지 않았다.
@@ -139,7 +145,8 @@ native 사본은 설치 계획 또는 `--exclude-category` 선택으로 별도�
 
 스킬 라이브러리의 **설치 관리**에서 작업·스킬·에이전트를 고르고 **변경 계획 보기**를 누른다.
 대상 경로와 보호할 파일을 확인한 다음 **이 계획 적용**을 누른다. MCP에서도
-`hub_skills_status`, `hub_skills_plan`, `hub_skills_apply`로 같은 기능을 사용한다.
+`hub_skills_status`로 설치 상태를 확인한다. `hub_skills_plan`에는 `{"names":["usual-korean"],"agents":["codex"]}`처럼 대상 두 종류를 명시한다. 현재 연결 범위를 사용하며 경로를 인수로 받지 않는다.
+계획의 대상과 출처가 맞으면 같은 세션에서 반환된 `arguments`를 `hub_skills_apply`에 한 번 보낸다. 계획은 15분, 변경 제안은 최대 5분간 유효하다. 사용자가 승인하면 파일 상태를 다시 확인한 뒤 해당 계획을 적용한다. `pending`이면 `hub_approval_status`로 확인하고 `applied` 뒤에는 다시 제출하지 않는다.
 MCP의 상태 조회는 절대 경로를 반환하지 않는다. 실제 출처·대상 경로는 로컬 관리 화면에서 확인한다.
 파일을 변경하는 계획은 적용 대상을 검토할 수 있도록 경로를 표시한다.
 `hub_auth_status`는 비밀 값 없이 현재 범위의 인증 상태를 반환한다. OAuth 로그인은 위의 에이전트 시작 흐름도 지원하며, 수동 비밀 입력은 로컬 UI에서 한다.
@@ -202,8 +209,7 @@ MCP 인자만으로 공용 배포 출처가 되지 않는다. 에이전트의 �
 ## 도구 실행 승인
 
 에이전트가 연결된 MCP의 도구를 호출할 때는 현재 연결에 유효한 승인을 확인한다. 인증이 없는 로컬 도구도 확인 대상이다. **자리 비움**에서는 새 승인 창을 자동으로 열지 않는다.
-2025-11-25 form elicitation을 협상한 호스트에서는 앱 안의 입력 폼으로 이번 호출을 선택한다.
-그 밖의 환경은 브라우저 승인함을 사용한다. [호스트별 조건](12-3d-and-host-consent.md#gui-앱-안에서-호출-선택). 같은 사용자·프로젝트 상태 경로의 요청은 stdio 프로세스가 달라도 승인함 하나에
+로컬 stdio와 브리지에서는 2025-11-25 또는 2026-07-28 폼으로 선택한다. 지원하지 않는 연결에서는 웹 승인함을 사용한다. [호스트별 조건](12-3d-and-host-consent.md#gui-앱-안에서-호출-선택). 같은 사용자·프로젝트 상태 경로의 요청은 stdio 프로세스가 달라도 승인함 하나에
 모이며 MCP별로 구분한다. 새 요청은 목록에 자동으로 추가하고 별도 창을 열지 않는다.
 관리 웹을 미리 켤 필요는 없다. Windows·WSL에서는 Windows 기본 브라우저를,
 macOS·Linux에서는 OS의 기본 브라우저 연결을 사용한다. 에이전트가 실행되는 컴퓨터에 창이 열린다.
@@ -317,9 +323,11 @@ Hub의 전체 환경변수를 자식 MCP에 복사하지 않는다. PATH·홈·�
 프로필별 선택 기능이다. [사용 절차와 지원 대상](../../site/docs/secrets.md)을 확인한다. 서버 인증 설정과 독립적이며 기존 MCP 인증 정보를 가져오지 않는다.
 
 1. `hub_secret(action="list")`로 범위와 별칭을 조회한다. 꺼진 경우 items는 null이다. 등록 여부를 추측하지 않는다. compact에서는 hub_search로 hub_secret을 찾고 hub_get_item으로 스키마를 확인한 뒤 hub_call로 호출한다.
-2. 사용자 요청이 있을 때만 `request`에 alias, kind를 보낸다. 사용자가 지정한 mode와 target, 검사 권한 lifetime(once/hour/session), 키 만료 expires_at(Unix 초), 프로젝트 변수 env와 preset을 제안할 수 있다. URL은 공식 조회 경로를 확인한 뒤 사용한다. 비밀 값은 URL을 포함한 어떤 인자에도 넣지 않는다. 새 입력·사용·장기 보관은 소유자가 관리 화면에서 결정한다. enable, disable, revoke도 제안만 가능하며 revoke에는 alias가 필요하다.
+2. 사용자 요청이 있을 때만 `request`에 alias, kind를 보낸다. 사용자가 지정한 mode와 target, 검사 권한 lifetime(once/hour/session), 키 만료 expires_at(Unix 초), 프로젝트 변수 env와 preset을 제안할 수 있다. URL은 공식 조회 경로를 확인한 뒤 사용한다. 비밀 값은 URL을 포함한 어떤 인자에도 넣지 않는다. 새 입력과 장기 보관은 관리 화면에서 결정한다. 저장된 키를 지정된 대상으로 사용하는 단건 확인은 앱에서 승인할 수 있다. enable, disable, revoke도 제안만 가능하며 revoke에는 alias가 필요하다.
 3. 같은 연결에서 `request_id`로 `status`를 확인한다. `pending`은 최대 10분이다. 승인된 검사는 `use`에 검사별 `operation_id`(영문·숫자·밑줄·하이픈 8~64자)를 보낸다. 반복 권한에는 필수다. 같은 검사의 결과를 다시 확인하려면 같은 ID를 보내며 남은 권한은 `release`로 반납한다. `unknown` 또는 `unavailable`이면 새 ID로 재실행하지 않는다. 요청 ID는 출력·공유·기록하지 않는다.
-4. stdio와 자동 등록한 혼합·HTTP 브리지의 비밀·프로젝트 환경 요청은 로컬 연결 프로세스의 임시 패널에서 승인한다. 소유자가 다시 열어 달라고 하면 같은 연결에서 `hub_open_settings({"view":"secrets"})`를 사용한다. 상시 웹이나 다른 세션에서는 대기 중인 요청을 승인할 수 없다. 브라우저가 열리지 않아도 MCP로 관리 URL이나 토큰을 반환하지 않는다. 클라이언트가 주소와 인증 헤더로 직접 연결한 HTTP 요청은 해당 Hub의 관리 화면에서 승인한다.
+4. stdio와 자동 등록한 혼합·HTTP 브리지의 비밀·프로젝트 환경 요청은 앱에서 확인하거나 같은 로컬 연결 프로세스의 임시 패널에서 승인한다. 소유자가 다시 열어 달라고 하면 같은 연결에서 `hub_open_settings({"view":"secrets"})`를 사용한다. 상시 웹이나 다른 세션에서는 대기 중인 요청을 승인할 수 없다. 브라우저가 열리지 않아도 MCP로 관리 URL이나 토큰을 반환하지 않는다. 클라이언트가 주소와 인증 헤더로 직접 연결한 HTTP 요청은 해당 Hub의 관리 화면에서 승인한다.
+
+저장한 공용 키로 고정된 HTTPS 조회나 S3 접근을 확인하려면 세션이 있는 프로젝트 연결에서 `{"action":"request","kind":"api_key","alias":"billing","scope":"global","lifetime":"once"}`를 보낸다. 공용과 프로젝트 양쪽에서 비밀 관리를 켜야 한다. `scope`를 생략하면 현재 범위만 확인한다. 원문 전달의 `purpose`, `field`를 붙이지 않는다. 승인 응답에 `arguments`가 있으면 그대로 한 번 사용한다. 키 값과 응답 본문은 반환하지 않는다. 공용 키를 실행 환경에 연결하는 권한은 별도다.
 
 프로젝트 전용 등록은 `{"action":"request","alias":"billing","kind":"api_key","mode":"project","env":{"BILLING_KEY":"key"},"preset":"dev"}`로 요청한다. target과 lifetime은 생략한다. stored이면 use를 호출하지 않는다. conflict이면 기존 대상이 다르므로 사용자에게 확인하고 중지한다. 같은 stdio 세션에서 중복 요청은 대기 중인 요청 ID를 재사용한다.
 
@@ -371,6 +379,7 @@ Hub의 전체 환경변수를 자식 MCP에 복사하지 않는다. PATH·홈·�
 
 - 프로젝트에 연결한 뒤 `hub_environment(action="inspect")`를 한 번 호출한다. 꺼져 있으면 파일을 읽지 않는다. 별칭 조회는 hub_secret, 외부 서비스 로그인은 hub_auth_start를 사용한다.
 - 프로젝트 키 연결에는 `prepare`와 `preset`을 보낸다. 기본 이름은 dev다. `pending`이면 다시 요청하지 않는다. 세션형 연결에서 승인 상태를 확인할 때는 `action=status`와 `request_id`만 보낸다. 구성 이름을 추가한다면 일치해야 한다. 무상태 HTTP에서는 호스트 승인 상태를 조회할 때 `preset`도 보낸다. 격리 앱은 세션을 식별할 수 있는 연결에서만 승인을 요청할 수 있다.
+- **변경 없는 격리 작업**은 저장한 키의 버전과 출처, 등록 당시 이미지와 구성이 일치하는 Compose·k3s 작업만 앱에서 확인한다. 저장할 때 고정된 출처가 기록된 단일 작업, 이미지 digest와 기본 명령, 외부 통신 제한이 필요하다. k3s에서는 클러스터의 NetworkPolicy도 확인한다. 사용자 명령, 가변 .env, 바인딩 변경, 호스트 경로 마운트, GPU·포트·외부 연결 등은 이 경로에 포함하지 않는다. 작업은 `/run/secrets`의 키 파일을 읽을 수 있다. 실제 실행 요청이 있어야 `hub_workspace_submit`으로 제출한다.
 - **호스트 프로그램**은 실행마다 직접 승인한다. 실행 요청을 받은 경우에만 같은 구성 이름과 승인 ID로 `run`을 한 번 호출한다. 실행 가능한 시간은 `prepare`를 요청한 시점부터 10분이다. 실행 후에는 `request_id`를 빼고 `preset`으로 `status`와 `stop`을 호출한다. 무상태 HTTP에서는 실행 응답의 `control`도 필요하다. 소진한 승인 ID는 `unavailable`이다.
 - **Compose와 k3s의 고정 앱**은 [실행 작업](18-local-workspaces.md)으로 제출한다. 같은 연결의 반복 허용이 남았으면 `permit` 없이 제출한다. 특정 요청을 승인받았다면 그 승인 ID가 `permit`이다. `run`은 호출하지 않는다. 같은 세션에서 변수 변경을 새로 요청하면 남은 실행 횟수와 미실행 승인을 무효화한다. 이미 실행 중인 작업은 원래 만료·철회 조건을 유지하되 설정을 교체하면 중지한다. 한 번 허용은 최장 10분, 1시간·세션 허용은 각각 최장 1시간·8시간에 1~100회다. 구성, 계정, 프로젝트 등록, 키 버전과 남은 기간을 다시 확인한다.
 - prepare의 선택 인자 bindings는 변수 이름에 입력 방식만 제안한다. 예를 들어 `{"BILLING_KEY":"hub://project/billing/key","DB_PASSWORD":"input"}`은 기존 키와 새 입력란을 미리 선택한다. 명령, 키 원문, 파일 경로는 MCP로 지정하지 않는다. 관리 화면의 GET /api/v1/environment와 POST /api/v1/environment는 소유자 전용이다. [전달 방식과 제약](../../site/docs/secrets.md)을 확인한다.

@@ -49,6 +49,7 @@ def export_connections(registry):
                 "url": server["url"],
                 "auth": auth,
                 "protocol_version": server.get("protocol_version", "auto"),
+                **({"public_only": True} if server.get("public_only") else {}),
             }
         )
     return {"file": {"schema": 1, "servers": entries}, "omitted": omitted}
@@ -67,7 +68,10 @@ def import_connections(body):
     records = []
     identities = set()
     for row in rows:
-        if not isinstance(row, dict) or set(row) != ENTRY_FIELDS:
+        if not isinstance(row, dict) or (
+            set(row) != ENTRY_FIELDS
+            and (set(row) != ENTRY_FIELDS | {"public_only"} or row["public_only"] is not True)
+        ):
             raise RpcError(-32602, "연결 파일의 등록 항목 형식을 확인하세요.")
         identity, name = row["id"], row["name"]
         if (

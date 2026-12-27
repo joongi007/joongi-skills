@@ -31,6 +31,19 @@ DURATIONS = {"once": 600, "session": 28800, "hour": 3600}
 LABEL = {"type": "string", "pattern": "^[a-z][a-z0-9_-]{0,39}$"}
 
 
+USE_HINT = (
+    "요청한 검사를 실행할 때만 hub_secret에 아래 arguments 3개를 그대로 보내세요. "
+    "Copy both IDs exactly. No other fields. Reuse the same IDs on retry."
+)
+
+
+def check_arguments(row):
+    """Repeat previews of the same unused approval must give the same operation ID."""
+    if not row.get("suggested") or row["suggested"] in row.get("attempts", {}):
+        row["suggested"] = "check-" + secrets.token_hex(8)
+    return {"action": "use", "request_id": row["receipt"], "operation_id": row["suggested"]}
+
+
 SUGGESTIONS = {
     "mode": {"type": "string", "enum": ["https", "aws", "docker", "project", "store"]},
     "target": {
@@ -87,7 +100,11 @@ def matches(proposal, saved):
 def descriptor():
     return {
         "name": TOOL,
-        "description": 'All keys in ONE call: {"action":"list"}. No other fields. '
+        "description": "저장된 키로 HTTPS 또는 S3 접근 확인은 바로 action=request, alias, kind. "
+        '프로젝트에서 공용 API 키로 확인할 때는 {"action":"request","alias":"…",'
+        '"kind":"api_key","scope":"global"} only. Skip list and project setup. '
+        "Use operation_id only with action=use after approval. Copy returned arguments. "
+        'Inventory only: {"action":"list"} lists the CURRENT profile only. '
         "원문을 에이전트에 직접 전달하는 승인 요청은 action=handoff만 사용. "
         "ONLY for explicit agent plaintext delivery: handoff(alias,kind,field,purpose) for a "
         "fresh manual entry. For api_key use field=key. No lifetime, target or mode. "
@@ -98,10 +115,10 @@ def descriptor():
         "For storage without a check use mode=store. Bind a global key via hub_environment. "
         "For env only: mode=project + env. Omit target and lifetime. Skip use. "
         "Do not ask for or send values. Poll status with request_id. "
-        "Use runs only the approved check, release ends a grant. "
+        "Release ends a grant. "
         "키 만료·교체 예약 조회: list. Owner manages rotation in 비밀 관리. "
         "Enable/disable/revoke require owner review. Auto reuses a bounded check for the same "
-        "account and session. Supply a unique operation_id per check and reuse it on retry. "
+        "account and session. Reuse the operation_id of the same use on retry. "
         "On hold finish independent tasks. Never bypass with shell. No vault export.",
         "inputSchema": {
             "type": "object",
@@ -111,16 +128,30 @@ def descriptor():
                 "action": {
                     "type": "string",
                     "enum": ACTIONS,
-                    "description": "request = app or storage only. Explicit agent plaintext "
-                    "approval = handoff (alias, kind, field, purpose).",
+                    "description": "request = saved access check, app use or storage. "
+                    "Explicit agent plaintext approval = handoff (alias, kind, field, purpose).",
                 },
                 "alias": LABEL,
-                "purpose": {"type": "string", "minLength": 4, "maxLength": 160},
+                "scope": {
+                    "const": "global",
+                    "type": "string",
+                    "description": "Project use of a saved global HTTPS or AWS check only.",
+                },
+                "purpose": {
+                    "type": "string",
+                    "minLength": 4,
+                    "maxLength": 160,
+                    "description": "Only for handoff. Never include in request.",
+                },
                 "field": {
                     "type": "string",
                     "enum": sorted({f for fs in FIELDS.values() for f in fs}),
                 },
-                "operation_id": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{8,64}$"},
+                "operation_id": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9_-]{8,64}$",
+                    "description": "Only for use after approval. Omit on request.",
+                },
                 "kind": {"type": "string", "enum": list(FIELDS)},
                 **SUGGESTIONS,
                 "request_id": {"type": "string", "description": "Opaque receipt from this session"},
@@ -243,15 +274,44 @@ class SecretManager:
                 state["retired"] = pending
         return len(state.get("retired", []))
 
-    def commit(self, state, action, alias="", *, retire=()):
+    def commit(self, state, action, alias="", *, retire=(), grant=None):
         if retire:
             state.setdefault("retired", []).extend(item["ref"] for item in retire)
-        state["history"] = (
-            state["history"] + [{"event": action, "alias": alias, "time": int(time.time())}]
-        )[-60:]
+        event = {"event": action, "alias": alias, "time": int(time.time())}
+        if grant:
+            event["source"] = (
+                "global" if grant.get("scope") == "global" or not self.hub.project else "project"
+            )
+            if "once" in grant:
+                event["lifetime"] = grant.get("lifetime", "once" if grant["once"] else "session")
+        state["history"] = (state["history"] + [event])[-60:]
         atomic_json(self.path, state)
         if retire:
             self.cleanup_retired(state)
+
+    def record_check(self, grant, outcome):
+        # Never retry an external operation because the local audit write failed.
+        try:
+            with self.lock:
+                self.commit(self.state(), "check_" + outcome, grant["alias"], grant=grant)
+        except (OSError, RpcError, ValueError):
+            pass
+
+    def _origin(self, state, row):
+        if row.get("scope") != "global":
+            return state
+        require(self.hub.project and state["enabled"])
+        source = self.hub.root_hub.secret_manager
+        common = source.state()
+        require(
+            common["enabled"]
+            and not source.stopped.is_set()
+            and ("source_epoch" not in row or common.get("env_epoch", 0) == row["source_epoch"])
+        )
+        return common
+
+    def _saved(self, state, row):
+        return self._origin(state, row)["saved"].get(row.get("alias"))
 
     def sweep(self, state):
         now = time.time()
@@ -259,6 +319,15 @@ class SecretManager:
             if lease["expires"] <= now:
                 del state["leases"][key]
         for key, row in list(self.pending.items()):
+            if row.get("scope") == "global":
+                try:
+                    shared = self._saved(state, row)
+                except RpcError:
+                    shared = None
+                if not usable(shared) or row["version"] != shared["ref"]:
+                    state["leases"].pop(key, None)
+                    self.pending.pop(key, None)
+                    continue
             if (
                 row.get("epoch") != state.get("env_epoch", 0)
                 or "project" in row
@@ -277,7 +346,7 @@ class SecretManager:
             ):
                 self.pending.pop(key)
             elif row["status"] == "pending" and row["action"] in ("request", "revoke"):
-                saved = state["saved"].get(row["alias"])
+                saved = self._saved(state, row)
                 if row["version"] != (saved["ref"] if saved else None) or (
                     not saved and row.get("absence") != absence(state, row["alias"])
                 ):
@@ -330,7 +399,7 @@ class SecretManager:
             except Exception:
                 pass
 
-    def call(self, args, owner, local):
+    def call(self, args, owner, local, *, native=False):
         require(not self.stopped.is_set() and isinstance(args, dict))
         action = args.get("action")
         require(action in ACTIONS)
@@ -358,6 +427,15 @@ class SecretManager:
                 and re.fullmatch(r"[a-zA-Z0-9_-]{8,64}", args["operation_id"])
             )
         if action == "request":
+            if "scope" in args:
+                require(
+                    self.hub.project
+                    and args["scope"] == "global"
+                    and execution.session(owner)
+                    and not set(args)
+                    - {"action", "alias", "kind", "scope", "mode", "target", "lifetime"}
+                )
+                expected.add("scope")
             expected.add("kind")
             expected.update(SUGGESTIONS.keys() & args.keys())
             require(isinstance(args.get("kind"), str) and args["kind"] in FIELDS)
@@ -412,7 +490,8 @@ class SecretManager:
                     "next": (
                         "비밀 관리 꺼짐. 모든 키 등록 여부 확인 불가. 목록 조회는 여기서 끝. "
                         if not enabled
-                        else "Report only requested matches. expired=true means expired, "
+                        else "Current profile only. Shared keys are not listed in projects. "
+                        "Report only requested matches. expired=true means expired, "
                         "next_rotation means scheduled. Times are Unix seconds. "
                     )
                     + "If the user requested input, call hub_secret action=request NOW "
@@ -422,7 +501,10 @@ class SecretManager:
                     "Project omits target and lifetime. Stop at pending. No chat secrets.",
                 }
             if opening:
-                saved = state["saved"].get(args.get("alias"))
+                origin = self._origin(state, args)
+                saved = origin["saved"].get(args.get("alias"))
+                if "scope" in args:
+                    require(saved and saved["mode"] in ("https", "aws"))
                 if action == "handoff" and not enabled:
                     raise RpcError(
                         -32043, "같은 범위에서 소유자가 비밀 관리를 켠 뒤 별도 전달을 요청하세요."
@@ -455,17 +537,32 @@ class SecretManager:
                     and saved
                     and enabled
                     and execution.session(owner)
-                    and (execution.settings(self.hub.state_dir)["mode"] in ("auto", "away"))
+                    and (current_mode := execution.settings(self.hub.state_dir)["mode"]) != "paused"
                 ):
                     for key, pending in reversed(list(self.pending.items())):
-                        if pending["owner"] != owner or pending.get("alias") != args["alias"]:
+                        if (
+                            pending["owner"] != owner
+                            or pending.get("alias") != args["alias"]
+                            or pending.get("scope") != args.get("scope")
+                        ):
                             continue
                         if pending["status"] in ("denied", "pending"):
                             break
                         grant = state["leases"].get(key)
                         if (
                             grant
-                            and not grant["once"]
+                            and (
+                                grant["once"]
+                                or (
+                                    current_mode in ("auto", "away")
+                                    and args.get("lifetime") != "once"
+                                    and (
+                                        "lifetime" not in args
+                                        or grant["expires"]
+                                        <= time.time() + DURATIONS[args["lifetime"]]
+                                    )
+                                )
+                            )
                             and pending["status"] == "approved"
                             and pending["version"] == saved["ref"]
                             and grant.get("remaining")
@@ -476,8 +573,9 @@ class SecretManager:
                                 "request_id": pending["receipt"],
                                 "expires": grant["expires"],
                                 "remaining": grant["remaining"],
-                                "next": "Use only for the requested check."
-                                " Reuse operation_id on retry.",
+                                "next": USE_HINT,
+                                "next_tool": TOOL,
+                                "arguments": check_arguments(pending),
                             }
                 if execution.session(owner) and action in ("request", "handoff"):
                     for pending in self.pending.values():
@@ -486,16 +584,27 @@ class SecretManager:
                             and pending.get("project") == execution.binding(self.hub)
                             and pending.get("epoch") == state.get("env_epoch", 0)
                             and (
-                                pending["status"] == "pending"
+                                pending["status"] in ("pending", "denied")
                                 or action == "handoff"
                                 and pending["status"] == "approved"
                             )
-                            and pending.get("proposal") == args
+                            and (
+                                pending.get("proposal") == args
+                                or (
+                                    action == pending["action"] == "request"
+                                    and saved
+                                    and pending.get("alias") == args["alias"]
+                                    and pending.get("scope") == args.get("scope")
+                                    and pending.get("kind") == args["kind"]
+                                )
+                            )
                             and (
                                 action == "handoff"
                                 or pending.get("version") == (saved["ref"] if saved else None)
                             )
                         ):
+                            if pending["status"] == "denied":
+                                return {"status": "denied", "instructions": "Stop. Do not retry."}
                             if pending["status"] == "approved":
                                 if hold := execution.held_approval(self.hub.state_dir):
                                     return hold
@@ -504,6 +613,16 @@ class SecretManager:
                                     "request_id": pending["receipt"],
                                     "instructions": "Use receive once before expiry."
                                     " Never display the value.",
+                                }
+                            if (
+                                saved
+                                and action == "request"
+                                and DURATIONS[args.get("lifetime", "session")]
+                                < DURATIONS[pending.get("lifetime", "session")]
+                            ):
+                                return {
+                                    "status": "conflict",
+                                    "instructions": "Broader request pending. Stop here.",
                                 }
                             return {
                                 "status": "pending",
@@ -516,6 +635,7 @@ class SecretManager:
                 self.pending[key] = {
                     **args,
                     "proposal": dict(args),
+                    "source_epoch": origin.get("env_epoch", 0),
                     "project": execution.binding(self.hub),
                     "epoch": state.get("env_epoch", 0),
                     "receipt": receipt,
@@ -543,21 +663,26 @@ class SecretManager:
                         )
                     ):
                         return hold
-                    return {
-                        "status": row["status"],
-                        "expires": row["expires"],
-                        **(
-                            {"remaining": lease["remaining"]}
-                            if lease and "remaining" in lease
-                            else {}
-                        ),
-                        **({"next": execution.HOLD} if row["status"] == "pending" else {}),
-                    }
+                    result = {"status": row["status"], "expires": row["expires"]}
+                    if row["status"] == "pending":
+                        result["next"] = execution.HOLD
+                    if lease and "remaining" in lease:
+                        result["remaining"] = lease["remaining"]
+                        if row["status"] == "approved" and not row.get("attempts"):
+                            result.update(
+                                request_id=receipt,
+                                instructions=USE_HINT,
+                                next_tool=TOOL,
+                                arguments=check_arguments(row),
+                            )
+                    return result
                 alias = row.get("alias", "")
                 if action == "release":
+                    if row["status"] == "denied":
+                        return {"status": "denied"}
                     self.pending.pop(key)
-                    state["leases"].pop(key, None)
-                    self.commit(state, "release", alias)
+                    released = state["leases"].pop(key, None)
+                    self.commit(state, "release", alias, grant=released or row)
                     return {"status": "released"}
                 operation = args.get("operation_id")
                 attempted = row.get("attempts", {})
@@ -599,6 +724,7 @@ class SecretManager:
                         "status": "unknown",
                         "next": "Check the original result. Do not resubmit.",
                     }
+                grant_deadline = row["deadline"]
                 grant["remaining"] -= 1
                 if not grant["remaining"]:
                     del state["leases"][key]
@@ -610,14 +736,68 @@ class SecretManager:
                             expires=min(row["expires"], int(time.time()) + 600),
                             deadline=time.monotonic() + 600,
                         )
-                self.commit(state, "use", alias)
+                self.commit(state, "use", alias, grant=grant)
                 try:
-                    values = self.open_saved(grant) if row["version"] else row["values"]
+                    if row.get("scope") == "global":
+                        source = self.hub.root_hub.secret_manager
+                        with source.lock:
+                            saved = self._saved(state, row)
+                            require(usable(saved) and saved["ref"] == row["version"])
+                            values = source.open_saved(grant)
+                    else:
+                        values = self.open_saved(grant) if row["version"] else row["values"]
                     if not grant["remaining"]:
                         row.pop("values", None)
                 except Exception:
+                    self.record_check(grant, "blocked")
+                    if operation:
+                        attempted[operation] = {
+                            "status": "unavailable",
+                            "execution": "not_started",
+                            "next": "Stop. Check the OS credential store.",
+                        }
                     raise RpcError(-32045, "OS 저장소에서 비밀을 열 수 없습니다.") from None
+                # OS unlock can block. Recheck after it, without undoing the use reservation.
+                try:
+                    active = self.state()
+                    require(active["enabled"] and row["epoch"] == active.get("env_epoch", 0))
+                    if row["version"]:
+                        current = self._saved(active, row)
+                        require(usable(current) and current["ref"] == row["version"])
+                    if grant["remaining"]:
+                        require(key in active["leases"])
+                    require(row["project"] == execution.binding(self.hub))
+                    require(
+                        grant["once"] or execution.settings(self.hub.state_dir)["mode"] != "manual"
+                    )
+                    execution.allowed(self.hub.state_dir)
+                    require(
+                        not self.stopped.is_set()
+                        and usable(grant)
+                        and grant["expires"] > time.time()
+                        and time.monotonic() < grant_deadline
+                    )
+                except (RpcError, OSError, ValueError):
+                    self.record_check(grant, "blocked")
+                    rejected = {
+                        "status": "unavailable",
+                        "execution": "not_started",
+                        "next": "Stop. Recheck mode, project and key status.",
+                    }
+                    if operation:
+                        attempted[operation] = dict(rejected)
+                    return rejected
         if opening:
+            if (
+                native
+                and action == "request"
+                and enabled
+                and saved
+                and saved["mode"] in ("https", "aws")
+                and execution.session(owner)
+                and execution.interactive(self.hub)
+            ):
+                return {"request_id": receipt, "host_review": True, "status": "pending"}
             opened = open_review(self.hub, local)
             return {
                 "request_id": receipt,
@@ -631,7 +811,7 @@ class SecretManager:
                     else "Wait for owner in 비밀 관리 in this Hub process. "
                     "Do not paste credentials. Poll status after approval. "
                     "Stored means saved without a check grant. Do not call use. "
-                    "If approved, use request_id and a new operation_id per authorized check. "
+                    "For a requested check, copy approved status arguments exactly. "
                     "Reuse both IDs on retry. "
                     "Release when done. Never retry a denial."
                     + review_hint(local)
@@ -647,7 +827,65 @@ class SecretManager:
         if operation:
             with self.lock:
                 attempted[operation] = dict(result)
+        self.record_check(grant, result["status"])
         return result
+
+    def review_check(self, receipt, owner, decision=None):
+        """The host can authorize a saved fixed check, never general vault operations."""
+        key = digest(receipt)
+        with self.lock:
+            state = self.state()
+            self.sweep(state)
+            row = self.pending.get(key)
+            require(
+                row
+                and row["action"] == "request"
+                and row["status"] == "pending"
+                and row["owner"] == owner
+                and execution.session(owner)
+                and state["enabled"]
+                and row["version"]
+                and (decision == "deny" or execution.interactive(self.hub))
+            )
+            saved = self._saved(state, row)
+            require(
+                usable(saved)
+                and saved["ref"] == row["version"]
+                and saved["mode"] in ("https", "aws")
+                and matches(row, saved)
+            )
+            repeatable = (
+                execution.settings(self.hub.state_dir)["mode"] == "auto"
+                and row.get("lifetime", "session") == "session"
+            )
+            if decision is None:
+                return {
+                    "title": "저장한 키로 접근 확인",
+                    "details": {
+                        "키": row["alias"],
+                        "출처": row.get("scope", self.hub.profile_id),
+                        "요청한 세션": execution.session(owner)[:12],
+                        "사용 방식": "HTTPS GET" if saved["mode"] == "https" else "S3 접근 확인",
+                        "대상": saved["target"],
+                        "인증 유형": saved["kind"],
+                        "결과": "성공 여부와 상태만 전달합니다. 키와 응답 본문은 제외합니다.",
+                        "비용": "서비스 요금 확인 필요",
+                    },
+                    "repeatable": repeatable,
+                }
+            require(decision in ("deny", "once") or decision == "session" and repeatable)
+            self.manage(
+                {
+                    "profile": self.hub.profile_id,
+                    "id": key,
+                    "action": "deny" if decision == "deny" else "approve",
+                    "lifetime": decision,
+                    "max_uses": 20,
+                }
+            )
+            if decision == "deny":
+                return {"status": "denied", "instructions": "Stop. Do not retry."}
+            return self.call({"action": "status", "request_id": receipt}, owner, False)
 
     def open_saved(self, grant):
         require(usable(grant))
@@ -688,7 +926,20 @@ class SecretManager:
                 "pending": [
                     {
                         "id": key,
-                        "once_only": not execution.session(r["owner"]) or r["action"] == "handoff",
+                        "once_only": not execution.session(r["owner"])
+                        or r["action"] == "handoff"
+                        or r.get("lifetime") == "once",
+                        **(
+                            {
+                                "shared": {
+                                    k: v
+                                    for k, v in self._saved(state, r).items()
+                                    if k in ("ref", "kind", "mode", "target", "expires_at")
+                                }
+                            }
+                            if r.get("scope") == "global"
+                            else {}
+                        ),
                         "recipient": (execution.session(r["owner"]) or "stateless")[:12],
                         **{
                             k: r[k]
@@ -749,11 +1000,12 @@ class SecretManager:
                         if (
                             other["owner"] == row["owner"]
                             and other.get("alias") == row.get("alias")
+                            and other.get("scope") == row.get("scope")
                             and old_key in state["leases"]
                         ):
                             del state["leases"][old_key]
                             other["status"] = "revoked"
-                    self.commit(state, "deny", row.get("alias", ""))
+                    self.commit(state, "deny", row.get("alias", ""), grant=row)
                 return {"ok": True}
             if action == "release" and row and row["action"] == "handoff":
                 self.pending.pop(key)
@@ -792,11 +1044,16 @@ class SecretManager:
                     and row.get("project") == execution.binding(self.hub)
                 )
                 action = row["action"]
+                if action == "request":
+                    execution.allowed(self.hub.state_dir)
                 alias = row.get("alias", "")
             else:
                 row = None
-            old = state["saved"].get(alias)
-            queue = state.get("rotations", {}).get(alias, [])
+            origin = self._origin(state, row) if row else state
+            old = origin["saved"].get(alias)
+            queue = origin.get("rotations", {}).get(alias, [])
+            if row and row.get("scope") == "global":
+                require(action == "request" and old and old["mode"] in ("https", "aws"))
             if action == "cancel_rotation":
                 require(old and old["ref"] == body.get("version") and queue)
                 item = next((v for v in queue if v["ref"] == body.get("scheduled_ref")), None)
@@ -818,7 +1075,8 @@ class SecretManager:
                     self.pending.clear()
             elif action == "release":
                 require(key in state["leases"])
-                alias = state["leases"].pop(key)["alias"]
+                released = state["leases"].pop(key)
+                alias = released["alias"]
                 self.pending.pop(key, None)
             elif action == "revoke":
                 require(old and old["ref"] == (row["version"] if row else body.get("version")))
@@ -883,6 +1141,8 @@ class SecretManager:
                             lifetime == "once"
                             or (
                                 data["mode"] != "docker"
+                                and DURATIONS[lifetime] <= DURATIONS[row.get("lifetime", "session")]
+                                and row.get("lifetime") != "once"
                                 and execution.session(row["owner"])
                                 and execution.allowed(self.hub.state_dir) != "manual"
                             )
@@ -910,11 +1170,18 @@ class SecretManager:
                     if queue:
                         expiry = min(expiry, queue[0]["starts_at"])
                     state["leases"][key] = {
-                        **data,
+                        **{
+                            k: v
+                            for k, v in data.items()
+                            if k in ("mode", "target", "kind", "ref", "expires_at", "starts_at")
+                        },
+                        "recipient": (execution.session(row["owner"]) or "stateless")[:12],
                         "alias": alias,
                         "expires": expiry,
+                        "lifetime": lifetime,
                         "once": lifetime == "once",
                         "remaining": 1 if lifetime == "once" else count,
+                        **({"scope": "global"} if row.get("scope") == "global" else {}),
                     }
                     row.update(
                         status="approved",
@@ -930,7 +1197,15 @@ class SecretManager:
                 state.get("rotations", {}).pop(alias, None)
             try:
                 retired = [old, *queue] if old and action in ("save", "revoke") else []
-                self.commit(state, action, alias, retire=retired)
+                self.commit(
+                    state,
+                    action,
+                    alias,
+                    retire=retired,
+                    grant=released
+                    if action == "release"
+                    else (state["leases"].get(key) if row else None),
+                )
             except Exception:
                 if row:
                     self.pending.pop(key, None)
@@ -947,6 +1222,6 @@ class SecretManager:
 
     def invalidate(self, state, alias):
         for token, grant in list(state["leases"].items()):
-            if grant["alias"] == alias:
+            if grant["alias"] == alias and grant.get("scope") != "global":
                 del state["leases"][token]
                 self.pending.pop(token, None)

@@ -78,7 +78,7 @@ python3 scripts/check_review_graph.py --python /path/to/venv/bin/python \
   선택한 스킬과 참조 파일, 검색으로 찾은 리소스를 읽습니다.\
   `hub_read_skill`, `hub_read_resource`
 - **연결 확인**\
-  현재 프로필과 등록 서버를 확인하고, 연결한 서버의 도구를 가져옵니다.\
+  현재 프로필과 등록 서버를 확인합니다. 공식 HTTPS 주소를 지정하면 새 서버 등록을 제안하고, 등록한 서버를 연결하면 도구를 가져옵니다.\
   `hub_status`, `hub_list_servers`, `hub_connect`
 - **개발용 키 관리**\
   [비밀 관리](secrets.md)에서 프로젝트별 입력을 요청하고, 승인된 검사를 실행하거나 권한을 반납합니다.\
@@ -93,13 +93,13 @@ python3 scripts/check_review_graph.py --python /path/to/venv/bin/python \
   등록한 서비스의 로그인 상태를 확인하거나 로그인 링크를 요청합니다. 사용자가 서비스에서 권한을 승인합니다.\
   `hub_auth_status`, `hub_auth_start`, `hub_auth_poll`
 - **호출 승인과 설정 화면**\
-  승인 화면을 열고 결과를 확인하거나 Hub 설정을 엽니다. 브라우저에서 승인·설정 화면을 여는 도구는 로컬 stdio에서 실행합니다.\
+  [사용자 확인](mcp.md#승인은-어디에서-하나요)이 필요한 요청의 상태를 봅니다. 로컬 연결에서 승인함이나 설정 화면을 다시 열 수도 있습니다.\
   `hub_approval_request`, `hub_approval_status`, `hub_open_settings`
 - **Hub 업데이트**\
   [에이전트에게 업데이트 맡기기](install.md#에이전트에게-업데이트-맡기기)에서 버전 확인과 실제 설치 요청의 차이, 자동 업데이트 설정을 확인하세요.\
   `hub_update`
 - **스킬 관리**\
-  설치 상태를 확인하고 설치·업데이트 등의 변경 계획을 적용합니다.\
+  [스킬 변경](skills.md#에이전트에게-설치-맡기기)을 제안하고 사용자가 승인한 계획을 한 번 적용합니다.\
   `hub_skills_status`, `hub_skills_plan`, `hub_skills_apply`
 - **검색 설정과 사용 통계**\
   카테고리·출처 선택과 선택형 사용 통계를 관리합니다. 설정 변경과 초기화는 로컬 stdio 소유자 권한이 필요합니다.\

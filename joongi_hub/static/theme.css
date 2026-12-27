@@ -1769,6 +1769,10 @@ kbd {
 .connection-stack .approval-panel.has-requests {
   border-left: 4px solid var(--accent);
 }
+.approval-panel .review-detail {
+  overflow-wrap: anywhere;
+  margin: 4px 0 10px;
+}
 .approval-panel > * + * {
   margin-top: 10px;
 }

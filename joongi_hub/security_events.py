@@ -8,8 +8,8 @@ from pathlib import Path
 from joongi_hub.credential_lock import CredentialLock
 from joongi_hub.errors import RpcError
 
-EVENTS = {"authentication_denied", "authentication_limited", "local_tokens_revoked"}
-REASONS = {"mcp", "management", "owner"}
+EVENTS = {"authentication_denied", "authentication_limited", "local_tokens_revoked", "owner_review"}
+REASONS = {"mcp", "management", "owner", "registered", "denied", "applied", "unavailable"}
 MAX_BYTES = 1024 * 1024
 
 

@@ -72,9 +72,14 @@ def validate_server(data):
         "auth",
         "policy",
         "sandbox",
+        "public_only",
     }
     if set(data) - allowed:
         raise RpcError(-32602, "Unknown server fields")
+    if "public_only" in data and (
+        data["public_only"] is not True or data.get("transport") != "http"
+    ):
+        raise RpcError(-32602, "공개망 제한은 HTTPS 연결에만 적용할 수 있습니다.")
     if "auth" in data:
         from joongi_hub.auth import validate_auth
 
@@ -114,13 +119,26 @@ def validate_server(data):
         if not isinstance(args, list) or not all(isinstance(arg, str) for arg in args):
             raise RpcError(-32602, "args must be an array of strings")
     else:
-        validate_url(data.get("url", ""))
+        addresses = validate_url(data.get("url", ""))
+        if data.get("public_only"):
+            require_public(data["url"], addresses)
     return {
         **data,
         "name": data.get("name", server_id),
         "enabled": data.get("enabled", True),
         "protocol_version": data.get("protocol_version", "auto"),
     }
+
+
+def require_public(url, addresses):
+    """Validate the same DNS answers the transport will pin to the TLS connection."""
+    if not addresses or urlparse(url).scheme != "https":
+        raise RpcError(-32043, "공개 HTTPS 주소만 사용할 수 있습니다.")
+    for answer in addresses:
+        address = ipaddress.ip_address(answer[4][0].split("%")[0])
+        address = getattr(address, "ipv4_mapped", None) or address
+        if not address.is_global or address.is_multicast or address.is_reserved:
+            raise RpcError(-32043, "사설망 연결은 로컬 관리 화면에서 직접 검토하세요.")
 
 
 def validate_url(url, timeout=None):
@@ -316,6 +334,8 @@ class HttpTransport:
         timeout = min(TIMEOUT, 2) if raw and raw.get("method") == "DELETE" else TIMEOUT
         deadline = started + timeout
         addresses = validate_url(self.config["url"], timeout=timeout)
+        if self.config.get("public_only"):
+            require_public(self.config["url"], addresses)
         parsed = urlparse(self.config["url"])
         headers = {
             "Content-Type": "application/json",

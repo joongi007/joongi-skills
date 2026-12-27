@@ -101,6 +101,10 @@ window.createSecretView = ({
       rotate: '예약 교체',
       cancel_rotation: '예약 취소',
       use: '사용 시도',
+      check_blocked: '검사 차단',
+      check_completed: '검사 성공',
+      check_failed: '검사 실패',
+      deny: '요청 거절',
       release: '권한 회수',
       disconnect: '연결 종료',
       confirm_handoff_once: '원문 1회 전달 승인',
@@ -268,7 +272,9 @@ window.createSecretView = ({
               config.backend === 'k3s' ? 'k3s' : 'Compose',
               config.image,
               config.command.length ? JSON.stringify(config.command) : '이미지 기본 명령',
-              '외부 통신 차단',
+              config.backend === 'k3s'
+                ? config.context + '/' + config.namespace + ' · NetworkPolicy 적용 필요'
+                : '외부 통신 차단',
               config.limits.cpu_millicores + 'm CPU',
               config.limits.memory_mib + ' MiB',
               '최대 ' + config.seconds + '초',
@@ -736,7 +742,13 @@ window.createSecretView = ({
                 grant.view,
                 line(
                   workspace ? describe(e.compose[req.name]) : JSON.stringify(old.command),
-                  old.mode + ' · ' + old.variables.join(', '),
+                  old.mode +
+                    (workspace ? ' · /run/secrets/ · ' : ' · ') +
+                    old.variables
+                      .map((name) =>
+                        old.fixed_sources?.[name] ? name + ' ← ' + old.fixed_sources[name] : name,
+                      )
+                      .join(', '),
                   send(
                     workspace ? '선택한 범위로 실행 허용' : '기존 구성으로 한 번 허용',
                     () => ({
@@ -891,13 +903,13 @@ window.createSecretView = ({
           const duration = select({
             once: '한 번만 · 10분 안에 사용',
             hour: '1시간',
-            session: '세션 종료까지 · 최대 8시간',
+            ...(req?.lifetime === 'hour' ? {} : { session: '세션 종료까지 · 최대 8시간' }),
           });
           const remember = el('input', { type: 'checkbox' });
           if (old) mode.value = old.mode;
           else if (available && !req) mode.value = scope === 'global' ? 'store' : 'project';
           else if (req?.mode && options.includes(req.mode)) mode.value = req.mode;
-          if (req?.lifetime) duration.value = req.lifetime;
+          duration.value = 'once';
           const mapping = old?.env || req?.env;
           const bind = el('input', { type: 'checkbox' });
           const envInputs = new Map();
@@ -1142,11 +1154,13 @@ window.createSecretView = ({
         );
       }
       for (const req of data.pending) {
-        const old = Object.hasOwn(data.saved, req.alias) ? data.saved[req.alias] : null;
+        const old =
+          req.shared || (Object.hasOwn(data.saved, req.alias) ? data.saved[req.alias] : null);
         const card = section(
-          '요청 확인 · ' + (req.alias || events[req.action]),
+          (req.shared ? '공용 키 사용 · ' : '요청 확인 · ') + (req.alias || events[req.action]),
           el('p', {}, (kinds[req.kind] || events[req.action]) + ' · 요청 만료 ' + at(req.expires)),
         );
+        if (req.action !== 'handoff') card.append(el('p', {}, '요청한 세션 · ' + req.recipient));
         const reject = submit('거절', () => ({ action: 'deny', id: req.id }));
         if (req.action === 'handoff') {
           const entry = el('input', { type: 'password', autocomplete: 'new-password' });
@@ -1195,6 +1209,14 @@ window.createSecretView = ({
           root.insertBefore(card, root.children[1] || null);
           continue;
         }
+        if (req.shared)
+          card.append(
+            el(
+              'p',
+              {},
+              '이 프로젝트에서 지정된 대상에만 사용합니다. 저장된 키 원문은 에이전트에게 전달되지 않습니다. 서비스 요금이 발생할 수 있습니다.',
+            ),
+          );
         if (req.action === 'request' && !data.enabled)
           card.append(
             el('p', {}, '위에서 비밀 관리를 켠 뒤 이 요청을 승인할 수 있습니다.'),
@@ -1202,7 +1224,7 @@ window.createSecretView = ({
           );
         else if (
           req.action === 'request' &&
-          (data.expired?.includes(req.alias) || req.version !== (old?.ref ?? null))
+          ((!req.shared && data.expired?.includes(req.alias)) || req.version !== (old?.ref ?? null))
         )
           card.append(
             el('p', {}, '키가 만료되었거나 변경됐습니다. 유효한 키를 확인한 뒤 다시 요청하세요.'),
@@ -1244,7 +1266,11 @@ window.createSecretView = ({
             grants.map(([id, v]) =>
               line(
                 v.alias,
-                (v.once ? '한 번 · ' : (v.remaining ?? 0) + '회 남음 · ') +
+                (v.scope === 'global' || scope === 'global' ? '공용' : '프로젝트') +
+                  ' · 세션 ' +
+                  (v.recipient || '확인 불가') +
+                  ' · ' +
+                  (v.once ? '한 번 · ' : (v.remaining ?? 0) + '회 남음 · ') +
                   v.target +
                   ' · ' +
                   at(v.expires) +
@@ -1325,7 +1351,19 @@ window.createSecretView = ({
             el('summary', {}, '최근 기록'),
             data.history
               .reverse()
-              .map((r) => line([r.alias, events[r.event]].filter(Boolean).join(' · '), at(r.time))),
+              .map((r) =>
+                line(
+                  [
+                    r.alias,
+                    { global: '공용', project: '프로젝트' }[r.source],
+                    { once: '한 번', hour: '1시간', session: '세션' }[r.lifetime],
+                    events[r.event] || r.event,
+                  ]
+                    .filter(Boolean)
+                    .join(' · '),
+                  at(r.time),
+                ),
+              ),
           ),
         );
     });

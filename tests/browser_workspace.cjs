@@ -42,7 +42,10 @@ async function main() {
         params: {
           name,
           arguments: args,
-          _meta: { 'io.modelcontextprotocol/protocolVersion': '2026-07-28' },
+          _meta: {
+            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            'io.modelcontextprotocol/clientCapabilities': { elicitation: { form: {} } },
+          },
         },
       }),
     });
@@ -638,6 +641,7 @@ async function main() {
     });
   }
   await require('./browser_delegation.cjs')({ page, directory, mcp });
+  await require('./browser_host_review.cjs')({ page, directory, mcp });
   assert.deepEqual(errors, []);
   console.log('Workspace panel and project-scoped MCP controls passed.');
 }

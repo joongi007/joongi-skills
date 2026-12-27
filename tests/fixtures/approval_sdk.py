@@ -57,6 +57,19 @@ config = hub.register(
 provider.access.add("fake-sdk-credential")
 hub.auth.set_manual(config, {"token": "fake-sdk-credential"})
 hub.probe("protected")
+hub.secret_manager.manage({"action": "enable", "profile": "global"})
+hub.secret_manager.manage(
+    {
+        "action": "save",
+        "profile": "global",
+        "alias": "billing",
+        "kind": "api_key",
+        "version": hub.secret_manager.state()["saved"].get("billing", {}).get("ref"),
+        "mode": "https",
+        "target": "https://example.org/health",
+        "values": {"key": "fake-sdk-credential"},
+    }
+)
 panel = bridge = None
 if "--bridge" in sys.argv:
     panel = HubServer(("127.0.0.1", 0), hub)
@@ -71,7 +84,10 @@ try:
         (Path(sys.argv[1]) / "browser-opened").touch()
         return True
 
-    with patch("joongi_hub.agent_approval.open_browser", side_effect=browser):
+    with (
+        patch("joongi_hub.agent_approval.open_browser", side_effect=browser),
+        patch("joongi_hub.agent_panel.open_browser", side_effect=browser),
+    ):
         serve_stdio(hub, bridge)
 finally:
     if bridge:

@@ -408,7 +408,8 @@ class WorkspaceTests(unittest.TestCase):
         self.workspace.configure(self.a, self.config)
         held = []
 
-        def exchange(scope, bridge, profile, owner):
+        def exchange(scope, bridge, profile, context):
+            owner = context["owner"]
             session = current.get()
             held.append(session)
             self.assertFalse(session.remote)

@@ -44,6 +44,10 @@ for line in sys.stdin:
                 "preset": "verify",
             }:
                 response = None
+            if key == "hub_secret/use" and (
+                args != snapshot["replies"].get("hub_secret/request", {}).get("arguments")
+            ):
+                response = {"status": "unavailable"}
             if key == "hub_secret/handoff" and set(args) != {
                 "action",
                 "alias",

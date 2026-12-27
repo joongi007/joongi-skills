@@ -16,6 +16,7 @@ from joongi_hub import (
     __version__,
     environment,
     execution,
+    owner_reviews,
     project_setup,
     secret_manager,
     updates,
@@ -101,7 +102,15 @@ TOOL_SEARCH_ALIASES = {
     "hub_catalog_reset": ("검색 설정 초기화",),
     "hub_catalog_usage": ("통계", "사용 통계", "사용 통계 조회", "호출 횟수"),
     "hub_catalog_usage_reset": ("사용 통계 삭제", "사용 통계 초기화"),
-    "hub_secret": ("키 등록 여부", "API 키 등록 여부", "키 목록", "키 보관", "비밀 관리"),
+    "hub_secret": (
+        "키 등록 여부",
+        "API 키 등록 여부",
+        "키 목록",
+        "키 보관",
+        "비밀 관리",
+        "공용 키",
+        "HTTPS 접근 확인",
+    ),
     "hub_update": ("Hub 업데이트", "허브 업데이트", "Hub update", "update Hub"),
     "hub_skills_status": ("스킬 설치 상태",),
     "hub_skills_plan": ("스킬 설치", "스킬 설치 계획", "스킬 업데이트", "스킬 제거 미리보기"),
@@ -112,6 +121,9 @@ TOOL_SEARCH_ALIASES = {
 }
 
 ROUTES = (
+    '저장된 키로 HTTPS·S3 접근 확인 → hub_secret(action="request",alias,kind) 한 번. '
+    '프로젝트에서 공용 키를 쓰면 scope="global" 추가. Skip list, setup and bindings. '
+    "Only when approved, pass returned use arguments unchanged. Stop on pending or denial.\n"
     "격리 앱 반복 허용·승인 ID 없음 → hub_workspace_capacity({}) 다음 hub_workspace_submit. "
     "Skip status and permit for a session grant.\n"
     "실제 격리 앱 승인 ID가 주어진 경우만 → hub_environment(action=status,request_id)부터 호출. "
@@ -164,7 +176,9 @@ HUB_INSTRUCTIONS = (
     "Never add lifetime or auto-receive. No vault export. "
     "Named project credential registration: hub_secret only, mode=project, env maps "
     "variable to field. "
-    "For shared keys propose bindings {VAR:'hub://global/alias/key'} on that project. "
+    'Install in CURRENT scope: hub_skills_plan(agents=["codex"],names=[requested skill]) '
+    "then hub_skills_apply(plan_id) once. Only names and agents. No root, path or profile. "
+    "For app ENV only use bindings {VAR:'hub://global/alias/key'}. "
     "Only if asked, ?fallback=dotenv uses .env when the alias was absent at approval. "
     "Reapprove key changes. dotenv-live rereads .env. Local code and children can read "
     "keys without sandboxing or full source checks. "
@@ -189,7 +203,8 @@ HUB_INSTRUCTIONS = (
     "with hub_search. For CPU or memory limits call hub_workspace_capacity with {}. "
     "Before recommending a tool or citing a source, read the relevant reference "
     "with hub_read_skill(name, path) and use its original URL. "
-    "Use hub_connect when a server is needed, "
+    "Use hub_connect(server,url,auth) only to register a new HTTPS MCP. "
+    "Use hub_connect(server) when a server is needed, "
     "hub_get_item for its tool schema, and hub_call to run the tool. "
     "For video or subtitles search media and read "
     "development-workflows/references/toolkits-media.md. For session "
@@ -204,6 +219,9 @@ HUB_INSTRUCTIONS = (
     "Do not infer Hub permissions from a client auto mode. "
     "Propose workspace setup with hub_workspace_configure. Only the user can apply it. "
     "Ask before changing project instructions. Open hub_open_settings when requested. "
+    "Hub handles approvals in the client or local UI. Never self-approve or request raw keys. "
+    "On denial stop. On hold finish independent work. For skills and registrations, "
+    "check hub_approval_status without resubmitting. "
     "For external tools with approval_id, check hub_approval_status. Retry a synchronous "
     "call only once approved. Poll tasks/get with the original taskId. Never resubmit it. "
     "If tasks/update requires consent, retry only that same update after approval. "
@@ -214,7 +232,7 @@ WORKSPACE_INSTRUCTIONS = (
     "1. 승인 ID가 없으면 2번부터. 있으면 "
     'hub_environment({"action":"status","request_id":"<승인 ID>"}). '
     "Omit preset. Use user_message for the outcome when present. "
-    "hub_approval_status is ONLY for external MCP calls. Never print any receipt.\n"
+    "Do not use hub_approval_status for jobs. Never print any receipt.\n"
     "2. 격리 앱을 실행할 때 hub_workspace_capacity({})로 revision을 "
     "한 번만 조회. 같은 턴에 이미 조회했다면 재사용. "
     "Use active for URLs, shared_services for DBs.\n"
@@ -391,6 +409,8 @@ class Hub:
         self.project_setup = project_setup.ProjectSetup(self)
         self.agent_logins = AgentLogins(self)
         self.agent_approvals = AgentApprovals(self)
+        self.approval_windows = {}
+        self.approval_windows_lock = threading.Lock()
         from joongi_hub.agent_panel import AgentPanels
 
         self.agent_panels = root_hub.agent_panels if root_hub else AgentPanels(self)
@@ -410,6 +430,7 @@ class Hub:
         self.actor_sessions = {}
         self.closing = False
         self.skill_manager = SkillManager(self)
+        self.owner_reviews = owner_reviews.OwnerReviews(self)
         self.updates = root_hub.updates if root_hub else updates.Updates(self)
         self.workspace = root_hub.workspace if root_hub else Workspace(state_dir)
         self.context_shares = (
@@ -521,6 +542,7 @@ class Hub:
         session = self.actor_sessions.pop(owner, None)
         if session:
             session.close()
+        self.owner_reviews.close(owner)
         self.project_setup.close(owner)
         self.environments.close(owner)
         self.secret_manager.close(owner)
@@ -530,6 +552,7 @@ class Hub:
         self.closing = True
         for owner in list(self.actor_sessions):
             self.close_session(owner)
+        self.owner_reviews.close()
         self.project_setup.close()
         self.environments.close()
         self.secret_manager.close()
@@ -765,7 +788,7 @@ class Hub:
             "skills": "native skills/list and skills/get with SHA-256 manifests, safe YAML "
             "and text/binary supporting resources",
             "limitations": [
-                "No sampling, elicitation, subscriptions or legacy HTTP+SSE transport",
+                "No general sampling, upstream elicitation, subscriptions or legacy HTTP+SSE",
                 "Local single-user trust boundary; not a multi-tenant server",
                 "Cancellation cannot undo upstream side effects",
                 "Running tasks become failed after hub restart",
@@ -900,7 +923,7 @@ class Hub:
     def scoped_tools(self):
         yield (
             project_setup.descriptor(),
-            "프로젝트 등록 첫 실행 개발 서버 실행 명령 비용 승인 공용 키 project setup",
+            "프로젝트 등록 첫 실행 개발 서버 실행 명령 비용 승인 project setup",
         )
         yield updates.descriptor(), "자체 버전 최신 upgrade release"
         yield (
@@ -909,7 +932,7 @@ class Hub:
         )
         yield (
             secret_manager.descriptor(),
-            "secret manager api key access key password 액세스 키 비밀번호",
+            "secret manager api key access key password 액세스 키 비밀번호 공용 키 HTTPS 접근 확인",
         )
         yield from workspace_modules.catalog(self.workspace, self.project)
         yield (
@@ -1396,11 +1419,18 @@ class Hub:
             },
             {
                 "name": "hub_connect",
+                "execution": {"taskSupport": "forbidden"},
                 "description": "Connect a registered server and discover its tools. "
-                "Confirm the intended source first. For status only use hub_list_servers.",
+                "For status use hub_list_servers. To register a NEW public HTTPS MCP only, "
+                "supply server (new ID), url and optional auth type. No credentials. "
+                "Registration needs owner approval. Login and connection are separate.",
                 "inputSchema": {
                     "type": "object",
-                    "properties": {"server": {"type": "string"}},
+                    "properties": {
+                        "server": {"type": "string"},
+                        "url": {"type": "string", "maxLength": 512},
+                        "auth": {"type": "string", "enum": list(owner_reviews.AUTH)},
+                    },
                     "required": ["server"],
                     "additionalProperties": False,
                 },
@@ -1433,9 +1463,11 @@ class Hub:
                 },
                 {
                     "name": "hub_skills_plan",
+                    "execution": {"taskSupport": "forbidden"},
                     "description": (
                         "스킬 설치·업데이트·제거·고정 계획을 만듭니다. "
-                        "대상 파일은 아직 변경하지 않습니다."
+                        "현재 연결 범위에만 적용합니다. 설치할 때는 agents와 names만 지정하세요. "
+                        "예: Codex에만 설치할 때 agents=['codex']. root와 path는 생략하세요."
                     ),
                     "inputSchema": {
                         "type": "object",
@@ -1445,22 +1477,34 @@ class Hub:
                                 "enum": ["install", "update", "remove", "pin", "unpin"],
                             },
                             "names": {"type": "array", "items": {"type": "string"}},
-                            "agents": {"type": "array", "items": {"type": "string"}},
+                            "agents": {
+                                "type": "array",
+                                "items": {"type": "string"},
+                                "description": 'Requested agents only, e.g. ["codex"].',
+                            },
                             "refresh": {"type": "boolean"},
                         },
+                        "required": ["names", "agents"],
                         "additionalProperties": False,
                     },
                 },
                 {
                     "name": "hub_skills_apply",
+                    "execution": {"taskSupport": "forbidden"},
                     "description": (
-                        "검토한 스킬 계획을 현재 범위에 적용합니다. "
-                        "충돌·수정·고정된 파일은 보호합니다."
+                        "같은 세션에서 만든 스킬 계획을 사용자에게 제안합니다. "
+                        "승인하면 한 번만 적용합니다. 대기 중에는 hub_approval_status로 확인하세요."
                     ),
                     "annotations": {"readOnlyHint": False, "destructiveHint": True},
                     "inputSchema": {
                         "type": "object",
-                        "properties": {"plan_id": {"type": "string"}},
+                        "properties": {
+                            "plan_id": {
+                                "type": "string",
+                                "pattern": "^[a-f0-9]{40}$",
+                                "description": "Copy arguments.plan_id from hub_skills_plan.",
+                            }
+                        },
                         "required": ["plan_id"],
                         "additionalProperties": False,
                     },
@@ -1524,7 +1568,8 @@ class Hub:
         for name, description in (
             (
                 "hub_approval_request",
-                "External tool calls only. Confirm the source before "
+                "Only if the user asks to reopen a pending tool, skill or registration review. "
+                "Confirm the source before "
                 "opening browser review for a pending approval_id. "
                 "Only a local stdio connection can open it. Never approves a call itself. "
                 "Ask the user to review the browser, then hub_approval_status; "
@@ -1533,8 +1578,8 @@ class Hub:
             ),
             (
                 "hub_approval_status",
-                "외부 도구 호출 승인 전용. 격리 앱 실행 승인은 hub_environment(action=status). "
-                "External MCP only (40-character approval_id). "
+                "도구 호출·스킬 변경·MCP 등록 승인 확인. 격리 앱은 hub_environment(action=status). "
+                "Use the 40-character approval_id. Applied or registered means finished. "
                 "Never print receipts. "
                 "Use wait_seconds=20 to wait for the user decision without repeated polling. "
                 "No approval capability is returned. Do not retry a denied call.",
@@ -1987,6 +2032,12 @@ class Hub:
             )
             if "approval_id" not in arguments or set(arguments) - allowed:
                 raise RpcError(-32602, "승인 조회 필드를 확인하세요.")
+            if owner_reviews.local_id(arguments["approval_id"]):
+                if name == "hub_approval_status":
+                    return text_result(self.owner_reviews.status(owner=actor, **arguments))
+                if not local_owner:
+                    raise RpcError(-32043, "관리 화면의 MCP 연결에서 승인 요청을 확인하세요.")
+                return text_result(self.owner_reviews.reopen(arguments["approval_id"], actor))
             if name == "hub_approval_request":
                 if not execution.interactive(self):
                     return text_result(
@@ -2003,11 +2054,26 @@ class Hub:
         if name == "hub_skills_status":
             return text_result(self.skill_manager.status(include_paths=False))
         if name == "hub_skills_plan":
-            if set(arguments) - {"operation", "names", "agents", "refresh"}:
-                raise RpcError(-32602, "지원하지 않는 스킬 계획 필드입니다.")
-            return text_result(self.skill_manager.plan(**arguments))
+            if set(arguments) - {"operation", "names", "agents", "refresh"} or not all(
+                isinstance(arguments.get(k), list) and arguments[k] for k in ("names", "agents")
+            ):
+                raise RpcError(
+                    -32602,
+                    "스킬(names)과 에이전트(agents)를 지정하고 경로는 빼세요.",
+                )
+            if not execution.session(actor):
+                return text_result(execution.connection_required())
+            plan = self.skill_manager.plan(**arguments, session=execution.session(actor))
+            return text_result(
+                {
+                    **plan,
+                    "next_tool": "hub_skills_apply",
+                    "arguments": {"plan_id": plan["id"]},
+                    "instructions": "Verify names and agents. Propose only if requested.",
+                }
+            )
         if name == "hub_skills_apply":
-            return text_result(self.skill_manager.apply(arguments.get("plan_id")))
+            raise RpcError(-32043, "스킬 변경은 사용자 검토를 거쳐야 합니다.")
         if name == "hub_auth_start":
             if not execution.interactive(self):
                 return text_result(
@@ -2066,6 +2132,8 @@ class Hub:
         if name == "hub_read_resource":
             return text_result(self.read_resource(arguments.get("uri", "")))
         if name == "hub_connect":
+            if set(arguments) != {"server"}:
+                raise RpcError(-32602, "연결하려는 등록 서버 ID를 지정하세요.")
             execution.allowed(self.state_dir)
             connected = self.probe(arguments.get("server"))
             return text_result(
@@ -2357,6 +2425,14 @@ class Hub:
         if not execution.interactive(self):
             local_owner = False
             data["deferred"] = True
+        if local_owner:
+            with self.approval_windows_lock:
+                now = time.monotonic()
+                self.approval_windows = {k: v for k, v in self.approval_windows.items() if v > now}
+                key = exc.data["approval_id"]
+                local_owner = key not in self.approval_windows and len(self.approval_windows) < 128
+                if local_owner:
+                    self.approval_windows[key] = now + 300
         if local_owner:
             try:
                 data.update(self.agent_approvals.request(exc.data["approval_id"]))
@@ -3108,40 +3184,58 @@ class Hub:
                         and TASK_EXTENSION in extensions
                         and (name == "hub_call" or "__" in name)
                     ) or (not modern and "task" in params)
+                    selected = arguments.get("name") if name == "hub_call" else name
+                    args = arguments.get("arguments", {}) if name == "hub_call" else arguments
+                    direct_only = selected in (
+                        secret_manager.TOOL,
+                        environment.TOOL,
+                        project_setup.TOOL,
+                        updates.TOOL,
+                        "hub_skills_apply",
+                        "hub_skills_plan",
+                        "hub_connect",
+                        "hub_approval_status",
+                        "hub_approval_request",
+                        "hub_open_settings",
+                    )
+                    if direct_only:
+                        if (
+                            not isinstance(args, dict)
+                            or {"task", "inputResponses", "requestState"}.intersection(params)
+                            or name == "hub_call"
+                            and set(arguments) != {"name", "arguments"}
+                        ):
+                            raise RpcError(
+                                -32602, "Use a direct operation without task storage or inputs"
+                            )
+                        as_task = False
+                    if expected_approval and (direct_only or as_task):
+                        raise RpcError(-32043, "동기 호출 승인은 다른 작업에 쓸 수 없습니다.")
                     if as_task and owner == "http-local":
                         raise RpcError(
                             -32043,
                             "Task에는 전용 X-Joongi-Connection 또는 초기화한 세션을 사용하세요.",
                         )
-                    special = (
-                        secret_manager.TOOL,
-                        environment.TOOL,
-                        project_setup.TOOL,
-                        updates.TOOL,
-                    )
-                    secret_direct = name in special
-                    secret_wrapped = name == "hub_call" and arguments.get("name") in special
-                    if secret_direct or secret_wrapped:
-                        if "task" in params or (
-                            secret_wrapped and set(arguments) != {"name", "arguments"}
-                        ):
-                            raise RpcError(
-                                -32602, "Use a direct secret operation without task storage"
-                            )
-                        args = arguments if secret_direct else arguments["arguments"]
-                        selected = name if secret_direct else arguments["name"]
-                        handler = (
-                            self.project_setup
-                            if selected == project_setup.TOOL
-                            else self.environments
-                            if selected == environment.TOOL
-                            else self.secret_manager
-                        )
+                    local = context.get("local_owner", False)
+                    native = context.get("consent_in_host", False)
+                    if selected == "hub_skills_apply" or (
+                        selected == "hub_connect" and "url" in args
+                    ):
                         result = text_result(
-                            self.updates.call(args, context.get("local_owner", False))
-                            if selected == updates.TOOL
-                            else handler.call(args, owner, context.get("local_owner", False))
+                            self.owner_reviews.request(selected, args, owner, local, native)
                         )
+                    elif selected == secret_manager.TOOL:
+                        result = text_result(
+                            self.secret_manager.call(args, owner, local, native=native)
+                        )
+                    elif selected == updates.TOOL:
+                        result = text_result(self.updates.call(args, local))
+                    elif selected == environment.TOOL:
+                        result = text_result(
+                            self.environments.call(args, owner, local, native=native)
+                        )
+                    elif selected == project_setup.TOOL:
+                        result = text_result(self.project_setup.call(args, owner, local))
                     elif as_task:
                         task = self.start_task(
                             name,

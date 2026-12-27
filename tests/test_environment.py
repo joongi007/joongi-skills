@@ -467,9 +467,11 @@ class EnvironmentTests(unittest.TestCase):
 
     def test_terminal_environment_receipts_are_evicted_before_live_ones(self):
         live = self.call("prepare", preset="active")["request_id"]
-        for _ in range(20):
-            receipt = self.call("prepare")["request_id"]
-            self.manage("deny", id=environment.digest(receipt))
+        for index in range(20):
+            preset = f"job-{index}"
+            receipt = self.call("prepare", preset=preset)["request_id"]
+            self.manage("deny", id=environment.digest(receipt), preset=preset)
+            self.assertEqual(self.call("prepare", preset=preset)["status"], "denied")
         self.assertEqual(self.call("status", request_id=live, preset="active")["status"], "pending")
         self.assertEqual(self.call("prepare")["status"], "pending")
         self.assertLessEqual(len(self.m.requests), 16)
