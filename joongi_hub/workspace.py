@@ -1083,6 +1083,11 @@ class Workspace:
         )
 
     @staticmethod
+    def queue_expired(row, policy, now=None):
+        stamp = time.time() if now is None else now
+        return row["state"] == "queued" and row["created"] < stamp - policy["queue_seconds"]
+
+    @staticmethod
     def public(db, row, details=False):
         item = {
             key: row[key]
@@ -1531,6 +1536,7 @@ class Workspace:
                     if (
                         not previous["target"]
                         and previous["finished"] is None
+                        and not self.queue_expired(previous, policy)
                         and not self.expired(previous, json.loads(previous["config"]))
                     ):
                         workspace_sessions.attach(
@@ -1575,15 +1581,13 @@ class Workspace:
                         or json.loads(previous["config"]).get("_env_ref") != ref
                     ):
                         fail("환경 구성이 변경됐거나 중지 중입니다. 정리가 끝난 뒤 시작하세요.")
+                    if not (consumer and action == "release"):
+                        if self.queue_expired(previous, policy):
+                            fail("대기 시간이 끝났습니다. 정리 후 다시 요청하세요.")
+                        if self.expired(previous, json.loads(previous["config"])):
+                            fail("서비스 실행 시간이 끝났습니다. 정리 후 다시 요청하세요.")
                     if consumer:
                         return self.update_lease(db, previous, peer, action)
-                    if self.expired(previous, json.loads(previous["config"])):
-                        fail("서비스 실행 시간이 끝났습니다. 정리 후 다시 요청하세요.")
-                    if (
-                        previous["state"] == "queued"
-                        and time.time() - previous["created"] > policy["queue_seconds"]
-                    ):
-                        fail("대기 시간이 끝났습니다. 정리 후 다시 요청하세요.")
                     if ref and actor is not None:
                         with vault.lock:
                             permit_key = workspace_access.permission(
@@ -2112,7 +2116,15 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
         reason = "paused_by_owner" if policy["pause_new"] else sample.get("error")
         if not reason and time.time() - sample["sampled_at"] > 45:
             reason = "worker_sample_stale"
-        slot = workspace_slots.choose(policy, row["profile"], preset, needs, active, active_presets)
+        slot = workspace_slots.choose(
+            policy,
+            row["profile"],
+            preset,
+            needs,
+            active,
+            active_presets,
+            healthy=lambda service: not Workspace.public(db, service)["note"],
+        )
         if not reason and not slot:
             reason = "concurrency_limit"
         if not reason and any(
@@ -2165,9 +2177,16 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
         if reason:
             db.execute("UPDATE jobs SET note=? WHERE id=?", (reason, row["id"]))
             continue
+        start = time.time()
+        if Workspace.queue_expired(row, policy, start):
+            db.execute(
+                "UPDATE jobs SET state='failed',note='queue_expired',finished=? WHERE id=?",
+                (start, row["id"]),
+            )
+            continue
         db.execute(
             "UPDATE jobs SET state='starting', started=?, note='launching' WHERE id=?",
-            (time.time(), row["id"]),
+            (start, row["id"]),
         )
         if slot == "quick":
             preset["_quick_slot"] = True

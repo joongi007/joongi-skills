@@ -353,6 +353,48 @@ class SelectionTests(unittest.TestCase):
             )
             self.manage("update")
 
+    def test_native_overlay_remembers_shared_and_per_agent_names_across_removal(self):
+        (self.home / ".claude").mkdir()
+        for args, target in (
+            (["--hub-only"], []),
+            (["--runtime-only"], ["--agent", "codex"]),
+            (["--agent", "claude"], ["--agent", "codex"]),
+        ):
+            with self.subTest(args=args, target=target):
+                self.manage("install", *args)
+                self.manage("install", "--skills-only", *target, "--skill", "usual-korean")
+                for remove in (False, True):
+                    if remove:
+                        self.manage("uninstall", "--skills-only")
+                        self.manage("update")
+                        self.assertFalse(self.manager().status()["native_copies"]["codex"])
+                    self.manage("update", "--skills-only", *target)
+                    self.manage("update")
+                    state = self.manager().status()["native_copies"]
+                    self.assertEqual(state["codex"], ["usual-korean"])
+                    if remove and target:
+                        self.assertEqual(state["claude"], [])
+                self.manage("uninstall")
+
+    def test_mcp_registration_first_does_not_expand_later_skill_selection(self):
+        (self.home / ".claude").mkdir()
+        self.manage("install", "--agent", "claude")
+        hub = Hub(ROOT / "skills", self.state)
+        self.addCleanup(hub.close)
+        skills = hub.skill_manager
+        connections = hub.agent_connections
+        skills.home = connections.home = self.home
+        connections.apply(connections.plan(["codex", "cursor"])["id"])
+        self.manage("update")
+        self.assertFalse(self.manager().status()["native_copies"]["codex"])
+        skills.apply(skills.plan("install", ["usual-korean"], ["codex"])["id"])
+        self.manage("install", "--skills-only", "--agent", "cursor", "--skill", "usual-korean")
+        self.manage("update")
+        state = self.manager().status()
+        for agent in ("codex", "cursor"):
+            self.assertEqual(state["native_copies"][agent], ["usual-korean"])
+            self.assertTrue(self.manager().registration_matches(agent))
+
     def test_scoped_reset_survives_update_but_not_new_category_exclusions(self):
         (self.home / ".claude").mkdir()
         self.manage("install", "--exclude-category", "design")

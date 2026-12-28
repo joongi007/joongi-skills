@@ -28,7 +28,7 @@ def usage(policy, rows, configs):
     )
 
 
-def choose(policy, profile, preset, needs, active, configs):
+def choose(policy, profile, preset, needs, active, configs, *, healthy):
     """An optional, host-wide slot keeps a small check moving beside live services."""
     regular = usage(policy, active, configs)
     used = sum(regular.values())
@@ -44,8 +44,8 @@ def choose(policy, profile, preset, needs, active, configs):
             row["profile"] == profile
             and cfg["kind"] == "service"
             and row["state"] == "running"
-            and not row["note"]
             and not row["target"]
+            and healthy(row)
             for row, cfg in zip(active, configs, strict=True)
         )
     ):

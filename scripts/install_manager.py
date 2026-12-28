@@ -774,15 +774,42 @@ class Installer:
             if (key in owned) != default:
                 overrides.setdefault(key, key in owned)
 
+    def _has_native_copies(self, agent):
+        prefix = AGENTS[agent][1] + "/"
+        return any(key.startswith(prefix) for key in self.manifest["entries"])
+
+    def _pause_native(self):
+        """Retain selection across removal without enabling it on routine updates."""
+        state = self.manifest
+        rules = state.setdefault("agent_selection", {})
+        for agent in state.get("agents", ()):
+            if agent not in AGENTS or not (self._has_native_copies(agent) or rules.get(agent)):
+                continue
+            rule = rules.setdefault(agent, {})
+            rule.setdefault("mode", "named" if state.get("native_skills_disabled") else "selected")
+            rule["paused"] = True
+        state["native_skills_disabled"] = True
+        state.pop("separate_native", None)
+
+    def _clear_agent_overrides(self, agent):
+        prefix = AGENTS[agent][1] + "/"
+        overrides = self.manifest.setdefault("skill_overrides", {})
+        for key in list(overrides):
+            if key.startswith(prefix):
+                del overrides[key]
+
     def record_native_agent(self, agent, *, named=True):
-        """A native skill install does not grant permission to configure MCP."""
+        """MCP registration and native skill selection are independent choices."""
         manifest = self.manifest
+        rules = manifest.setdefault("agent_selection", {})
+        if named and not self._has_native_copies(agent):
+            if rules.get(agent, {}).get("paused"):
+                self._clear_agent_overrides(agent)
+            rules[agent] = {"mode": "named"}
         if agent not in manifest.get("configs", {}):
-            native_only = set(manifest.get("native_only_agents", ()))
-            if named and agent not in manifest.get("agents", ()):
-                manifest.setdefault("agent_selection", {})[agent] = {"mode": "named"}
-            native_only.add(agent)
-            manifest["native_only_agents"] = sorted(native_only)
+            manifest["native_only_agents"] = sorted(
+                {*manifest.get("native_only_agents", ()), agent}
+            )
         manifest["agents"] = sorted({*manifest.get("agents", ()), agent})
 
     def _native_selection(self, agent, *, scoped, reset, names, categories):
@@ -799,11 +826,7 @@ class Installer:
                         set(self.manifest.get("excluded_categories", ())) - set(categories)
                     ),
                 }
-                prefix = AGENTS[agent][1] + "/"
-                overrides = self.manifest.setdefault("skill_overrides", {})
-                for key in list(overrides):
-                    if key.startswith(prefix):
-                        del overrides[key]
+                self._clear_agent_overrides(agent)
             elif not rule and not names and self.manifest.get("native_skills_disabled"):
                 rule = {"mode": "selected"}
             if categories:
@@ -1008,17 +1031,23 @@ class Installer:
             and "bundled_names" not in self.manifest
         ):
             self.manifest["bundled_names"] = sorted(chosen)
+        paused = {
+            name
+            for name, rule in self.manifest.get("agent_selection", {}).items()
+            if rule.get("paused") and name in AGENTS
+        }
+        resume = native and (keep_hub or explicit or not self.updating or reset_skill_selection)
+        if resume and not scoped and agents is None:
+            selected = list(dict.fromkeys([*selected, *sorted(paused)]))
         restore_native = (
             keep_hub
-            and "skills" in active
             and self.manifest.get("native_skills_disabled")
             and not self.manifest.get("skill_overrides")
+            and ("skills" in active or bool(paused))
         )
         if not native:
             if explicit:
-                # Dropped copies must not return when a different agent opts in later.
-                self.manifest.pop("skill_overrides", None)
-                self.manifest.pop("agent_selection", None)
+                self._pause_native()
             self.manifest["native_skills_disabled"] = True
         elif not scoped and (
             (("skills" in active or skills_only) and not self.updating)
@@ -1165,9 +1194,10 @@ class Installer:
                     self._check_path(self.home / AGENTS[agent][0])
                     known = agent in self.manifest.get("configs", {})
                     native_only = set(self.manifest.get("native_only_agents", ()))
-                    if keep_hub and not known:
+                    if keep_hub:
                         self.record_native_agent(agent, named=scoped and bool(skill_names))
-                        native_only.add(agent)
+                        if not known:
+                            native_only.add(agent)
                     elif (
                         not skills_only
                         and not self.updating
@@ -1192,6 +1222,8 @@ class Installer:
                         names=skill_names,
                         categories=incoming,
                     )
+                    if resume:
+                        rule.pop("paused", None)
                     omit = excluded.difference(rule.get("included_categories", ())).union(
                         rule.get("excluded", ())
                     )
@@ -1222,7 +1254,7 @@ class Installer:
                             ) and (not chosen or skill.name in chosen)
                             if rule.get("mode") in {"named", "all"}:
                                 default = rule["mode"] == "all"
-                            if not overrides.get(key, default):
+                            if rule.get("paused") or not overrides.get(key, default):
                                 continue
                             if not overrides.get(key) and omit.intersection(categories):
                                 self.messages.append(
@@ -1354,10 +1386,7 @@ class Installer:
             self._check_runtime_idle()
         keep_hub = skills_only and self.hub_installed()
         if keep_hub:
-            self.manifest["native_skills_disabled"] = True
-            self.manifest.pop("skill_overrides", None)
-            self.manifest.pop("agent_selection", None)
-            self.manifest.pop("separate_native", None)
+            self._pause_native()
         for key, entry in list(self.manifest["entries"].items()):
             if keep_hub and not any(key.startswith(folder + "/") for _, folder in AGENTS.values()):
                 continue
@@ -1374,8 +1403,7 @@ class Installer:
         self.manifest["agents"] = [
             name
             for name in self.manifest.get("agents", [])
-            if name in self.manifest.get("configs", {})
-            or any(key.startswith(AGENTS[name][1] + "/") for key in self.manifest["entries"])
+            if keep_hub or name in self.manifest.get("configs", {}) or self._has_native_copies(name)
         ]
         if not self.manifest["entries"] and not self.manifest.get("configs"):
             for field in (

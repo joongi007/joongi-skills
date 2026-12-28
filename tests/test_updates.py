@@ -135,6 +135,20 @@ class UpdateTests(unittest.TestCase):
         Installer(self.home, self.source).install(["codex"])
         self.assertEqual(self.u.status()["mode"], "notify")
 
+    def test_automatic_refreshes_managed_copies_without_adding_mcp_registration(self):
+        (self.home / ".claude").mkdir()
+        manager = Installer(self.home, self.source)
+        manager.install(["claude"], skills_only=True, skill_names=["example"])
+        dest = self.home / ".claude/skills/example/SKILL.md"
+        self.assertEqual(dest.read_text(), "new")
+        self.skill.write_text("next")
+        self.u.mode("auto")
+        self.assertEqual(self.u.status()["agents"]["claude"], "managed")
+        self.assertEqual(self.u.check(daily=True)["status"], "updated")
+        self.assertEqual(dest.read_text(), "next")
+        self.assertEqual(self.u.check()["status"], "current")
+        self.assertFalse((self.home / ".claude.json").exists())
+
     def test_automatic_cannot_register_agent(self):
         (self.home / ".claude").mkdir()
         self.u.mode("auto")

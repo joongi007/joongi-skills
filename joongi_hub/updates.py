@@ -96,8 +96,20 @@ def installed(home, source):
     return manager
 
 
+def managed_agents(manager):
+    return set(manager.manifest.get("configs", {})) | set(
+        manager.manifest.get("native_only_agents", ())
+    )
+
+
+def target_matches(manager, agent):
+    if agent in manager.manifest.get("configs", {}):
+        return manager.registration_matches(agent)
+    return agent in manager.manifest.get("native_only_agents", ())
+
+
 def apply_release(manager, revision, automatic=False):
-    known = set(manager.manifest.get("configs", {}))
+    known = managed_agents(manager)
     detected = manager.detect()
     selected = [a for a in detected if not automatic or a in known]
     manager.keep_registration = True
@@ -176,7 +188,7 @@ def record_cli_update(manager, peer):
         if active.manifest != manager.manifest:
             return
         detected = manager.detect()
-        if any(a not in manager.skipped and not active.registration_matches(a) for a in detected):
+        if any(a not in manager.skipped and not target_matches(active, a) for a in detected):
             return
         local = {a: manager.skipped.get(a, "updated") for a in detected}
         hosts, issues = host_results(active, local, peer)
@@ -341,7 +353,7 @@ class Updates:
             return state
         manager = installed(self.home, ROOT)
         current = manager.manifest.get("release_revision")
-        known = manager.manifest.get("configs", {})
+        known = managed_agents(manager)
         agents = {}
         for agent in manager.detect():
             try:
@@ -349,7 +361,7 @@ class Updates:
                 agents[agent] = manager.manifest.get("skipped_agents", {}).get(
                     agent, "managed" if agent in known else "new"
                 )
-                if agent in known and not manager.registration_matches(agent):
+                if agent in known and not target_matches(manager, agent):
                     agents[agent] = "local_conflict"
             except InstallError:
                 agents[agent] = external_path_status(manager, agent)

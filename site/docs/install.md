@@ -53,7 +53,7 @@ Windows용 에이전트에는 PowerShell로 설치하세요. 스킬과 MCP Hub�
 1. PowerShell에서 `wsl.exe -l -q`로 설치한 배포판 이름을 확인하세요. WSL 터미널에서 Docker Compose와 단일 노드 k3s 중 하나를 준비하세요.
 2. WSL에서 Bash 명령으로 로컬 실행 관리를 포함해 설치하세요. 실행만 필요하면 `--runtime-only`를 붙입니다.
 3. Windows에서도 같은 구성을 고르고 PowerShell 설치 명령 끝에 `--wsl-distribution 'Ubuntu'`를 추가하세요. `Ubuntu`는 1단계에서 확인한 이름으로 바꾸세요.
-4. Windows에서 `joongi-skills status`를 실행해 `delegated_to_wsl`이 `true`인지 확인하세요. 작업 관리자와 실행 이미지는 WSL에서 관리합니다.
+4. PowerShell에서 `& "$HOME/.local/bin/joongi-skills.cmd" status`를 실행해 `delegated_to_wsl`이 `true`인지 확인하세요. 작업 관리자와 실행 이미지는 WSL에서 관리합니다.
 
 `LocalApplicationData is unavailable`이 뜨면 Windows 사용자 프로필에서 `AppData\Local` 폴더에 접근할 수 있는지 확인한 뒤 다시 실행하세요.
 
@@ -81,11 +81,11 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 - 디자인 묶음을 제외하려면 `--exclude-category design`을 붙이세요. 이 경우 설치기가 관리하는 미수정 사본은 제거 대상입니다.
 - 기존 Hub에서 `install --skills-only --agent codex --reset-skill-selection`을 실행하면 Codex의 선택만 초기화합니다. 새 이름이나 제외 항목을 지정하지 않으면 Codex에는 다음 업데이트에도 모든 기본 스킬을 설치합니다.
 - 공통 설정에서 `update --reset-skill-selection`을 실행하면 이름 선택, 제외 목록, 에이전트별 선택을 지웁니다. 다른 옵션을 주지 않으면 다시 전체를 선택합니다. `--reset-skill-selection --skill usual-korean`은 `usual-korean`만 선택합니다. 나머지 스킬 중 설치기가 관리하는 사본은 수정하거나 버전을 고정하지 않았다면 제거될 수 있습니다. 먼저 `--dry-run`으로 파일 변경 계획을 확인하세요.
-- 나중에 Hub도 쓰려면 위의 운영체제별 설치 명령을 다시 실행하면서 `install --with-hub`를 사용하세요. 설치한 관리 명령도 기존의 전체 저장소나 서명된 배포본을 다시 사용할 수 있으면 `joongi-skills install --components 'skills,hub'`로 전환할 수 있습니다.
+- 스킬에 MCP Hub만 추가하려면 `joongi-skills install --components 'skills,hub'`를 실행하세요. 원래 설치한 전체 저장소나 서명된 배포본을 가져올 수 있어야 합니다. 실행 관리까지 모두 켜려면 `joongi-skills install --with-hub`를 쓰세요.
 
 기존 Hub에서 새 에이전트에 스킬 하나만 추가하려면 공용 설치 관리에서 대상과 이름을 고르거나 `joongi-skills install --skills-only --agent codex --skill usual-korean`을 실행하세요. 다음 업데이트에서 이 에이전트에 다른 스킬이나 MCP 연결을 자동으로 추가하지 않습니다. 나중에 MCP도 연결하려면 `joongi-skills install --agent codex`를 실행하세요.
 
-스킬만 설치한 환경에서도 아래의 `joongi-skills status`, `update`, `uninstall` 명령을 그대로 씁니다. 이미 Hub가 있다면 스킬만 갱신하거나 제거할 때 `update --skills-only` 또는 `uninstall --skills-only`를 사용하세요.
+스킬만 설치한 환경에서도 아래의 `joongi-skills status`, `update`, `uninstall` 명령을 그대로 씁니다. 이미 Hub가 있다면 `uninstall --skills-only`로 에이전트의 스킬 사본만 제거할 수 있습니다. 일반 업데이트로는 복원되지 않습니다. 이전에 고른 스킬을 다시 설치하려면 `update --skills-only`를 쓰세요. `--agent codex`를 붙이면 Codex에만 복원합니다.
 
 ## 클론에서 설치
 
@@ -122,7 +122,7 @@ Hub를 연결해 두었다면 에이전트에게 이렇게 말해 보세요.
 | 자동 업데이트 | 새 stdio 연결에서 하루 한 번 확인하고, 서명을 검증한 공식 배포본을 적용합니다. 명시적인 업데이트 요청으로도 실행할 수 있습니다. |
 | 현재 버전 고정 | Hub를 통한 확인과 설치를 중단합니다. 고정을 풀려면 화면에서 다른 방식을 선택하세요. |
 
-자동 모드에서도 새 에이전트 등록과 배포본의 권한 선언 변경은 직접 승인해야 합니다. 설정을 바꿀 권한은 관리 화면에만 있습니다. 상시 실행하는 업데이트 서버는 없습니다. HTTP만 쓰는 경우에는 에이전트에게 확인을 요청하세요.
+자동 모드에서도 새 에이전트 등록과 배포본의 권한 선언 변경은 직접 승인해야 합니다. 스킬만 쓰도록 등록해 둔 에이전트는 선택한 사본만 갱신하고 MCP 연결은 추가하지 않습니다. 설정을 바꿀 권한은 관리 화면에만 있습니다. 상시 실행하는 업데이트 서버는 없습니다. HTTP만 쓰는 경우에는 에이전트에게 확인을 요청하세요.
 
 ### 업데이트가 끝나면
 

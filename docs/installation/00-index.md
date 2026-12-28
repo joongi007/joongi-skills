@@ -129,11 +129,11 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install --
 - 최초 설치에서 `--skill`을 생략하면 전체를 선택한다. 처음으로 `--skill`을 쓰면 지정한 이름만 기본 업데이트 대상이 된다. 이후 공통 설치에서 `--skill`을 반복하면 이름이 누적되며 새 에이전트에도 적용된다. 기존 Hub에서 `install --skills-only --agent codex --skill usual-korean`으로 추가한 사본은 Codex에만 반영한다. 다른 에이전트의 업데이트 대상과 Hub 검색 원본은 유지한다. 웹 설치 관리나 CLI로 처음 스킬만 따로 설치한 에이전트는 `native_only_agents`에 표시한다. 새 에이전트에 이름을 골라 설치했다면 다음 버전의 새 스킬도 자동으로 추가하지 않는다.
 - 공통 설정에서 `--reset-skill-selection`으로 이름·제외 목록과 에이전트별 선택을 비운다. 기존 Hub에서 `--skills-only --agent codex`와 함께 쓰면 Codex만 초기화한다. `--skill`을 따로 지정하지 않으면 Codex는 공통 제외 목록에 있던 스킬도 다시 설치하고 이후 업데이트에서 유지한다. 같은 명령에 `--skill`을 붙여 새 목록을 정하거나 생략해 전체를 선택한다. 선택을 초기화하면서 이름을 줄이면 기존에 관리하던 미선택 사본이 제거될 수 있다. 카테고리 제외에 따른 제거 대상은 `--dry-run`으로 확인한다.
 - Hub가 이미 설치된 환경에서 스킬만 갱신하거나 제거하려면 `update --skills-only`, `uninstall --skills-only`를 사용한다. 기존 Hub 실행 파일·MCP 등록은 계속 사용하며 설치 계약상 수정된 사본과 타 도구 소유 파일은 보호한다.
-- 스킬만 설치한 뒤 Hub를 추가하려면 클론 또는 다운로드 설치의 `install` 명령에 `--with-hub`를 붙인다.
+- 스킬만 설치한 뒤 MCP Hub를 추가하려면 `install --components 'skills,hub'`를 사용한다. `install --with-hub`는 실행 관리까지 포함한 세 가지 구성을 모두 켠다.
 
 ## 업데이트
 
-클론에서 최신 소스를 받은 뒤 업데이트한다. `install`은 명시적으로 설치할 때, `update`는 기존 선택과 설치 출처를 유지하면서 갱신할 때 사용한다. Hub를 남기고 `uninstall --skills-only`를 실행한 경우 일반 업데이트에서 네이티브 스킬을 다시 설치하지 않는다. 다시 설치하려면 `install` 또는 `update --skills-only`를 사용한다.
+클론에서 최신 소스를 받은 뒤 업데이트한다. `install`은 명시적으로 설치할 때, `update`는 기존 선택과 설치 출처를 유지하면서 갱신할 때 사용한다. Hub를 남기고 `uninstall --skills-only`를 실행한 경우 일반 업데이트에서 네이티브 스킬을 다시 설치하지 않는다. 이전에 선택한 사본을 복원하려면 `update --skills-only`를 사용한다. 기존 Hub에서 `--agent codex`까지 지정하면 Codex의 선택만 복원한다. MCP 연결만 등록한 에이전트에는 스킬을 따로 선택할 수 있다.
 
 클론 루트에서 새 버전을 받고 변경 계획을 확인한다.
 
@@ -241,7 +241,7 @@ WSL 안에서 실행하는 에이전트는 WSL 터미널에서 설치합니다. 
 Windows 에이전트도 이미 설치된 WSL Hub 하나를 사용하려면 Windows 설치 명령에
 `--wsl-distribution 배포판이름`을 명시합니다. 설치된 배포판 이름은 `wsl.exe --list --quiet`로 확인합니다.
 구성을 바꿀 때는 WSL에서 먼저 변경한 뒤 Windows에서 같은 구성을 선택합니다. `delegated_to_wsl`이 `true`이면 `bundled_source`는 WSL의 `joongi-skills status`에서 확인하세요.
-또는 WSL 관리 화면의 **Windows용 WSL 연결 생성**을 사용해 검토한 설정을 Windows 에이전트에 복사합니다.
+수동으로 등록하려면 WSL 관리 화면의 **연결 설정 → 수동 연결 설정**에서 에이전트를 고르세요. **Windows 에이전트에서 WSL 사용**을 펼쳐 배포판 이름을 확인하고 **Windows용 WSL 연결 생성 → Windows용 설정 복사**를 누릅니다. Windows 에이전트에 붙여 넣고 실행 명령이 `wsl.exe`인지 확인하세요.
 [상태 경로와 공유](../operations/07-state-consistency.md) · [연결 설정](../operations/06-connection-modes.md).
 
 ## 설치가 안 될 때

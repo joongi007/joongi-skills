@@ -57,7 +57,7 @@ printf '%s\n' '{"windows_drives":["C:","D:"]}' > policy.json
 joongi-hub workspace policy policy.json
 ```
 
-자동 시작을 켜지 않았다면 다른 터미널에서 `joongi-hub workspace worker`를 실행해 두세요. 처음 등록한 폴더로 돌아와 아래 명령을 실행합니다. `revision`은 조회한 설정이 그대로인지 확인하는 값이고, `request_id`는 같은 요청을 구별하는 값입니다.
+자동 시작을 켜지 않았다면 다른 터미널에서 `~/.local/bin/joongi-hub workspace worker`를 실행해 두세요. 처음 등록한 폴더로 돌아와 아래 명령을 실행합니다. `revision`은 조회한 설정이 그대로인지 확인하는 값이고, `request_id`는 같은 요청을 구별하는 값입니다.
 
 ```bash
 REV=$(joongi-hub workspace capacity --project demo | python3 -c '

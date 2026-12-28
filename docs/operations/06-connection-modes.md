@@ -131,7 +131,7 @@ HTTP에는 범위별 Bearer 자격증명이 필요하므로 URL만 복사하면 
 전역 스킬이나 다른 이름의 MCP를 Hub가 숨기지는 않는다.
 
 **수동 연결 설정**에는 선택한 에이전트 형식의 서버 항목을 표시한다.
-Windows 에이전트에서 WSL을 사용한다면 WSL 안에서 **Windows용 WSL 연결 생성**을 사용한다.
+Windows 에이전트에서 WSL을 사용한다면 **Windows 에이전트에서 WSL 사용**을 펼친다. 배포판 이름을 확인하고 **Windows용 WSL 연결 생성 → Windows용 설정 복사**를 누른다.
 배포판 이름과 현재 Linux Python·소스·상태 경로를 `wsl.exe -d 배포판 --exec …`의 인자 배열로 만든다.
 이 결과는 Windows 쪽 설정에 복사한다. 현재 환경의 자동 등록 버튼이 Windows 설정을 자동 수정하지는 않는다.
 HTTP 방식은 WSL 안에서 HTTP Hub를 실행하고 Windows에서 해당 localhost 주소에 접근할 수 있어야 한다.

@@ -24,7 +24,7 @@ from joongi_hub import (
 from joongi_hub.errors import RpcError
 from joongi_hub.kube_objects import UnconfirmedOwnership
 from joongi_hub.service import Hub
-from joongi_hub.workspace import Workspace, entry, get_preset, tick
+from joongi_hub.workspace import Workspace, entry, get_preset, reserve_launches, tick
 from joongi_hub.workspace_runtime import Runtime, checked_steps, compose_model, kubernetes_model
 from tests.test_workspace import Backend, sample
 
@@ -709,6 +709,64 @@ class WorkloadTests(unittest.TestCase):
         self.assertEqual(status["cleanup"], "released")
         self.assertTrue(status["retains_data"])
         self.assertTrue(status["retained_pv"])
+
+    def test_quick_slot_needs_fresh_service_health_within_its_lease(self):
+        p = self.project("demo")
+        self.ws.apply_policy({"parallel": 1, "per_project": 1, "quick_slot": True})
+        active = self.ws.submit(p, "api")
+        self.run_ticks()
+        pending = self.ws.submit(p, "check")
+        for delay, note in (
+            (46, "worker_sample_stale"),
+            (3601, "lease_expired_or_runtime_missing"),
+        ):
+            with patch("time.time", return_value=time.time() + delay):
+                self.assertEqual(self.ws.status(p, active["id"])["note"], note)
+                reserved = reserve_launches(self.ws, sample(), {p["id"]: p["root"]}, 1)
+                self.assertEqual(reserved, [])
+                self.assertEqual(self.ws.status(p, pending["id"])["note"], "concurrency_limit")
+
+    def test_deadline_between_cleanup_and_second_admission_prevents_launch(self):
+        project = self.project("demo")
+        self.ws.apply_policy({"parallel": 1, "per_project": 1, "queue_seconds": 60})
+        active = self.ws.submit(project, "api")
+        self.run_ticks()
+        waiting = self.ws.submit(project, "check")
+        self.run_ticks(1)
+        self.ws.stop(project, active["id"])
+        stop = self.backend.stop
+        with patch("time.time", return_value=waiting["created"] + 59) as clock:
+
+            def finish(job):
+                stop(job)
+                clock.return_value += 2
+
+            self.backend.stop = finish
+            self.run_ticks()
+        status = self.ws.status(project, waiting["id"])
+        self.assertEqual((status["state"], status["note"]), ("failed", "queue_expired"))
+        self.assertNotIn(waiting["id"], self.backend.started)
+
+    def test_expired_shared_queue_allows_return_but_not_another_holder(self):
+        source, first, second = (self.project(name) for name in ("src", "one", "two"))
+        self.ws.apply_policy({"infrastructure": True, "routing": True, "queue_seconds": 60})
+        service = {
+            **self.compose(),
+            "kind": "service",
+            "share_with": ["one", "two"],
+            "components": {"api": {**unit(), "port": 8080, "host_port": 19080}},
+        }
+        self.ws.configure(source, {"presets": {"api": service}})
+        self.assertEqual(self.ws.lease(first, "src/api", "acquire")["state"], "queued")
+        with patch("time.time", return_value=time.time() + 61):
+            with self.assertRaisesRegex(RpcError, "대기 시간이 끝났습니다"):
+                self.ws.lease(second, "src/api", "acquire")
+            self.assertEqual(self.ws.lease(first, "src/api", "release")["state"], "released")
+            self.run_ticks()
+            self.assertFalse(self.backend.states)
+            self.assertEqual(self.ws.lease(second, "src/api", "acquire")["state"], "queued")
+            self.run_ticks()
+            self.assertTrue(self.ws.shared(second)[0]["endpoints"])
 
     def test_provider_checkout_cannot_be_replaced_during_a_lease(self):
         self.check_shared_replacement(provider=True)
