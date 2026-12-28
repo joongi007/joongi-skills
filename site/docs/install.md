@@ -23,7 +23,7 @@
 
 `--components`에는 `skills`, `hub`, `runtime` 중 원하는 이름을 쉼표로 연결해 적으세요. 전체 구성으로 돌아가려면 `--components 'skills,hub,runtime'`을 사용합니다. `skills,runtime` 조합에서 에이전트는 스킬을 직접 읽고, MCP로는 실행 작업을 관리합니다.
 
-**기존 설치를 변경할 때** `--components`, `--hub-only`, `--runtime-only`는 선택을 교체합니다. 먼저 끝에 `--dry-run`을 붙여 제거 대상과 에이전트별 변경을 확인하세요. 같은 실행 파일을 쓰는 에이전트 전체에 적용됩니다.
+**기존 설치를 변경할 때** `--components`, `--hub-only`, `--runtime-only`는 선택을 교체합니다. 먼저 설치 명령에 `--dry-run`을 추가해 제거 대상과 에이전트별 변경을 확인하세요. [보안 설치에서 옵션을 넣는 위치](#보안-설치)도 확인할 수 있습니다. 같은 실행 파일을 쓰는 에이전트 전체에 적용됩니다.
 
 - **스킬만 추가**하려면 `--skills-only`를 쓰세요. 기존 MCP 등록과 Hub 검색 범위는 유지됩니다. **MCP 등록도 제거**하려면 `--components skills`를 사용하세요.
 - 실행 관리를 빼려면 대기 중인 작업과 상시 서비스를 포함해 모든 작업을 중지하고 회수가 끝날 때까지 기다리세요. 프로젝트 데이터와 인증정보는 그대로 남습니다.
@@ -52,7 +52,7 @@ Windows용 에이전트에는 PowerShell로 설치하세요. 스킬과 MCP Hub�
 
 1. PowerShell에서 `wsl.exe -l -q`로 설치한 배포판 이름을 확인하세요. WSL 터미널에서 Docker Compose와 단일 노드 k3s 중 하나를 준비하세요.
 2. WSL에서 Bash 명령으로 로컬 실행 관리를 포함해 설치하세요. 실행만 필요하면 `--runtime-only`를 붙입니다.
-3. Windows에서도 같은 구성을 고르고 PowerShell 설치 명령 끝에 `--wsl-distribution 'Ubuntu'`를 추가하세요. `Ubuntu`는 1단계에서 확인한 이름으로 바꾸세요.
+3. Windows에서도 같은 구성을 고르세요. PowerShell 간편 설치는 명령 끝에, [보안 설치](#보안-설치)는 블록 안에서 `install.ps1`을 실행하는 줄에 `--wsl-distribution 'Ubuntu'`를 추가하세요. `Ubuntu`는 1단계에서 확인한 이름으로 바꾸세요.
 4. PowerShell에서 `& "$HOME/.local/bin/joongi-skills.cmd" status`를 실행해 `delegated_to_wsl`이 `true`인지 확인하세요. 작업 관리자와 실행 이미지는 WSL에서 관리합니다.
 
 `LocalApplicationData is unavailable`이 뜨면 Windows 사용자 프로필에서 `AppData\Local` 폴더에 접근할 수 있는지 확인한 뒤 다시 실행하세요.
@@ -60,6 +60,11 @@ Windows용 에이전트에는 PowerShell로 설치하세요. 스킬과 MCP Hub�
 ## 보안 설치
 
 간편 설치는 스크립트가 실행된 다음 설치 번들의 서명을 확인합니다. 스크립트도 실행 전에 검증하려면 [설치 페이지](../index.html#install)에서 **보안 설치**를 펼치세요. JavaScript를 끈 브라우저에서는 두 운영체제의 명령이 모두 표시됩니다.
+
+`--dry-run`이나 `--wsl-distribution` 같은 추가 옵션은 복사한 **블록 안에서 설치 스크립트를 실행하는 줄**에 넣으세요. 아래는 그 줄의 끝부분만 보여 주는 예입니다. 서명 검증을 포함한 전체 블록을 실행하세요.
+
+- Bash에서는 닫는 괄호 **앞**에 넣습니다. 예를 들어 `bash "$install_dir/install.sh" install --runtime-only --dry-run)`으로 끝납니다.
+- PowerShell에서는 `-File "$installDir\install.ps1" install --runtime-only --wsl-distribution 'Ubuntu' --dry-run`처럼 같은 줄에 이어 씁니다. 다음 줄의 종료 코드 검사와 `finally` 블록은 그대로 둡니다.
 
 명령은 공식 저장소와 현재 `main` 커밋, 서명한 워크플로를 확인합니다. 검증에 실패하면 설치하지 않습니다. 배포 직후라면 새 버전의 배포가 끝난 뒤 다시 시도하세요.
 
@@ -85,7 +90,7 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 
 기존 Hub에서 새 에이전트에 스킬 하나만 추가하려면 공용 설치 관리에서 대상과 이름을 고르거나 `joongi-skills install --skills-only --agent codex --skill usual-korean`을 실행하세요. 다음 업데이트에서 이 에이전트에 다른 스킬이나 MCP 연결을 자동으로 추가하지 않습니다. 나중에 MCP도 연결하려면 `joongi-skills install --agent codex`를 실행하세요.
 
-스킬만 설치한 환경에서도 아래의 `joongi-skills status`, `update`, `uninstall` 명령을 그대로 씁니다. 이미 Hub가 있다면 `uninstall --skills-only`로 에이전트의 스킬 사본만 제거할 수 있습니다. 일반 업데이트로는 복원되지 않습니다. 이전에 고른 스킬을 다시 설치하려면 `update --skills-only`를 쓰세요. `--agent codex`를 붙이면 Codex에만 복원합니다.
+스킬만 설치한 환경에서도 아래의 `joongi-skills status`, `update`, `uninstall` 명령을 그대로 씁니다. 이미 Hub가 있다면 `uninstall --skills-only`로 에이전트의 스킬 사본만 제거할 수 있습니다. 일반 업데이트로는 복원되지 않습니다. 이전에 고른 스킬을 다시 설치하려면 `update --skills-only`를 쓰세요. `--agent codex`를 붙이면 Codex에만 복원합니다. 개인·팀 폴더의 스킬은 원래 폴더를 연결한 뒤 [설치 관리](skills.md)에서 다시 고르세요. 같은 이름의 기본 스킬로 자동 교체하지 않습니다.
 
 ## 클론에서 설치
 

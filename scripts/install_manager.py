@@ -545,7 +545,7 @@ class Installer:
             return actual == entry["files"]
         return path.is_file() and digest(path.read_bytes()) == entry["sha256"]
 
-    def stage_removal(self, path: Path) -> None:
+    def stage_removal(self, path: Path, *, keep_origin=False) -> None:
         key = self._key(path)
         previous = self.manifest["entries"].get(key)
         if path.exists() and (not previous or not self._managed_matches(path, previous)):
@@ -555,7 +555,8 @@ class Installer:
         self.manifest["entries"].pop(key, None)
         self.manifest.get("skill_pins", {}).pop(key, None)
         self.manifest.get("skill_versions", {}).pop(key, None)
-        self.manifest.get("custom_skills", {}).pop(key, None)
+        if not keep_origin:
+            self.manifest.get("custom_skills", {}).pop(key, None)
 
     def _stage(self, path: Path, value: bytes | Path, kind: str) -> dict:
         key = self._key(path)
@@ -802,8 +803,9 @@ class Installer:
         """MCP registration and native skill selection are independent choices."""
         manifest = self.manifest
         rules = manifest.setdefault("agent_selection", {})
-        if named and not self._has_native_copies(agent):
-            if rules.get(agent, {}).get("paused"):
+        paused = rules.get(agent, {}).get("paused")
+        if named and (paused or not self._has_native_copies(agent)):
+            if paused:
                 self._clear_agent_overrides(agent)
             rules[agent] = {"mode": "named"}
         if agent not in manifest.get("configs", {}):
@@ -827,7 +829,11 @@ class Installer:
                     ),
                 }
                 self._clear_agent_overrides(agent)
-            elif not rule and not names and self.manifest.get("native_skills_disabled"):
+            elif not names and (
+                rule.get("mode") == "connection"
+                or not rule
+                and self.manifest.get("native_skills_disabled")
+            ):
                 rule = {"mode": "selected"}
             if categories:
                 rule["excluded"] = sorted({*rule.get("excluded", ()), *categories})
@@ -1036,21 +1042,32 @@ class Installer:
             for name, rule in self.manifest.get("agent_selection", {}).items()
             if rule.get("paused") and name in AGENTS
         }
-        resume = native and (keep_hub or explicit or not self.updating or reset_skill_selection)
+        reinstall_defaults = (
+            not self.updating
+            and "skills" in active
+            and not any(self._has_native_copies(name) for name in AGENTS)
+        )
+        resume = native and (keep_hub or explicit or reinstall_defaults or reset_skill_selection)
         if resume and not scoped and agents is None:
             selected = list(dict.fromkeys([*selected, *sorted(paused)]))
         restore_native = (
             keep_hub
             and self.manifest.get("native_skills_disabled")
-            and not self.manifest.get("skill_overrides")
-            and ("skills" in active or bool(paused))
+            and (
+                "skills" in active
+                and (paused or not self.manifest.get("skill_overrides"))
+                or any(
+                    self.manifest["agent_selection"][name]["mode"] == "selected" for name in paused
+                )
+            )
         )
         if not native:
             if explicit:
                 self._pause_native()
             self.manifest["native_skills_disabled"] = True
         elif not scoped and (
-            (("skills" in active or skills_only) and not self.updating)
+            reinstall_defaults
+            or (keep_hub and not self.updating)
             or restore_native
             or skill_names
             or reset_skill_selection
@@ -1227,6 +1244,16 @@ class Installer:
                     omit = excluded.difference(rule.get("included_categories", ())).union(
                         rule.get("excluded", ())
                     )
+                    if resume:
+                        for custom in self.manifest.get("custom_skills", {}):
+                            if (
+                                custom.startswith(AGENTS[agent][1] + "/")
+                                and custom not in self.manifest["entries"]
+                            ):
+                                self.messages.append(
+                                    f"Restore {agent}/{custom.rsplit('/', 1)[-1]} from its custom "
+                                    "source in Hub skill management. Bundled copies are skipped."
+                                )
                     for skill in sorted(native_source.iterdir()):
                         if skill.is_dir() and (skill / "SKILL.md").is_file():
                             key = AGENTS[agent][1] + "/" + skill.name
@@ -1252,7 +1279,7 @@ class Installer:
                                 rule.get("mode") == "selected"
                                 or not self.manifest.get("native_skills_disabled")
                             ) and (not chosen or skill.name in chosen)
-                            if rule.get("mode") in {"named", "all"}:
+                            if rule.get("mode") in {"named", "all", "connection"}:
                                 default = rule["mode"] == "all"
                             if rule.get("paused") or not overrides.get(key, default):
                                 continue
@@ -1392,9 +1419,9 @@ class Installer:
                 continue
             path = self.home / key
             if not path.exists():
-                self.stage_removal(path)
+                self.stage_removal(path, keep_origin=keep_hub)
             elif self._managed_matches(path, entry):
-                self.stage_removal(path)
+                self.stage_removal(path, keep_origin=keep_hub)
                 self.messages.append(f"Remove {path}")
             else:
                 self.messages.append(f"Preserve locally changed path: {path}")

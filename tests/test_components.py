@@ -395,6 +395,57 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(state["native_copies"][agent], ["usual-korean"])
             self.assertTrue(self.manager().registration_matches(agent))
 
+    def test_modified_copy_does_not_hide_a_new_web_install_after_removal(self):
+        self.manage("install")
+        root = self.home / ".agents/skills"
+        modified = root / "usual-korean/SKILL.md"
+        modified.write_text("local edits")
+        self.manage("uninstall", "--skills-only")
+        hub = Hub(ROOT / "skills", self.state)
+        self.addCleanup(hub.close)
+        skills = hub.skill_manager
+        skills.home = self.home
+        skills.apply(skills.plan("install", ["engineering-playbook"], ["codex"])["id"])
+        self.manage("update")
+        self.assertEqual(modified.read_text(), "local edits")
+        self.assertTrue((root / "engineering-playbook/SKILL.md").is_file())
+        self.assertEqual(
+            self.manager().status()["native_copies"]["codex"],
+            ["engineering-playbook", "usual-korean"],
+        )
+
+    def test_reinstall_preserves_partial_restore_and_full_restore_enables_new_agents(self):
+        (self.home / ".claude").mkdir()
+        self.manage("install", "--skill", "usual-korean")
+        self.manage(
+            "install", "--skills-only", "--agent", "codex", "--skill", "engineering-playbook"
+        )
+        self.manage("uninstall", "--skills-only")
+        self.manage("update", "--skills-only", "--agent", "codex")
+        self.manage("install")
+        self.assertEqual(self.manager().status()["native_copies"]["claude"], [])
+        self.manage("update", "--skills-only")
+        (self.home / ".cursor").mkdir()
+        self.manage("update")
+        copies = self.manager().status()["native_copies"]
+        self.assertEqual(copies["cursor"], ["usual-korean"])
+        self.assertEqual(copies["claude"], copies["cursor"])
+        self.assertEqual(copies["codex"], ["engineering-playbook", "usual-korean"])
+
+    def test_mcp_only_web_registration_accepts_first_category_selection(self):
+        self.manage("install", "--hub-only", "--agent", "claude")
+        hub = Hub(ROOT / "skills", self.state)
+        self.addCleanup(hub.close)
+        connections = hub.agent_connections
+        connections.home = self.home
+        connections.apply(connections.plan(["codex"])["id"])
+        self.manage("install", "--skills-only", "--agent", "codex", "--exclude-category", "design")
+        self.manage("update")
+        self.assertEqual(
+            self.manager().status()["native_copies"]["codex"],
+            ["development-workflows", "engineering-playbook", "usual-korean"],
+        )
+
     def test_scoped_reset_survives_update_but_not_new_category_exclusions(self):
         (self.home / ".claude").mkdir()
         self.manage("install", "--exclude-category", "design")
@@ -694,7 +745,12 @@ class SelectionTests(unittest.TestCase):
             plan = manager.plan("install", ["team", "usual-korean"], ["codex"], refresh=True)
             manager.apply(plan["id"])
             download.assert_not_called()
+        self.manage("uninstall", "--skills-only")
+        self.manage("update", "--skills-only")
         self.manage("update")
+        self.assertEqual(self.manager().status()["native_copies"]["codex"], [])
+        self.assertFalse((self.home / ".agents/skills/usual-korean").exists())
+        manager.apply(manager.plan("install", ["team", "usual-korean"], ["codex"])["id"])
         self.manage("install", "--components", "skills,hub")
         for name in ("team", "usual-korean"):
             target = self.home / f".agents/skills/{name}/SKILL.md"

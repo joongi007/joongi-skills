@@ -408,8 +408,11 @@ class SkillManager:
                         installer.manifest.setdefault("skill_overrides", {})[key] = (
                             plan["operation"] == "install"
                         )
-                    if plan.get("custom_source") and plan["operation"] in {"install", "update"}:
-                        installer.manifest.setdefault("custom_skills", {})[key] = plan["source"]
+                    if plan["operation"] in {"install", "update"}:
+                        if plan.get("custom_source"):
+                            installer.manifest.setdefault("custom_skills", {})[key] = plan["source"]
+                        else:
+                            installer.manifest.get("custom_skills", {}).pop(key, None)
                     if action["action"] in {"install", "update"}:
                         staged = installer._stage(target, source, "tree")
                         if staged["files"] != action["incoming"]:

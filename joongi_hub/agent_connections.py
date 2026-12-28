@@ -133,7 +133,7 @@ class AgentConnections:
                 for agent in set(plan["agents"]) - previous:
                     if not manager._has_native_copies(agent):
                         manager.manifest.setdefault("agent_selection", {}).setdefault(
-                            agent, {"mode": "named"}
+                            agent, {"mode": "connection"}
                         )
             manager.manifest["agents"] = sorted(previous | set(plan["agents"]))
             for agent in plan["agents"]:

@@ -114,7 +114,7 @@ bash install.sh install
 
 ## 스킬만 설치하기
 
-클론 루트에서 아래 명령을 실행한다. 설치 관리 명령과 선택한 스킬 사본을 설치하며, Hub 실행 파일과 에이전트의 MCP 설정은 그대로 둔다. 다운로드 설치에서는 기존 명령 끝에 같은 옵션을 붙인다.
+클론 루트에서 아래 명령을 실행한다. 설치 관리 명령과 선택한 스킬 사본을 설치하며, Hub 실행 파일과 에이전트의 MCP 설정은 그대로 둔다. 간편 설치는 명령 끝에, 보안 설치는 블록 안에서 설치 스크립트를 실행하는 줄의 `install` 뒤에 같은 옵션을 붙인다. Bash에서는 마지막 `)` 앞에, PowerShell에서는 종료 코드 검사 전의 `-File` 줄에 넣는다.
 
 ```bash
 bash install.sh install --skills-only --agent codex --skill usual-korean
@@ -133,7 +133,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install --
 
 ## 업데이트
 
-클론에서 최신 소스를 받은 뒤 업데이트한다. `install`은 명시적으로 설치할 때, `update`는 기존 선택과 설치 출처를 유지하면서 갱신할 때 사용한다. Hub를 남기고 `uninstall --skills-only`를 실행한 경우 일반 업데이트에서 네이티브 스킬을 다시 설치하지 않는다. 이전에 선택한 사본을 복원하려면 `update --skills-only`를 사용한다. 기존 Hub에서 `--agent codex`까지 지정하면 Codex의 선택만 복원한다. MCP 연결만 등록한 에이전트에는 스킬을 따로 선택할 수 있다.
+클론에서 최신 소스를 받은 뒤 업데이트한다. `install`은 명시적으로 설치할 때, `update`는 기존 선택과 설치 출처를 유지하면서 갱신할 때 사용한다. Hub를 남기고 `uninstall --skills-only`를 실행한 경우 일반 업데이트에서 네이티브 스킬을 다시 설치하지 않는다. 이전에 선택한 사본을 복원하려면 `update --skills-only`를 사용한다. 기존 Hub에서 `--agent codex`까지 지정하면 Codex의 선택만 복원한다. MCP 연결만 등록한 에이전트에는 스킬을 따로 선택할 수 있다. 개인·팀 폴더에서 설치한 사본은 삭제해도 출처 구분을 유지한다. 기본 배포본으로 대체하지 않으므로 원래 폴더를 연결한 뒤 설치 관리에서 다시 선택한다.
 
 클론 루트에서 새 버전을 받고 변경 계획을 확인한다.
 
