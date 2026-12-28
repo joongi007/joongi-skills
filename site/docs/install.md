@@ -61,7 +61,7 @@ Windows용 에이전트에는 PowerShell로 설치하세요. 스킬과 MCP Hub�
 
 간편 설치는 스크립트가 실행된 다음 설치 번들의 서명을 확인합니다. 스크립트도 실행 전에 검증하려면 [설치 페이지](../index.html#install)에서 **보안 설치**를 펼치세요. JavaScript를 끈 브라우저에서는 두 운영체제의 명령이 모두 표시됩니다.
 
-`--dry-run`이나 `--wsl-distribution` 같은 추가 옵션은 복사한 **블록 안에서 설치 스크립트를 실행하는 줄**에 넣으세요. 아래는 그 줄의 끝부분만 보여 주는 예입니다. 서명 검증을 포함한 전체 블록을 실행하세요.
+**실행 관리만 설치하기 전에 변경 목록을 보려면** `--runtime-only --dry-run`을 씁니다. 아래는 복사한 블록에서 설치 스크립트를 실행하는 줄의 끝부분입니다. 옵션을 추가한 뒤 서명 검증을 포함한 전체 블록을 실행하세요.
 
 - Bash에서는 닫는 괄호 **앞**에 넣습니다. 예를 들어 `bash "$install_dir/install.sh" install --runtime-only --dry-run)`으로 끝납니다.
 - PowerShell에서는 `-File "$installDir\install.ps1" install --runtime-only --wsl-distribution 'Ubuntu' --dry-run`처럼 같은 줄에 이어 씁니다. 다음 줄의 종료 코드 검사와 `finally` 블록은 그대로 둡니다.
