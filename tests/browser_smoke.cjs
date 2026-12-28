@@ -9,6 +9,7 @@ const { mkdtempSync, rmSync, readFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { resolve, join } = require('node:path');
 const { once } = require('node:events');
+const { serveHomepage } = require('./fixtures/pages.cjs');
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE_PATH || 'playwright');
 const python = process.env.PYTHON || 'python3';
 const stateDir = mkdtempSync(join(tmpdir(), 'joongi-browser-'));
@@ -250,24 +251,7 @@ async function main() {
   }
   // Fulfil the actual static files at a project Pages path without network access.
   for (const origin of ['https://pages.example', 'http://preview.local']) {
-    await page.route(`${origin}/joongi-skills/**`, async (route) => {
-      const name =
-        new URL(route.request().url()).pathname.slice('/joongi-skills/'.length) || 'index.html';
-      const allowed = {
-        'index.html': 'text/html',
-        'tokens.css': 'text/css',
-        'style.css': 'text/css',
-        'install.js': 'application/javascript',
-        'screens/search.png': 'image/png',
-        'screens/project-setup.png': 'image/png',
-        'screens/runtime.png': 'image/png',
-      };
-      if (!Object.hasOwn(allowed, name)) return route.fulfill({ status: 404, body: '' });
-      return route.fulfill({
-        contentType: allowed[name],
-        body: readFileSync(resolve(__dirname, '../site', name)),
-      });
-    });
+    await page.route(`${origin}/joongi-skills/**`, serveHomepage);
   }
   await page.goto('https://pages.example/joongi-skills/');
   const preview = page.locator('img[src="screens/runtime.png"]');

@@ -1,38 +1,20 @@
 'use strict';
 const assert = require('node:assert/strict');
-const { readFileSync, mkdirSync } = require('node:fs');
-const { resolve, join } = require('node:path');
+const { mkdirSync } = require('node:fs');
+const { join } = require('node:path');
 const { chromium } = require('playwright');
+const { serveHomepage } = require('./fixtures/pages.cjs');
 let browser;
 async function main() {
   browser = await chromium.launch({ headless: true });
   const context = await browser.newContext({ permissions: ['clipboard-read', 'clipboard-write'] });
   const errors = [];
-  const localAssets = async (route) => {
-    const url = new URL(route.request().url());
-    if (url.href.split('#')[0] === 'https://pages.example/joongi-skills/docs/install.html')
-      return route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<h1>설치 안내</h1>' });
-    const allowed = {
-      'index.html': 'text/html',
-      'style.css': 'text/css',
-      'navigation.css': 'text/css',
-      'tokens.css': 'text/css',
-      'install.js': 'application/javascript',
-      'screens/search.png': 'image/png',
-      'screens/runtime.png': 'image/png',
-      'screens/project-setup.png': 'image/png',
-    };
-    const name = url.pathname.slice('/joongi-skills/'.length) || 'index.html';
-    if (!['pages.example', 'preview.local'].includes(url.hostname) || !Object.hasOwn(allowed, name))
-      return route.abort();
-    await route.fulfill({
-      contentType: allowed[name],
-      body: readFileSync(resolve(__dirname, '../site', name)),
-    });
-  };
-  await context.route('**/*', localAssets);
+  await context.route('**/*', serveHomepage);
+  await context.route('https://pages.example/joongi-skills/docs/install.html', (route) =>
+    route.fulfill({ contentType: 'text/html; charset=utf-8', body: '<h1>설치 안내</h1>' }),
+  );
   const plain = await browser.newContext({ javaScriptEnabled: false });
-  await plain.route('**/*', localAssets);
+  await plain.route('**/*', serveHomepage);
   const fallback = await plain.newPage();
   await fallback.goto('https://pages.example/joongi-skills/');
   assert.equal(await fallback.locator('.install-box .copy:visible').count(), 0);
