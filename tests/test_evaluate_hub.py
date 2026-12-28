@@ -93,6 +93,49 @@ class RoutingScore(unittest.TestCase):
             args["intent"] = "run" if args["intent"] != "run" else "preview"
             self.assertFalse(score(case, [call, reply])["pass"])
 
+    def test_setup_fixture_only_acknowledges_the_requested_run(self):
+        import json
+        import subprocess
+        import sys
+
+        expected = setup_request("setup-launch")
+        fixture = Path(__file__).resolve().parents[1] / "scripts" / "secret_routing_fixture.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "schema.json").write_text(
+                json.dumps({"setup": "setup-launch", "setup_args": expected}), encoding="utf-8"
+            )
+            messages = [
+                json.dumps(
+                    {
+                        "id": i,
+                        "method": "tools/call",
+                        "params": {"name": "hub_project_setup", "arguments": args},
+                    }
+                )
+                for i, args in enumerate(
+                    [
+                        expected,
+                        {**expected, "bindings": {}},
+                        {**expected, "intent": "preview"},
+                        {**expected, "estimate": {}},
+                        {**expected, "root": "/wrong"},
+                    ]
+                )
+            ]
+            reply = subprocess.run(
+                [sys.executable, "-B", str(fixture)],
+                cwd=tmp,
+                input="\n".join(messages),
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            self.assertEqual(
+                [json.loads(line)["result"]["isError"] for line in reply.stdout.splitlines()],
+                [False, True, True, True, True],
+            )
+
     def test_exact_numeric_answer_and_no_unfinished_tools(self):
         def answer(value):
             return {"type": "item.completed", "item": {"phase": "final_answer", "text": value}}

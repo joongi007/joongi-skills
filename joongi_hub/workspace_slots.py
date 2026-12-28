@@ -60,6 +60,12 @@ def within_limit(policy, rows):
 
 
 def guidance(note, *, grouped=False):
+    if note == "checkout_changed":
+        return "프로젝트 폴더가 바뀌었습니다. 작업 경로와 실행 구성을 다시 확인하세요."
+    if note == "pod_evicted":
+        return "k3s가 Pod를 퇴거시켰습니다. 노드의 가용 자원과 이벤트를 확인하세요."
+    if note == "job_failed":
+        return "k3s 작업이 실패했습니다. 어느 단계에서 실패했는지 Pod 상태와 이벤트를 확인하세요."
     if note == "workload_spec_changed":
         return "클러스터의 작업 구성이 바뀌어 실행을 중단했습니다."
     if note == "job_deadline_exceeded":
@@ -88,7 +94,7 @@ def guidance(note, *, grouped=False):
         )
     if note == "concurrency_limit":
         if grouped:
-            return "자리가 나면 모든 단계를 함께 시작합니다. 쓰지 않는 개발 서비스는 중지해 주세요."
+            return "자리가 나면 순서대로 실행합니다. 쓰지 않는 개발 서비스는 중지해 주세요."
         return (
             "다른 작업이 끝날 때까지 기다리세요. 서비스가 자리를 모두 차지하면 "
             "API·DB와 테스트를 steps 구성 하나로 요청하세요."

@@ -585,6 +585,13 @@ def score(case, events):
         "answer": answer[:500],
         "actions": [a.get("action") for a in secret_actions],
         "fields": [sorted(a) for a in secret_actions],
+        "setup_mismatch": sorted(
+            key
+            for key in setup_request(case)
+            if not secret_actions or secret_actions[0].get(key) != setup_request(case)[key]
+        )
+        if case in SETUP_CASES
+        else [],
         "succeeded": succeeded,
         "searches": searches,
         "attempts": submissions,
@@ -748,6 +755,7 @@ def evaluate(case, model, compact=False, *, local_mode=None):
                     snapshot = {
                         "tool": routing_tool(case),
                         "setup": case if case in SETUP_CASES else None,
+                        "setup_args": setup_request(case) if case in SETUP_CASES else None,
                         "pinned": case == "update-pinned",
                         "inspection": app.environments.call(
                             {"action": "inspect"}, "fixture", False

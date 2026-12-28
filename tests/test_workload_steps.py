@@ -17,6 +17,7 @@ from joongi_hub import (
     kube_guard,
     kube_resources,
     workspace_imports,
+    workspace_sessions,
     workspace_settings,
     worktrees,
 )
@@ -24,7 +25,7 @@ from joongi_hub.errors import RpcError
 from joongi_hub.kube_objects import UnconfirmedOwnership
 from joongi_hub.service import Hub
 from joongi_hub.workspace import Workspace, entry, get_preset, tick
-from joongi_hub.workspace_runtime import checked_steps, compose_model, kubernetes_model
+from joongi_hub.workspace_runtime import Runtime, checked_steps, compose_model, kubernetes_model
 from tests.test_workspace import Backend, sample
 
 
@@ -323,8 +324,6 @@ class WorkloadTests(unittest.TestCase):
         self.assertFalse(result["saved"])
 
     def test_recovered_objects_are_pinned_before_cleanup_attempt(self):
-        from joongi_hub.workspace_runtime import Runtime
-
         p = self.project("one")
         j = self.ws.submit(p, "api")
         self.run_ticks()
@@ -452,6 +451,7 @@ class WorkloadTests(unittest.TestCase):
         for case, seconds, terminal in [
             ("before", 14, "succeeded"),
             ("late", 16, "failed"),
+            ("cross", 15.5, "failed"),
             ("unhealthy", None, "failed"),
             ("created", None, "failed"),
         ]:
@@ -463,18 +463,20 @@ class WorkloadTests(unittest.TestCase):
             ready = "unhealthy" if case == "unhealthy" else "healthy"
             status = "exited" if seconds else "created"
             rows = (
-                f"db|running|0|{ready}|x\napi|running|0|healthy|x\n"
-                f"test|{status}|0||0001-01-01T00:00:00Z"
+                f"db|running|0|{ready}|x|\napi|running|0|healthy|x|\n"
+                f"test|{status}|0||0001-01-01T00:00:00Z|{end.strftime('%Y-%m-%dT%H:%M:%S.%f000Z')}"
             )
 
-            def command(runtime, entry, *args, end=end, rows=rows):
+            now = [began + {"unhealthy": 5, "cross": 14.5}.get(case, 17)]
+
+            def command(runtime, entry, *args, rows=rows, now=now):
                 self.assertEqual(args[:2], ("container", "inspect"))
-                if "FinishedAt" in args[3]:
-                    return end.strftime("%Y-%m-%dT%H:%M:%S.%f000Z")
+                self.assertIn("FinishedAt", args[3])
+                now[0] += 1.5
                 return rows
 
             with (
-                patch("time.time", return_value=began + (5 if case == "unhealthy" else 17)),
+                patch("time.time", side_effect=lambda now=now: now[0]),
                 patch.object(compose_objects, "docker", side_effect=command),
                 patch.object(compose_objects, "objects", return_value=ids),
                 patch.object(
@@ -490,6 +492,124 @@ class WorkloadTests(unittest.TestCase):
                 self.assertEqual(result["failed_step"], "db")
                 self.assertEqual(result["note"], "readiness_failed")
                 self.assertIn("준비 검사", result["guidance"])
+
+    def test_heartbeat_does_not_replace_job_deadline_with_session_close(self):
+        p = self.project("heartbeat")
+        self.ws.configure(p, {"presets": {"suite": {**suite(self.compose()), "seconds": 60}}})
+        self.ws.apply_policy({"agent_sessions": True})
+        session = workspace_sessions.Session(self.ws)
+        self.addCleanup(session.close)
+        token = workspace_sessions.current.set(session)
+        try:
+            job = self.submit(p)
+        finally:
+            workspace_sessions.current.reset(token)
+        self.run_ticks(1)
+        start = self.ws.status(p, job["id"])["started"]
+        with patch("time.time", return_value=start + 30):
+            session.refresh(False)
+
+        def finished(work):
+            work["finished_at"] = datetime.fromtimestamp(start + 59, timezone.utc).strftime(
+                "%Y-%m-%dT%H:%M:%S.%fZ"
+            )
+            return "succeeded"
+
+        with (
+            patch("time.time", return_value=start + 61),
+            patch.object(self.backend, "state", side_effect=finished),
+        ):
+            session.refresh(False)
+            self.run_ticks()
+        self.assertEqual(self.ws.status(p, job["id"])["state"], "succeeded")
+
+    def test_recovery_preserves_failure_cause(self):
+        p = self.project("retry")
+        job = self.submit(p)
+        self.run_ticks(1)
+
+        def failure(work):
+            work["failure"] = "readiness_failed:api"
+            return "failed"
+
+        self.backend.unavailable = True
+        with patch.object(self.backend, "state", side_effect=failure):
+            self.run_ticks()
+        item = self.ws.status(p, job["id"])
+        self.assertEqual(
+            (item["note"], item["original_note"], item["failed_step"]),
+            ("cleanup_retry", "readiness_failed", "api"),
+        )
+        self.backend.unavailable = False
+        self.run_ticks()
+        item = self.ws.status(p, job["id"])
+        self.assertEqual(
+            (item["state"], item["note"], item["failed_step"]),
+            ("failed", "readiness_failed", "api"),
+        )
+
+    def test_replaced_checkout_hides_addresses_and_invalidates_settings(self):
+        root, _ = new_worktrees(self.root)
+        p = self.project("app", root)
+        self.ws.apply_policy({"routing": True})
+        change = {
+            "presets": {
+                "api": {
+                    **self.compose(),
+                    "kind": "service",
+                    "components": {"web": {**unit(), "port": 8000, "host_port": 19661}},
+                }
+            }
+        }
+        self.ws.configure(p, change)
+        form = workspace_settings.owner(self.ws, p)
+        job = self.ws.submit(p, "api")
+        self.run_ticks()
+        self.assertTrue(self.ws.status(p, job["id"])["endpoints"])
+        root.rename(self.root / "former")
+        root.mkdir()
+        self.assertNotIn("endpoints", self.ws.status(p, job["id"]))
+        self.assertEqual(self.ws.status(p)["presets"], [])
+        with self.assertRaises(RpcError):
+            workspace_settings.owner(
+                self.ws, p, {"decision": "save", "revision": form["revision"], "change": change}
+            )
+        self.run_ticks()
+        self.assertFalse(self.backend.states)
+        self.assertEqual(self.ws.status(p, job["id"])["note"], "checkout_changed")
+
+    def test_cluster_failure_uses_verified_pod_evidence(self):
+        p = self.project("cluster")
+        job = self.submit(p)
+        with self.ws.db(write=False) as db:
+            work = entry(self.ws.find(db, p, job["id"]))
+        work["preset"].update(backend="k3s", namespace="joongi-run")
+        controller = kubernetes_model(work)["items"][0]
+        controller["metadata"]["uid"] = "owned"
+        controller["status"] = {
+            "conditions": [{"status": "True", "type": "Failed", "reason": "BackoffLimitExceeded"}]
+        }
+        failed = {"containerStatuses": [{"name": "test", "state": {"terminated": {"exitCode": 1}}}]}
+        engine = Runtime()
+        for uid, status, wanted in [
+            ("owned", {"reason": "Evicted"}, "pod_evicted"),
+            ("foreign", failed, "job_failed"),
+            ("owned", {}, "job_failed"),
+            ("owned", failed, "step_failed:test"),
+        ]:
+            pod = {
+                "metadata": {"ownerReferences": [{"uid": uid, "controller": True}]},
+                "status": status,
+            }
+            with patch.object(
+                engine,
+                "kube",
+                side_effect=[json.dumps({"items": [controller]}), json.dumps({"items": [pod]})],
+            ):
+                self.assertEqual(engine.cluster_state(work), "failed")
+                self.assertEqual(work["failure"], wanted)
+                if wanted != "step_failed:test":
+                    self.assertEqual(engine.logs(work), "")
 
     def test_detaching_a_project_separates_old_request_ids(self):
         identities = []
@@ -558,6 +678,54 @@ class WorkloadTests(unittest.TestCase):
         self.run_ticks()
         self.assertFalse(self.backend.states)
         self.assertEqual(self.ws.shared(consumer), [])
+
+    def test_pause_before_next_step_releases_job_even_without_step_name(self):
+        project = self.project("pause")
+        job = self.submit(project)
+        self.run_ticks(1)
+        self.ws.pause(True)
+        runtime = Runtime(lambda *_: "")
+        rows = "db|running|0|healthy|x|\napi|created|0||0001-a|\ntest|created|0||0001-b|"
+        owned = {name: name for name in ("db", "api", "test")}
+        with (
+            patch.object(compose_objects, "objects", return_value=owned),
+            patch.object(compose_objects, "docker", return_value=rows),
+            patch.object(runtime, "docker", return_value=""),
+            patch.object(runtime, "stop") as stop,
+        ):
+            for _ in range(2):
+                tick(self.ws, runtime, sample())
+        stop.assert_called_once()
+        result = self.ws.status(project, job["id"])
+        self.assertEqual(result["state"], "failed")
+        self.assertEqual(result["note"], "step_start_blocked")
+        self.assertEqual(result["cleanup"], "released")
+
+    def test_fixed_port_waiter_keeps_position_during_auto_port_refresh(self):
+        p = self.project("fixed")
+        self.ws.apply_policy({"parallel": 8, "per_project": 8, "routing": True})
+
+        def service(port):
+            return {
+                **self.compose(),
+                "kind": "service",
+                "components": {"app": {**unit(), "port": 80, "host_port": port}},
+            }
+
+        config = {
+            "auto": service("auto"),
+            "fixed": service(18888),
+            "check": {**self.compose(), "kind": "job", "components": {"test": unit()}},
+        }
+        self.ws.configure(p, {"presets": config})
+        self.ws.submit(p, "auto")
+        with patch.object(self.backend, "ports", return_value={"app": 18889}, create=True):
+            self.run_ticks()
+            fixed = self.ws.submit(p, "fixed")
+            for _ in range(2):
+                self.ws.submit(p, "check")
+            self.run_ticks(1)
+        self.assertIn(fixed["id"], self.backend.started)
 
     def test_deferred_script_survives_admission_retry(self):
         from tests.test_workspace_live import PY
@@ -643,8 +811,6 @@ class WorkloadTests(unittest.TestCase):
         def command(args, payload):
             calls.append(args)
             return "b" * 64 + "|db|" + j["id"] + "|X"
-
-        from joongi_hub.workspace_runtime import Runtime
 
         with self.assertRaises(UnconfirmedOwnership):
             compose_objects.stop(Runtime(command), work)

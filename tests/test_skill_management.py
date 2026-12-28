@@ -24,6 +24,9 @@ class SkillManagement(unittest.TestCase):
         (self.source / "joongi_hub").mkdir()
         (self.source / "joongi_hub/__main__.py").write_text("print('hub-ok')\n")
         self.hub = Hub(self.source / "skills", self.root / "state")
+        source = patch("joongi_hub.skill_management.BUNDLED", self.source / "skills")
+        source.start()
+        self.addCleanup(source.stop)
         self.addCleanup(self.hub.close)
         self.home = self.root / "home"
         (self.home / ".codex").mkdir(parents=True)

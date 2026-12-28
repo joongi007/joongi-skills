@@ -279,6 +279,132 @@ class SelectionTests(unittest.TestCase):
         self.assertTrue((self.home / ".agents/skills/usual-korean/SKILL.md").exists())
         self.assertEqual(self.manager().status()["components"], ["runtime"])
 
+    def test_partial_release_does_not_retire_a_separate_native_copy_on_reinstall(self):
+        self.manage("install", "--components", "skills,hub", "--skill", "usual-korean")
+        cur = self.manager()
+        cur.manifest.update(
+            download_base="https://example.invalid/trial",
+            source=str(cur.runtime),
+            release_revision="a" * 40,
+        )
+        cur.manifest_path.write_text(json.dumps(cur.manifest))
+        native = self.home / ".agents/skills/engineering-playbook/SKILL.md"
+        with (
+            patch(
+                "scripts.install_manager.__file__", str(cur.runtime / "scripts/install_manager.py")
+            ),
+            patch("scripts.install_manager.download_bundle", return_value=ROOT),
+            redirect_stdout(io.StringIO()),
+        ):
+            common = ["--home", str(self.home)]
+            for args in (
+                ["install", "--skills-only", "--skill", "engineering-playbook"],
+                ["update"],
+                ["install"],
+            ):
+                self.assertEqual(main([*args, *common]), 0)
+                self.assertTrue(native.is_file())
+                self.assertEqual(self.manager().status()["bundled_source"], ["usual-korean"])
+        self.manage("install", "--components", "skills")
+        self.assertNotIn("download_base", self.manager().manifest)
+        self.assertEqual(self.manager().manifest["source"], str(ROOT))
+
+    def test_switch_accounts_for_explicit_agents_without_default_detection_folders(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            Installer(home, ROOT).install(["codex"], components=["skills"])
+            native = home / ".agents/skills/usual-korean/SKILL.md"
+            self.assertTrue(native.exists())
+            Installer(home, ROOT).install(components=["hub"])
+            self.assertFalse(native.exists())
+            self.assertTrue(Installer(home, ROOT).registration_matches("codex"))
+            Installer(home, ROOT).install(["claude"], components=["hub"])
+            Installer(home, ROOT).install(components=["skills", "hub"])
+            self.assertTrue((home / ".claude/skills/usual-korean/SKILL.md").exists())
+
+    def test_plain_reinstall_preserves_connection_overrides(self):
+        manager = self.manager()
+        manager.connection = {
+            "command": "example",
+            "args": [
+                "stdio",
+                "--state-dir",
+                str(self.home / "state"),
+                "--skills-dir",
+                str(self.home / "personal"),
+            ],
+        }
+        manager.install(["codex"], components=["hub"])
+        original = self.config.read_bytes()
+        self.manage("install")
+        self.assertEqual(self.config.read_bytes(), original)
+
+    def test_custom_standalone_source_stays_separate_from_bundled_updates(self):
+        from tests.test_projects import skill
+
+        self.manage("install", "--hub-only")
+        custom = self.home / "my-team"
+        for name in ("team", "usual-korean"):
+            skill(custom, name, "local team")
+        hub = Hub(custom, self.state)
+        self.addCleanup(hub.close)
+        manager = hub.skill_manager
+        manager.home = self.home
+        self.assertEqual(manager.status()["available"], ["team", "usual-korean"])
+        with patch("scripts.install_manager.download_bundle") as download:
+            plan = manager.plan("install", ["team", "usual-korean"], ["codex"], refresh=True)
+            manager.apply(plan["id"])
+            download.assert_not_called()
+        self.manage("update")
+        self.manage("install", "--components", "skills,hub")
+        for name in ("team", "usual-korean"):
+            target = self.home / f".agents/skills/{name}/SKILL.md"
+            self.assertIn("local team", target.read_text())
+        self.assertEqual(self.manager().manifest["source"], str(ROOT))
+        skill(custom, "team", "changed team")
+        update = manager.plan("update", ["team"], ["codex"])
+        manager.apply(update["id"])
+        self.assertIn("changed team", (self.home / ".agents/skills/team/SKILL.md").read_text())
+        remove = manager.plan("remove", ["usual-korean"], ["codex"])
+        manager.apply(remove["id"])
+        self.assertNotIn(".agents/skills/usual-korean", self.manager().manifest["custom_skills"])
+
+    def test_empty_manifest_is_a_fresh_install(self):
+        for _ in range(2):
+            self.manage("install", "--skill", "usual-korean")
+            self.assertEqual(self.manager().status()["bundled_source"], ["usual-korean"])
+            self.manage("uninstall")
+
+    def test_checkout_can_use_a_private_directory_named_skills(self):
+        from tests.test_projects import skill
+
+        personal = self.home / "alternate" / "skills"
+        for name in ("usual-korean", "team"):
+            skill(personal, name, "mine")
+        hub = Hub(personal, self.state)
+        self.addCleanup(hub.close)
+        manager = hub.skill_manager
+        manager.home = self.home
+        plan = manager.plan("install", ["usual-korean", "team"], ["codex"])
+        manager.apply(plan["id"])
+        self.manage("install", "--components", "skills,hub")
+        for name in ("usual-korean", "team"):
+            self.assertIn("mine", (self.home / f".agents/skills/{name}/SKILL.md").read_text())
+
+    def test_update_recalls_an_explicit_agent_with_only_native_copies(self):
+        from tests.test_projects import skill
+
+        source = self.home / "source"
+        skill(source / "skills", "api", "original")
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            Installer(home, source).install(["codex"], skills_only=True)
+            self.assertFalse((home / ".codex").exists())
+            skill(source / "skills", "api", "new")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["update", "--home", str(home), "--source", str(source)]), 0)
+            self.assertIn("new", (home / ".agents/skills/api/SKILL.md").read_text())
+
     def test_custom_state_managed_registration_also_protects_active_runs(self):
         from joongi_hub.workspace import Workspace
 

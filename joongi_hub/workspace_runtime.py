@@ -865,6 +865,40 @@ class Runtime:
             kube_forward.stop(self, entry["id"])
         return state
 
+    def job_pods(self, entry, job):
+        uid = job["metadata"]["uid"]
+        if not uid:
+            return []
+        pods = json.loads(
+            self.kube(entry, "get", "pods", "-l", f"{LABEL}={entry['id']}", "-o", "json")
+        )["items"]
+        return [
+            pod
+            for pod in pods
+            if any(
+                ref.get("uid") == uid and ref.get("controller") is True
+                for ref in pod["metadata"].get("ownerReferences", [])
+            )
+        ]
+
+    def job_failure(self, entry, job, condition):
+        if condition.get("reason") == "DeadlineExceeded":
+            return "job_deadline_exceeded"
+        try:
+            pods = self.job_pods(entry, job)
+            if len(pods) == 1:
+                status = pods[0].get("status", {})
+                if status.get("reason") == "Evicted":
+                    return "pod_evicted"
+                check = entry["preset"]["steps"][-1]
+                for container in status.get("containerStatuses", ()):
+                    terminated = container.get("state", {}).get("terminated", {})
+                    if container.get("name") == check and terminated.get("exitCode", 0) > 0:
+                        return "step_failed:" + check
+        except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+            pass
+        return "job_failed"
+
     def cluster_state(self, entry):
         preset = entry["preset"]
         kind = "job" if preset["kind"] == "job" else "deployment"
@@ -914,17 +948,11 @@ class Runtime:
                         "completionTime"
                     ) or condition.get("lastTransitionTime")
                     if condition["type"] == "Failed" and preset.get("steps"):
-                        entry["failure"] = (
-                            "job_deadline_exceeded"
-                            if condition.get("reason") == "DeadlineExceeded"
-                            else "step_failed:" + preset["steps"][-1]
-                        )
+                        entry["failure"] = self.job_failure(entry, found[0], condition)
                     return "succeeded" if condition["type"] == "Complete" else "failed"
             if not found[0].get("status", {}).get("active"):
                 return "starting"
-            pods = json.loads(
-                self.kube(entry, "get", "pods", "-l", f"{LABEL}={entry['id']}", "-o", "json")
-            )["items"]
+            pods = self.job_pods(entry, found[0])
             running = any(
                 pod.get("status", {}).get("phase") == "Running"
                 and (
@@ -935,10 +963,6 @@ class Runtime:
                     )
                 )
                 and not pod["metadata"].get("deletionTimestamp")
-                and any(
-                    r.get("uid") == found[0]["metadata"]["uid"] and r.get("controller")
-                    for r in pod["metadata"].get("ownerReferences", [])
-                )
                 for pod in pods
             )
             return "running" if running else "starting"
@@ -985,9 +1009,16 @@ class Runtime:
     def logs(self, entry):
         if entry["preset"]["backend"] == "compose":
             runner = entry["preset"].get("steps", [])[-1:]
-            if runner and entry.get("failure"):
-                runner = [entry["failure"].split(":", 1)[1]]
+            failed = entry.get("failure", "").partition(":")[2]
+            if runner and failed in entry["preset"]["steps"]:
+                runner = [failed]
             return self.docker(entry, "logs", "--no-color", "--tail", "80", *runner)
+        if (
+            entry["preset"].get("steps")
+            and entry.get("failure")
+            and not entry["failure"].startswith("step_failed:")
+        ):
+            return ""
         return self.kube(
             entry,
             "logs",

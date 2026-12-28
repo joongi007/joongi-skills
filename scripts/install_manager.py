@@ -555,6 +555,7 @@ class Installer:
         self.manifest["entries"].pop(key, None)
         self.manifest.get("skill_pins", {}).pop(key, None)
         self.manifest.get("skill_versions", {}).pop(key, None)
+        self.manifest.get("custom_skills", {}).pop(key, None)
 
     def _stage(self, path: Path, value: bytes | Path, kind: str) -> dict:
         key = self._key(path)
@@ -581,7 +582,16 @@ class Installer:
         return entry
 
     def detect(self) -> list[str]:
-        return [name for name, (directory, _) in AGENTS.items() if (self.home / directory).is_dir()]
+        return [
+            name
+            for name, (directory, target) in AGENTS.items()
+            if (self.home / directory).is_dir()
+            or (
+                name in self.manifest.get("agents", ())
+                and (self.home / target).is_dir()
+                and any(path.startswith(target + "/") for path in self.manifest["entries"])
+            )
+        ]
 
     def hub_installed(self) -> bool:
         filename = "joongi-hub.cmd" if os.name == "nt" else "joongi-hub"
@@ -866,7 +876,7 @@ class Installer:
         if self.source == self.runtime and (
             set(active) - set(previous)
             or self.manifest.get("separate_native")
-            or (self.manifest.get("bundled_names") and reset_skill_selection)
+            or ("hub" in previous and self.manifest.get("bundled_names"))
         ):
             raise InstallError(
                 "Use a full checkout or verified download to expand the installation"
@@ -890,11 +900,7 @@ class Installer:
                 dict.fromkeys(
                     [
                         *selected,
-                        *(
-                            name
-                            for name in self.manifest.get("agents", ())
-                            if name in AGENTS and (self.home / AGENTS[name][0]).is_dir()
-                        ),
+                        *(name for name in self.manifest.get("agents", ()) if name in AGENTS),
                     ]
                 )
             )
@@ -940,7 +946,7 @@ class Installer:
             self.manifest.pop("skill_overrides", None)
         if not keep_hub and (
             explicit
-            or not self.original_manifest
+            or not self.manifest["entries"]
             or reset_skill_selection
             or skill_names
             and "bundled_names" in self.manifest
@@ -1087,7 +1093,7 @@ class Installer:
                     self._check_path(self.home / AGENTS[agent][0])
                     known = agent in self.manifest.get("configs", {})
                     if (
-                        (self.updating or explicit)
+                        (self.updating or explicit or self.keep_registration)
                         and not skills_only
                         and known
                         and not self.registration_matches(agent)
@@ -1099,6 +1105,11 @@ class Installer:
                     for skill in sorted(native_source.iterdir()):
                         if skill.is_dir() and (skill / "SKILL.md").is_file():
                             key = AGENTS[agent][1] + "/" + skill.name
+                            if key in self.manifest.get("custom_skills", {}):
+                                self.messages.append(
+                                    f"Preserve custom source for {agent}: {skill.name}"
+                                )
+                                continue
                             categories = builtin_categories(skill.name)
                             if set(incoming).intersection(categories) or (
                                 skill_names and skill.name in skill_names
@@ -1126,6 +1137,8 @@ class Installer:
                     prefix = AGENTS[agent][1] + "/"
                     for key, entry in list(self.manifest["entries"].items()):
                         if key.startswith(prefix) and key[len(prefix) :] not in current_skills:
+                            if key in self.manifest.get("custom_skills", {}):
+                                continue
                             if (
                                 native
                                 and not reset_skill_selection
@@ -1276,6 +1289,7 @@ class Installer:
                 "native_skills_disabled",
                 "skill_pins",
                 "skill_versions",
+                "custom_skills",
                 "excluded_categories",
             ):
                 self.manifest.pop(field, None)
@@ -1569,6 +1583,8 @@ def main(argv: list[str] | None = None) -> int:
                         and (
                             components is not None
                             or not previous.get("download_base")
+                            or previous.get("bundled_names")
+                            or previous.get("separate_native")
                             or args.skills_only is True
                             or args.skill
                             or args.reset_skill_selection
@@ -1628,9 +1644,9 @@ def main(argv: list[str] | None = None) -> int:
             installer = Installer(args.home, source, args.dry_run)
             installer.updating = args.action == "update"
             # Ordinary updates preserve the state and skill directories chosen in the Hub.
-            installer.keep_registration = (
-                installer.updating or components is not None
-            ) and not any((args.mode, args.url, args.fallback, args.wsl_distribution))
+            installer.keep_registration = not any(
+                (args.mode, args.url, args.fallback, args.wsl_distribution)
+            )
             if args.wsl_distribution:
                 installer.manifest["wsl_backend"] = discover_wsl_backend(args.wsl_distribution)
             if (
@@ -1646,7 +1662,7 @@ def main(argv: list[str] | None = None) -> int:
                     )
             saved_base = download_base or os.environ.get("JOONGI_INSTALL_DOWNLOAD_BASE")
             if args.action in {"install", "update"} and not (
-                skills_only and installer.hub_installed()
+                args.skills_only is True and installer.hub_installed()
             ):
                 reuse_remote = (
                     installed_command
@@ -1755,7 +1771,9 @@ def main(argv: list[str] | None = None) -> int:
                         if peer.get("host") == "recovery_required":
                             print("Windows: " + RollbackError.notice, file=sys.stderr)
                             return 2
-                        if peer.get("host") == "failed" or "local_conflict" in peer.values():
+                        if peer.get("host") in {"failed", "components_mismatch"} or (
+                            "local_conflict" in peer.values()
+                        ):
                             print("Windows: " + json.dumps(peer), file=sys.stderr)
                             return 2
                 if not args.dry_run and any(

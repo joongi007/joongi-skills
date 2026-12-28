@@ -1088,7 +1088,14 @@ class Workspace:
             allocation=resources(effective(config)),
             keep_running=config.get("keep_running", False),
         )
-        if row["state"] in ("starting", "running") and not row["target"]:
+        replaced = (
+            config.get("checkout_id")
+            and (details or not row["finished"])
+            and not checkout_matches(config, row["root"])
+        )
+        if replaced and row["state"] in ("queued", "starting", "running"):
+            item["note"] = "checkout_changed"
+        elif row["state"] in ("starting", "running") and not row["target"]:
             if (
                 not config.get("keep_running")
                 and row["started"]
@@ -1131,6 +1138,11 @@ class Workspace:
             )
         if row["state"] == "cleaning":
             item["cleanup"] = "pending"
+            if cause := Workspace.setting(db, "cause:" + row["id"]):
+                reason, _, step = cause.partition(":")
+                item["original_note"] = reason
+                if step in config.get("steps", ()):
+                    item["failed_step"] = step
         elif row["finished"] is not None:
             if outcome := Workspace.setting(db, "clean:" + row["id"]):
                 item["cleanup"] = outcome
@@ -1162,7 +1174,7 @@ class Workspace:
                 (row["profile"], row["root"], row["created"], row["id"]),
             ).fetchone()[0]
         if details:
-            item["log"] = row["log"]
+            item["log"] = None if replaced else row["log"]
         return item
 
     def status(self, project=None, identity=None):
@@ -1246,6 +1258,7 @@ class Workspace:
                 }
                 for row in presets
                 for spec in [json.loads(row["config"])]
+                if not spec.get("checkout_id") or checkout_matches(spec, row["root"])
             ]
             blocked = []
             if not self.with_hub:
@@ -2072,7 +2085,8 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
             isinstance(u.get("host_port"), int) for u in preset["components"].values()
         ):
             if defer_fixed:
-                continue
+                # Preserve this position for the second pass after port discovery.
+                return None
             if unknown_ports:
                 reason = "host_port_reserved"
         if not reason and any(
@@ -2154,12 +2168,12 @@ def reconcile(workspace, runtime, row):
     target = job["target"]
     try:
         config = json.loads(row["config"])
-        expired = (
-            not target
-            and not config.get("keep_running")
-            and job["started"] is not None
-            and time.time() >= job["started"] + config["seconds"]
+        deadline = (
+            job["started"] + config["seconds"]
+            if not target and not config.get("keep_running") and job["started"] is not None
+            else None
         )
+        expired = deadline is not None and time.time() >= deadline
         if expired and config["kind"] == "service":
             with workspace.db() as db:
                 target = "stopped"
@@ -2187,8 +2201,14 @@ def reconcile(workspace, runtime, row):
                     "note=CASE WHEN ? THEN 'kubernetes_resource_changed' "
                     "WHEN note IN ('stop_requested', 'cleanup_retry',"
                     " 'resource_ownership_unconfirmed',"
-                    "'kubeconfig_changed') THEN '' ELSE note END WHERE id=?",
-                    (target, time.time(), bool(job.get("preserved")), identity),
+                    "'kubeconfig_changed') THEN ? ELSE note END WHERE id=?",
+                    (
+                        target,
+                        time.time(),
+                        bool(job.get("preserved")),
+                        workspace.setting(db, "cause:" + identity, ""),
+                        identity,
+                    ),
                 )
             return
         if config.get("database_client"):
@@ -2239,12 +2259,13 @@ def reconcile(workspace, runtime, row):
             current = "failed"
             job["failure"] = "step_start_blocked"
         except RUNTIME_ERRORS:
-            if not expired:
+            if deadline is None or time.time() < deadline:
                 raise
             current = "missing"
-        if expired and not (
-            current in ("succeeded", "failed")
-            and finished_in_time(job, job["started"] + config["seconds"])
+        if (
+            deadline is not None
+            and time.time() >= deadline
+            and not (current in ("succeeded", "failed") and finished_in_time(job, deadline))
         ):
             current = "missing"
         if current == "running":
@@ -2280,8 +2301,8 @@ def reconcile(workspace, runtime, row):
                     log = runtime.logs(job)[-8192:]
             with workspace.db() as db:
                 db.execute(
-                    "UPDATE jobs SET state='cleaning',target=COALESCE(target,?),note=?,log=? "
-                    "WHERE id=?",
+                    "UPDATE jobs SET state='cleaning',target=?,note=?,log=? "
+                    "WHERE id=? AND target IS NULL",
                     (current, note, log, identity),
                 )
         else:
@@ -2298,6 +2319,18 @@ def reconcile(workspace, runtime, row):
         if isinstance(exc, kube_objects.UnconfirmedOwnership):
             note = "resource_ownership_unconfirmed"
         with workspace.db() as db:
+            if (
+                target
+                and row["note"]
+                not in (
+                    "stop_requested",
+                    "cleanup_retry",
+                    "resource_ownership_unconfirmed",
+                    "kubeconfig_changed",
+                )
+                and workspace.setting(db, "cause:" + identity) is None
+            ):
+                workspace.save(db, "cause:" + identity, row["note"])
             db.execute("UPDATE jobs SET note=? WHERE id=?", (note, identity))
 
 
@@ -2312,7 +2345,7 @@ def prune_history(db):
         "DELETE FROM setting WHERE (key LIKE 'stats:%' OR key LIKE "
         "'lease:%' OR key LIKE 'agent:%' OR key LIKE 'check:%' "
         "OR key LIKE 'owner:%' OR key LIKE 'start:%' OR key LIKE 'claim:%' OR key LIKE 'kuids:%' "
-        "OR key LIKE 'retry:%' OR key LIKE 'clean:%') "
+        "OR key LIKE 'retry:%' OR key LIKE 'clean:%' OR key LIKE 'cause:%') "
         "AND substr(key,7) NOT IN (SELECT id FROM jobs)"
     )
 
@@ -2329,6 +2362,15 @@ def tick(workspace, runtime, sample):
         identities = Projects(workspace.directory.parent).registrations()
         registered = {k: v[0] for k, v in identities.items()}
         for row in db.execute("SELECT * FROM jobs WHERE finished IS NULL").fetchall():
+            config = json.loads(row["config"])
+            if (
+                not row["target"]
+                and config.get("checkout_id")
+                and not checkout_matches(config, row["root"])
+            ):
+                finish_lease(db, row)
+                db.execute("UPDATE jobs SET note='checkout_changed' WHERE id=?", (row["id"],))
+                continue
             workspace_sessions.reap(workspace, db, row, registered)
             leases = workspace.setting(db, "lease:" + row["id"])
             if leases is None:

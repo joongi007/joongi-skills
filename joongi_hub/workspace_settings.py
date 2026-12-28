@@ -5,7 +5,8 @@ import json
 import time
 import uuid
 
-from joongi_hub import execution, kube_guard, workspace_claims, workspace_imports
+from joongi_hub import execution, kube_guard, workspace_claims, workspace_imports, worktrees
+from joongi_hub.errors import RpcError
 from joongi_hub.profiles import Projects
 from joongi_hub.workspace import DEFAULTS, fail, get_policy, identifier, shape
 
@@ -109,8 +110,14 @@ def state(workspace, db, project):
     config = current(db, workspace, project)
     # An existing form can add any registered peer, including one not in the old preset.
     identities = Projects(workspace.directory.parent).registrations() if project else {}
+    checkouts = {}
+    for name, (root, _) in identities.items():
+        try:
+            checkouts[name] = worktrees.identity(root)
+        except (OSError, ValueError, RuntimeError, RpcError):
+            checkouts[name] = None
     revision = hashlib.sha256(
-        json.dumps([scope, config, identities], sort_keys=True).encode()
+        json.dumps([scope, config, identities, checkouts], sort_keys=True).encode()
     ).hexdigest()
     proposal = workspace.setting(db, key)
     if proposal and proposal["scope"] != scope:

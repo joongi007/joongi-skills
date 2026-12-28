@@ -97,11 +97,8 @@ def create(runtime, job, secrets, verify):
         docker(runtime, job, "start", containers[steps[0]])
 
 
-def completed(runtime, job, uid, code):
-    if job.get("observe_only"):
-        job["finished_at"] = docker(
-            runtime, job, "container", "inspect", "--format", "{{.State.FinishedAt}}", uid
-        ).strip()
+def completed(job, finished, uid, code):
+    job["finished_at"] = finished[uid]
     if code == "0":
         return "succeeded"
     if steps := job["preset"].get("steps"):
@@ -121,12 +118,14 @@ def phase(runtime, job):
         return "failed"
     fmt = (
         "{{.Id}}|{{.State.Status}}|{{.State.ExitCode}}|"
-        '{{with (index .State "Health")}}{{.Status}}{{end}}|{{.State.StartedAt}}'
+        '{{with (index .State "Health")}}{{.Status}}{{end}}|'
+        "{{.State.StartedAt}}|{{.State.FinishedAt}}"
     )
     rows = docker(runtime, job, "container", "inspect", "--format", fmt, *owned.values())
-    states = {}
+    states, finished = {}, {}
     for line in rows.splitlines():
-        uid, status, code, health, started = line.split("|")
+        uid, status, code, health, started, end = line.split("|")
+        finished[uid] = end
         states[uid] = status, code, health, started
     if set(states) != set(owned.values()):
         raise UnconfirmedOwnership()
@@ -134,7 +133,7 @@ def phase(runtime, job):
         if job["preset"]["kind"] == "job":
             status, code, _, _ = next(iter(states.values()))
             if status == "exited":
-                return completed(runtime, job, next(iter(states)), code)
+                return completed(job, finished, next(iter(states)), code)
         if any(s in {"dead", "exited"} or h == "unhealthy" for s, _, h, _ in states.values()):
             return "failed"
         if all(s == "running" and h in {"", "healthy"} for s, _, h, _ in states.values()):
@@ -153,7 +152,7 @@ def phase(runtime, job):
             return "starting"
         if name == steps[-1]:
             if status == "exited":
-                return completed(runtime, job, uid, code)
+                return completed(job, finished, uid, code)
             return "running" if status == "running" else "failed"
         if status != "running" or health == "unhealthy":
             reason = "readiness_failed" if health == "unhealthy" else "step_exited"
