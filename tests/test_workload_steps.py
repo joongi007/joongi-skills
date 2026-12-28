@@ -580,6 +580,19 @@ class WorkloadTests(unittest.TestCase):
             ("failed", "readiness_failed", "api"),
         )
 
+    def test_empty_sandbox_git_mount_cannot_invalidate_or_mask_a_checkout(self):
+        repo, _ = new_worktrees(self.root)
+        parent = repo / "dir"
+        root = parent / "src"
+        root.mkdir(parents=True)
+        first = worktrees.identity(root)
+        marker = parent / ".git"
+        marker.mkdir()
+        self.assertEqual(worktrees.identity(root), first)
+        self.assertEqual(worktrees.checkout(root)[0], repo)
+        (marker / "HEAD").write_text("ref: refs/heads/main")
+        self.assertNotEqual(worktrees.identity(root), first)
+
     def test_replaced_checkout_hides_addresses_and_invalidates_settings(self):
         root, _ = new_worktrees(self.root)
         p = self.project("app", root)
@@ -602,6 +615,9 @@ class WorkloadTests(unittest.TestCase):
         root.mkdir()
         self.assertNotIn("endpoints", self.ws.status(p, job["id"]))
         self.assertEqual(self.ws.status(p)["presets"], [])
+        changed = workspace_settings.request(self.ws, p, {})
+        self.assertTrue(changed["checkout_changed"])
+        self.assertIn("폴더", changed["guidance"])
         with self.assertRaises(RpcError):
             workspace_settings.owner(
                 self.ws, p, {"decision": "save", "revision": form["revision"], "change": change}
@@ -756,6 +772,12 @@ class WorkloadTests(unittest.TestCase):
         engine = Runtime()
         for mode, expected in [
             ("late-condition", "succeeded"),
+            ("crossing", "succeeded"),
+            ("image", "starting"),
+            ("expired-image", "failed"),
+            ("deadline-image", "failed"),
+            ("deadline-last-known", "failed"),
+            ("replaced", "failed"),
             ("deadline", "failed"),
             ("backoff", "starting"),
         ]:
@@ -778,7 +800,7 @@ class WorkloadTests(unittest.TestCase):
                     {
                         "status": "True",
                         "type": "Complete" if mode == "late-condition" else "Failed",
-                        "reason": "DeadlineExceeded" if mode == "deadline" else "Complete",
+                        "reason": "DeadlineExceeded" if mode.startswith("deadline") else "Complete",
                         "lastTransitionTime": stamp(3),
                     }
                 ]
@@ -796,7 +818,18 @@ class WorkloadTests(unittest.TestCase):
                         }
                     ],
                 }
-            elif mode == "late-condition":
+            elif mode.endswith("image"):
+                if mode != "deadline-image":
+                    controller["status"] = {"active": 1}
+                status = {
+                    "phase": "Pending",
+                    "containerStatuses": [
+                        {"name": "test", "state": {"waiting": {"reason": "ErrImageNeverPull"}}}
+                    ],
+                }
+            elif mode in ("late-condition", "crossing"):
+                if mode == "crossing":
+                    controller["status"] = {"active": 1}
                 status = {
                     "containerStatuses": [
                         {
@@ -810,8 +843,15 @@ class WorkloadTests(unittest.TestCase):
                 "status": status,
             }
 
-            def observe(receipt, work=work):
+            now = [end + (-1 if mode == "crossing" else -15 if expected == "starting" else 6)]
+
+            def observe(receipt, work=work, now=now, mode=mode):
+                now[0] += 3
                 receipt["preset"] = work["preset"]
+                if mode == "deadline-last-known":
+                    receipt["note"] = "step_image_unavailable:test"
+                if mode == "replaced":
+                    receipt["resource_ids"] = {"intent": "earlier"}
                 return engine.cluster_state(receipt)
 
             with (
@@ -821,17 +861,47 @@ class WorkloadTests(unittest.TestCase):
                     side_effect=[json.dumps({"items": [controller]}), json.dumps({"items": [pod]})],
                 ),
                 patch.object(self.backend, "state", side_effect=observe),
-                patch("time.time", return_value=end + (6 if mode != "backoff" else -15)),
+                patch("time.time", side_effect=lambda now=now: now[0]),
             ):
-                self.run_ticks(1 if mode == "backoff" else 2)
+                self.run_ticks(1 if expected == "starting" else 2)
                 result = self.ws.status(p, job["id"])
             self.assertEqual(result["state"], expected)
             if mode == "deadline":
                 self.assertEqual(result["note"], "job_deadline_exceeded")
-            elif mode == "backoff":
-                self.assertEqual(result["waiting_step"], "db")
+            elif mode == "replaced":
+                self.assertEqual(result["note"], "kubernetes_resource_changed")
+            elif mode in {"expired-image", "deadline-image", "deadline-last-known"}:
+                self.assertEqual(result["note"], "step_image_unavailable")
+                self.assertEqual(result["failed_step"], "test")
+            elif expected == "starting":
+                self.assertEqual(result["waiting_step"], "db" if mode == "backoff" else "test")
+                if mode == "image":
+                    self.assertEqual(result["note"], "step_image_unavailable")
                 self.ws.stop(p, job["id"])
                 self.run_ticks()
+
+    def test_preserved_replacement_does_not_erase_original_failure(self):
+        p = self.project("preserve")
+        job = self.submit(p)
+        self.run_ticks(1)
+
+        def failure(work):
+            work["failure"] = "step_failed:test"
+            return "failed"
+
+        def retain(work):
+            work["preserved"] = True
+
+        with (
+            patch.object(self.backend, "state", side_effect=failure),
+            patch.object(self.backend, "stop", side_effect=retain),
+        ):
+            self.run_ticks()
+        result = self.ws.status(p, job["id"])
+        self.assertEqual(
+            (result["cleanup"], result["note"], result["failed_step"]),
+            ("preserved", "step_failed", "test"),
+        )
 
     def test_pause_before_next_step_releases_job_even_without_step_name(self):
         project = self.project("pause")

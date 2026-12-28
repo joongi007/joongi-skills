@@ -39,6 +39,7 @@ from joongi_hub.workspace_runtime import (
     HostPortInUse,
     KubeConfigChanged,
     Runtime,
+    failed_start,
     finished_in_time,
     host_sample,
     kube_credentials,
@@ -1151,8 +1152,13 @@ class Workspace:
             item["retains_data"] = True
             if any(u.get("pvc_policy") == "temporary" for u in volumes):
                 item["retained_pv"] = True
-        if item["note"].startswith("step_retry:"):
-            item["note"], item["waiting_step"] = item["note"].split(":", 1)
+        if item["note"].startswith(("step_retry:", "step_image_unavailable:")):
+            field = (
+                "failed_step"
+                if row["target"] == "failed" or row["state"] == "failed"
+                else "waiting_step"
+            )
+            item["note"], item[field] = item["note"].split(":", 1)
         if item["note"].startswith(
             ("readiness_failed:", "step_exited:", "step_failed:", "step_start_failed:")
         ):
@@ -1200,7 +1206,7 @@ class Workspace:
             condition = "WHERE profile=? AND root=?" if project else ""
             presets = db.execute(
                 "SELECT * FROM presets " + condition + " ORDER BY profile,name", scope
-            )
+            ).fetchall()
             linked = {}
             if project:
                 _, registration = Projects(self.directory.parent).registration(project["id"])
@@ -1264,6 +1270,7 @@ class Workspace:
                 for spec in [json.loads(row["config"])]
                 if not spec.get("checkout_id") or checkout_matches(spec, row["root"])
             ]
+            changed = bool(project and len(choices) < len(presets))
             blocked = []
             if not self.with_hub:
                 blocked = [p["name"] for p in choices if p["credential_delivery"]]
@@ -1308,6 +1315,14 @@ class Workspace:
                     else {}
                 ),
                 "presets": choices,
+                **(
+                    {
+                        "checkout_changed": True,
+                        "guidance": workspace_slots.guidance("checkout_changed"),
+                    }
+                    if changed
+                    else {}
+                ),
                 **({"requires_hub": blocked} if blocked else {}),
                 "policy": {
                     key: value
@@ -2214,7 +2229,8 @@ def reconcile(workspace, runtime, row):
                 )
                 db.execute(
                     "UPDATE jobs SET state=?,finished=?,"
-                    "note=CASE WHEN ? THEN 'kubernetes_resource_changed' "
+                    "note=CASE WHEN ? AND (target<>'failed' OR note='') "
+                    "THEN 'kubernetes_resource_changed' "
                     "WHEN note IN ('stop_requested', 'cleanup_retry',"
                     " 'resource_ownership_unconfirmed',"
                     "'kubeconfig_changed') THEN ? ELSE note END WHERE id=?",
@@ -2278,17 +2294,17 @@ def reconcile(workspace, runtime, row):
             if deadline is None or time.time() < deadline:
                 raise
             current = "missing"
-        if (
-            deadline is not None
-            and time.time() >= deadline
-            and current != "failed"
-            and not (current == "succeeded" and finished_in_time(job, deadline))
-        ):
-            if job.get("waiting", "").startswith("step_retry:"):
-                current = "failed"
-                job["failure"] = "readiness_failed:" + job["waiting"].partition(":")[2]
-            else:
-                current = "missing"
+        if deadline is not None and time.time() >= deadline:
+            if current in {"running", "starting"} and job.get("observed_terminal"):
+                current = job["observed_terminal"]
+            if current != "failed" and not (
+                current == "succeeded" and finished_in_time(job, deadline)
+            ):
+                if failure := failed_start(job):
+                    current = "failed"
+                    job["failure"] = failure
+                else:
+                    current = "missing"
         if current == "running":
             if any(
                 u.get("host_port") == "auto" or (u.get("host_port") and config["backend"] == "k3s")

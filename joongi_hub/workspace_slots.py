@@ -70,12 +70,16 @@ def guidance(note, *, grouped=False):
         return "k3s가 Pod를 퇴거시켰습니다. 노드의 가용 자원과 이벤트를 확인하세요."
     if note == "job_failed":
         return "k3s 작업이 실패했습니다. 어느 단계에서 실패했는지 Pod 상태와 이벤트를 확인하세요."
+    if note == "kubernetes_resource_changed":
+        return "k3s 리소스의 UID가 바뀌었습니다. 같은 이름으로 다시 만든 리소스는 남겨 둡니다."
     if note == "workload_spec_changed":
         return "클러스터의 작업 구성이 바뀌어 실행을 중단했습니다."
     if note == "job_deadline_exceeded":
         return "k3s의 작업 기한이 지났습니다. 단계별 준비 시간과 실행 기한을 확인하세요."
     if note == "step_start_failed":
         return "컨테이너를 시작하지 못했습니다. 이미지와 시작 명령을 확인하세요."
+    if note == "step_image_unavailable":
+        return "단계에 필요한 이미지가 없습니다. k3s 노드의 로컬 이미지와 digest를 확인하세요."
     if note == "step_retry":
         return "k3s가 서비스 시작을 재시도합니다. 이미지와 준비 검사 설정을 확인하세요."
     if note == "step_start_blocked":

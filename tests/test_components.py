@@ -151,6 +151,30 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(after["bundled_source"], [])
             self.manage("uninstall")
 
+    def test_new_skill_only_agent_is_not_an_mcp_target_on_update(self):
+        for initial in ([], ["--hub-only"], ["--runtime-only"], ["--components", "hub,runtime"]):
+            with tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp).resolve()
+                (home / ".claude").mkdir()
+                common = ["--home", str(home), "--source", str(ROOT)]
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(["install", *common, "--agent", "claude", *initial]), 0)
+                    for command in (
+                        ["install", "--skills-only", "--agent", "codex", "--skill", "usual-korean"],
+                        ["update"],
+                        ["update", "--skills-only"],
+                        ["install"],
+                        ["update"],
+                    ):
+                        self.assertEqual(main([*command, *common]), 0)
+                        state = Installer(home, ROOT).status()
+                        self.assertEqual(state["native_copies"]["codex"], ["usual-korean"])
+                        self.assertFalse((home / ".codex/config.toml").exists())
+                        if initial:
+                            self.assertEqual(state["native_copies"]["claude"], [])
+                    self.assertEqual(main(["install", *common, "--agent", "codex"]), 0)
+                self.assertTrue((home / ".codex/config.toml").exists())
+
     def test_agent_only_selection_survives_update_and_does_not_expand_the_catalog(self):
         (self.home / ".claude").mkdir()
         for args in (
@@ -163,7 +187,7 @@ class SelectionTests(unittest.TestCase):
             self.manage(
                 "install", "--agent", "codex", "--skills-only", "--skill", "engineering-playbook"
             )
-            for command in [["update"], ["install"]] + (
+            for command in [["update"], ["update", "--skills-only"], ["install"]] + (
                 [["install", "--components", "skills,hub,runtime"]]
                 if args[0] == "--components"
                 else []
@@ -177,6 +201,53 @@ class SelectionTests(unittest.TestCase):
                 )
                 self.assertEqual(after["bundled_source"], before["bundled_source"])
             self.manage("uninstall")
+
+    def test_explicit_native_update_restores_previously_removed_selection_only(self):
+        self.manage("install", "--components", "skills,hub", "--skill", "usual-korean")
+        self.manage("uninstall", "--skills-only")
+        self.manage("update")
+        self.assertEqual(self.manager().status()["native_copies"]["codex"], [])
+        self.manage("update", "--skills-only")
+        state = self.manager().status()
+        self.assertEqual(state["native_copies"]["codex"], ["usual-korean"])
+        self.assertEqual(state["bundled_source"], ["usual-korean"])
+
+    def test_move_clone_then_update_new_agent_from_selected_snapshot(self):
+        self.manage("install", "--components", "skills,hub", "--skill", "usual-korean")
+        manager = self.manager()
+        record = manager.state / "installation.json"
+        manifest = json.loads(record.read_text())
+        manifest["source"] = str(self.home / "missing")
+        record.write_text(json.dumps(manifest))
+        (self.home / ".claude").mkdir()
+
+        runner = self.home / "separate-test-home"
+        runner.mkdir()
+
+        def snapshot(*args):
+            return subprocess.run(
+                [
+                    sys.executable,
+                    "-I",
+                    "-B",
+                    str(manager.runtime / "scripts/install_manager.py"),
+                    "update",
+                    "--home",
+                    str(self.home),
+                    *args,
+                ],
+                cwd=self.home,
+                capture_output=True,
+                timeout=30,
+                env={k: v for k, v in os.environ.items() if not k.startswith("JOONGI_")}
+                | {"HOME": str(runner), "USERPROFILE": str(runner)},
+            )
+
+        result = snapshot()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.manager().status()["native_copies"]["claude"], ["usual-korean"])
+        self.assertNotEqual(snapshot("--reset-skill-selection").returncode, 0)
+        self.assertEqual(self.manager().status()["bundled_source"], ["usual-korean"])
 
     def test_skill_bootstrap_expands_from_full_checkout_and_supports_explicit_reset(self):
         self.manage("install", "--skills-only", "--skill", "usual-korean")

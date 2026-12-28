@@ -14,7 +14,15 @@ MESSAGE = (
 def checkout(path):
     for root in [path, *path.parents]:
         marker = root / ".git"
-        if marker.is_dir() or marker.is_file():
+        if marker.is_file():
+            return root, marker
+        if marker.is_dir():
+            # Some sandboxes mount an empty .git directory on each temporary parent.
+            try:
+                if next(marker.iterdir(), None) is None:
+                    continue
+            except OSError:
+                pass
             return root, marker
     return None, None
 

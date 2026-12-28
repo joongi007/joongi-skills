@@ -5,6 +5,7 @@ import json
 import re
 import secrets
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -131,7 +132,36 @@ def remaining(case, jobs, backend):
     return left
 
 
+def host_memory_mib():
+    """Observed Linux host memory includes the runner and other workloads."""
+    info = {}
+    for row in Path("/proc/meminfo").read_text(encoding="ascii").splitlines():
+        key, _, rest = row.partition(":")
+        if key in {"MemTotal", "MemAvailable"}:
+            info[key] = int(rest.split()[0])
+    return round((info["MemTotal"] - info["MemAvailable"]) / 1024, 2)
+
+
 def measure(case, profiles, count, backend):
+    stopped = threading.Event()
+    points = [host_memory_mib()]
+
+    def observe():
+        while not stopped.wait(0.25):
+            points.append(host_memory_mib())
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        observer = pool.submit(observe)
+        try:
+            stats = run_batch(case, profiles, count, backend)
+        finally:
+            stopped.set()
+            observer.result()
+    stats.update(host_baseline_mib=points[0], host_peak_mib=max(points), host_samples=len(points))
+    print("WORKLOAD_RESULT", json.dumps(stats, sort_keys=True), flush=True)
+
+
+def run_batch(case, profiles, count, backend):
     key = "run-" + secrets.token_hex(5)
     scopes = [case.hub.scoped(k) for k in profiles[:count]]
     before = case.ws.path.stat().st_size
@@ -195,7 +225,7 @@ def measure(case, profiles, count, backend):
         "project_data_bytes": retained,
         "sqlite_file_growth_bytes": case.ws.path.stat().st_size - before,
     }
-    print("WORKLOAD_RESULT", json.dumps(stats, sort_keys=True), flush=True)
+    return stats
 
 
 def check_worktree_ports(case, image):

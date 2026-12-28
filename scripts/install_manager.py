@@ -877,7 +877,19 @@ class Installer:
         if self.source == self.runtime and (
             set(active) - set(previous)
             or self.manifest.get("separate_native")
-            or ("hub" in previous and self.manifest.get("bundled_names"))
+            or (
+                "hub" in previous
+                and self.manifest.get("bundled_names")
+                and (
+                    reset_skill_selection
+                    or set(self.manifest.get("skill_names", ()))
+                    - set(self.manifest["bundled_names"])
+                    or any(
+                        enabled and key.rsplit("/", 1)[-1] not in self.manifest["bundled_names"]
+                        for key, enabled in self.manifest.get("skill_overrides", {}).items()
+                    )
+                )
+            )
         ):
             raise InstallError(
                 "Use a full checkout or verified download to expand the installation"
@@ -955,11 +967,17 @@ class Installer:
             and "bundled_names" not in self.manifest
         ):
             self.manifest["bundled_names"] = sorted(chosen)
+        restore_native = (
+            keep_hub
+            and "skills" in active
+            and self.manifest.get("native_skills_disabled")
+            and not self.manifest.get("skill_overrides")
+        )
         if not native:
             self.manifest["native_skills_disabled"] = True
         elif not scoped and (
-            ("skills" in active and not self.updating)
-            or skills_only
+            (("skills" in active or skills_only) and not self.updating)
+            or restore_native
             or skill_names
             or reset_skill_selection
             or explicit
@@ -1101,6 +1119,16 @@ class Installer:
                 try:
                     self._check_path(self.home / AGENTS[agent][0])
                     known = agent in self.manifest.get("configs", {})
+                    native_only = set(self.manifest.get("native_only_agents", ()))
+                    if keep_hub and not known:
+                        native_only.add(agent)
+                    elif (
+                        not skills_only
+                        and not self.updating
+                        and (all_agents or agent in (agents or ()) or explicit)
+                    ):
+                        native_only.discard(agent)
+                    self.manifest["native_only_agents"] = sorted(native_only)
                     if (
                         (self.updating or explicit or self.keep_registration)
                         and not skills_only
@@ -1121,6 +1149,8 @@ class Installer:
                                 continue
                             categories = builtin_categories(skill.name)
                             if scoped:
+                                if agent in native_only and skill_names:
+                                    overrides.setdefault(key, key in self.manifest["entries"])
                                 if set(incoming).intersection(categories):
                                     overrides[key] = False
                                 elif reset_skill_selection:
@@ -1130,8 +1160,9 @@ class Installer:
                                     and skill.name in skill_names
                                     or not skill_names
                                     and not incoming
-                                    and not self.updating
+                                    and (not self.updating or restore_native)
                                     and self.manifest.get("native_skills_disabled")
+                                    and (not chosen or skill.name in chosen)
                                 ):
                                     overrides[key] = not excluded.intersection(categories)
                             elif set(incoming).intersection(categories) or (
@@ -1189,8 +1220,10 @@ class Installer:
                                 self.messages.append(
                                     f"Preserve locally changed {reason} skill: {stale}"
                                 )
-                    if not skills_only and not (
-                        self.keep_registration and agent in self.manifest.get("configs", {})
+                    if (
+                        not skills_only
+                        and agent not in native_only
+                        and not (self.keep_registration and known)
                     ):
                         self._config(agent, hub)
                 except (InstallError, ValueError, OSError) as exc:
@@ -1301,6 +1334,7 @@ class Installer:
                 "components",
                 "bundled_names",
                 "separate_native",
+                "native_only_agents",
                 "skill_names",
                 "download_base",
                 "source",
@@ -1500,6 +1534,7 @@ class Installer:
             "skipped_agents": self.manifest.get("skipped_agents", {}),
             "native_skills_disabled": self.manifest.get("native_skills_disabled", False),
             "installed_agents": self.manifest.get("agents", []),
+            "native_only_agents": self.manifest.get("native_only_agents", []),
             "excluded_categories": self.manifest.get("excluded_categories", []),
             "skill_names": self.manifest.get("skill_names", []),
             "skills_only": self.manifest.get("skills_only", False),

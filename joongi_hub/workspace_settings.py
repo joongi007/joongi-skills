@@ -171,6 +171,7 @@ def request(workspace, project, args):
             "capacity": status.get("capacity"),
             "input_cleanup_pending": status.get("input_cleanup_pending", False),
             "presets": presets,
+            **{k: status[k] for k in ("checkout_changed", "guidance") if k in status},
             **({"requires_hub": blocked} if blocked else {}),
             "jobs": len(status.get("jobs", [])),
             "hub_memory": status.get("hub_memory"),

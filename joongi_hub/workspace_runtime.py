@@ -185,6 +185,18 @@ def cluster_binding(config):
     return sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest()
 
 
+def failed_start(entry):
+    """Keep the last actionable step when a Job deadline races the final Pod status."""
+    current = entry.get("waiting") or entry.get("note") or ""
+    reason, _, name = current.partition(":")
+    if name in entry["preset"].get("steps", ()):
+        if reason == "step_image_unavailable":
+            return current
+        if reason == "step_retry":
+            return "step_start_failed:" + name
+    return None
+
+
 def finished_in_time(entry, deadline):
     """Compare the engine's UTC completion timestamp with the original reservation."""
     value = entry.get("finished_at")
@@ -899,12 +911,23 @@ class Runtime:
                     return "succeeded"
                 entry["failure"] = "step_failed:" + steps[-1]
                 return "failed"
-        for state in status.get("initContainerStatuses", ()):
+        for state in [
+            *status.get("initContainerStatuses", ()),
+            *status.get("containerStatuses", ()),
+        ]:
             waiting = state.get("state", {}).get("waiting", {})
-            if state.get("name") in steps[:-1] and waiting.get("reason") in {
-                "CrashLoopBackOff",
+            if state.get("name") not in steps:
+                continue
+            if waiting.get("reason") in {
                 "ImagePullBackOff",
                 "ErrImageNeverPull",
+                "ErrImagePull",
+                "InvalidImageName",
+            }:
+                entry["waiting"] = "step_image_unavailable:" + state["name"]
+                break
+            if waiting.get("reason") in {
+                "CrashLoopBackOff",
                 "CreateContainerConfigError",
                 "CreateContainerError",
                 "RunContainerError",
@@ -927,15 +950,15 @@ class Runtime:
             pass
         if success and "failure" not in entry:
             return "succeeded"
+        if reason := failed_start(entry):
+            entry.setdefault("failure", reason)
         if condition.get("reason") == "DeadlineExceeded":
             entry.setdefault("failure", "job_deadline_exceeded")
-        if "waiting" in entry:
-            entry.setdefault("failure", "readiness_failed:" + entry["waiting"].partition(":")[2])
         entry.setdefault("failure", "job_failed")
         return "failed"
 
     def cluster_state(self, entry):
-        for field in ("failure", "waiting", "finished_at"):
+        for field in ("failure", "waiting", "finished_at", "observed_terminal"):
             entry.pop(field, None)
         preset = entry["preset"]
         kind = "job" if preset["kind"] == "job" else "deployment"
@@ -965,6 +988,7 @@ class Runtime:
             )
             for item in found
         ):
+            entry["failure"] = "kubernetes_resource_changed"
             return "failed"
         try:
             if preset.get("database"):
@@ -982,15 +1006,15 @@ class Runtime:
             for condition in found[0].get("status", {}).get("conditions", []):
                 if condition["status"] == "True" and condition["type"] in {"Complete", "Failed"}:
                     return self.job_outcome(entry, found[0], condition)
-            if not found[0].get("status", {}).get("active") and not (
-                preset.get("steps") and entry.get("observe_only")
-            ):
+            if not found[0].get("status", {}).get("active") and not preset.get("steps"):
                 return "starting"
             pods = self.job_pods(entry, found[0])
             if preset.get("steps"):
                 status = self.step_status(entry, pods)
-                if status and entry.get("observe_only"):
-                    return status
+                if status:
+                    entry["observed_terminal"] = status
+                    if entry.get("observe_only"):
+                        return status
             running = any(
                 pod.get("status", {}).get("phase") == "Running"
                 and (
