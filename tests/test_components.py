@@ -639,6 +639,10 @@ class SelectionTests(unittest.TestCase):
         self.downgrade_selection(standalone=True)
         with redirect_stdout(io.StringIO()):
             self.assertEqual(main(["update", "--home", str(self.home)]), 0)
+        plan = manager.plan("install", names, ["codex"])
+        self.assertEqual([row["action"] for row in plan["actions"]], ["unchanged", "unchanged"])
+        manager.apply(plan["id"])
+        self.assertEqual(set(self.manager().manifest["custom_skills"].values()), {str(custom)})
         self.manage("update")
         for name in names:
             self.assertIn(

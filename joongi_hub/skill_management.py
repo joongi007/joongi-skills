@@ -108,10 +108,8 @@ class SkillManager:
 
     def _custom_source(self, installer):
         directory = self.hub.common_skills.directory
-        saved = installer.manifest.get("source")
-        if directory in (BUNDLED, installer.runtime / "skills"):
-            return False
-        return not saved or directory != Path(saved) / "skills"
+        # Older web installs also used "source" for arbitrary personal directories.
+        return directory not in (BUNDLED, installer.runtime / "skills")
 
     def _source(self, installer):
         directory = self.hub.common_skills.directory

@@ -125,10 +125,42 @@ def job_condition(item):
     return complete
 
 
+def owned_resource(runtime, work, kind, name, component):
+    """Apply identical ownership and outcome checks before and after a delete request."""
+    item = fetch(runtime, work, kind, name)
+    if not item:
+        return None
+    meta = item["metadata"]
+    if (
+        meta.get("name") != name
+        or meta.get("namespace") != work["preset"]["namespace"]
+        or not meta.get("uid")
+    ):
+        raise UnconfirmedOwnership()
+    registry = work.setdefault("resource_ids", {})
+    pinned = expected(registry, kind, name)
+    if pinned and pinned != meta["uid"]:
+        work["preserved"] = True
+        if kind in {"Deployment", "Job"}:
+            work.setdefault("preserved_controllers", set()).add(component)
+        return None
+    if meta.get("labels", {}).get(kube_guard.LABEL) != work["id"] or not matches(
+        registry, kind, item
+    ):
+        raise UnconfirmedOwnership()
+    if not pinned:
+        key = identity(kind, name)
+        if remember := work.get("pin_uid"):
+            remember("kuids:", registry, key, meta["uid"])
+        registry[key] = meta["uid"]
+    if kind == "Job" and (confirm := work.get("confirm_job")):
+        confirm(item)
+    return meta
+
+
 def stop(runtime, work):
     cfg = work["preset"]
     controller = "Job" if cfg["kind"] == "job" else "Deployment"
-    registry = work.get("resource_ids", {})
     pending = False
     for component, unit in cfg["components"].items():
         if cfg.get("steps") and component != cfg["steps"][-1]:
@@ -140,33 +172,9 @@ def stop(runtime, work):
             else [controller]
         )
         for kind in kinds:
-            item = fetch(runtime, work, kind, name)
-            if not item:
+            meta = owned_resource(runtime, work, kind, name, component)
+            if not meta:
                 continue
-            meta = item["metadata"]
-            if (
-                meta.get("name") != name
-                or meta.get("namespace") != cfg["namespace"]
-                or not meta.get("uid")
-            ):
-                raise UnconfirmedOwnership()
-            pinned = expected(registry, kind, name)
-            if pinned and pinned != meta["uid"]:
-                work["preserved"] = True
-                if kind == controller:
-                    work.setdefault("preserved_controllers", set()).add(component)
-                continue
-            if meta.get("labels", {}).get(kube_guard.LABEL) != work["id"] or not matches(
-                registry, kind, item
-            ):
-                raise UnconfirmedOwnership()
-            if not pinned:
-                key = identity(kind, name)
-                if remember := work.get("pin_uid"):
-                    remember("kuids:", registry, key, meta["uid"])
-                registry[key] = meta["uid"]
-            if kind == "Job" and (confirm := work.get("confirm_job")):
-                confirm(item)
             if not meta.get("deletionTimestamp"):
                 api, resource = ENDPOINTS[kind]
                 path = f"/{api}/namespaces/{cfg['namespace']}/{resource}/{name}"
@@ -184,6 +192,6 @@ def stop(runtime, work):
                         "propagationPolicy": "Foreground",
                     },
                 )
-            pending |= bool(fetch(runtime, work, kind, name))
+            pending |= bool(owned_resource(runtime, work, kind, name, component))
     if pending:
         raise ValueError("Waiting for Kubernetes cleanup")

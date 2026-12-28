@@ -1155,6 +1155,11 @@ class WorkloadTests(unittest.TestCase):
             ("failed", "job_failed"),
             ("retry", "job_deadline_exceeded"),
             ("replaced", "kubernetes_resource_changed"),
+            ("late-replaced", "kubernetes_resource_changed"),
+            ("late-condition", "job_failed"),
+            ("late-deadline", "job_deadline_exceeded"),
+            ("refine", "job_deadline_exceeded"),
+            ("specific", "step_failed"),
             ("complete", ""),
         ):
             identity = self.submit(p, request=action)["id"]
@@ -1168,8 +1173,15 @@ class WorkloadTests(unittest.TestCase):
                     (json.dumps(work["preset"]), identity),
                 )
                 self.ws.save(db, "kuids:" + identity, {"job": "old"})
+                if action in {"refine", "specific"}:
+                    db.execute(
+                        "UPDATE jobs SET target='failed',note=? WHERE id=?",
+                        ("job_failed" if action == "refine" else "step_failed:test", identity),
+                    )
+                    self.ws.save(db, "stage:" + identity, "waiting_for_readiness:api")
             job = kubernetes_model(work)["items"][0]
             job["metadata"]["uid"] = "other" if action == "replaced" else "old"
+            initial = json.dumps(job)
             kind = {"retry": "Failed", "failed": "FailureTarget"}.get(action, "Complete")
             job["status"] = {
                 "conditions": [
@@ -1183,10 +1195,22 @@ class WorkloadTests(unittest.TestCase):
             reads = [json.dumps(job)]
             if action == "retry":
                 reads.extend([OSError("not acknowledged"), ""])
+            elif action.startswith("late-") or action in {"refine", "specific"}:
+                job["status"]["conditions"][0].update(
+                    type="FailureTarget" if action == "late-condition" else "Failed",
+                    reason="Failed" if action == "late-condition" else "DeadlineExceeded",
+                )
+                if action == "late-replaced":
+                    job["metadata"]["uid"] = "replacement"
+                reads = [initial, "", json.dumps(job), ""]
             elif action != "replaced":
                 reads.extend(["", ""])
             with patch.object(engine, "kube", side_effect=reads) as calls:
-                for _ in range(2 if action == "retry" else 1):
+                for _ in range(
+                    2
+                    if action in {"retry", "late-condition", "late-deadline", "refine", "specific"}
+                    else 1
+                ):
                     tick(self.ws, engine, sample())
                 if action == "replaced":
                     calls.assert_called_once()
@@ -1194,7 +1218,11 @@ class WorkloadTests(unittest.TestCase):
             self.assertEqual(
                 (result["state"], result["note"]), ("failed" if note else "succeeded", note)
             )
-            self.assertEqual(result["cleanup"], "preserved" if action == "replaced" else "released")
+            self.assertEqual(
+                result["cleanup"], "preserved" if action.endswith("replaced") else "released"
+            )
+            if action in {"refine", "specific"}:
+                self.assertEqual(result["failed_step"], "api" if action == "refine" else "test")
 
     def test_empty_pod_list_contributes_to_kube_trace_latency(self):
         from tests.fixtures.workloads import KubeTrace

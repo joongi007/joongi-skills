@@ -2237,20 +2237,36 @@ def before_step(workspace, job, name):
 
 
 def confirm_cluster_result(workspace, job, item):
-    """Recheck already fetched evidence before deletion, including across cleanup retries."""
+    """Recheck evidence from both cleanup reads, including across retries."""
     condition = kube_objects.job_condition(item)
     if not condition or condition["type"] == "Complete":
         return
-    reason = (
-        "job_deadline_exceeded" if condition.get("reason") == "DeadlineExceeded" else "job_failed"
+    details = {**job, "note": ""}
+    reason = failed_start(details) or (
+        job_timeout(details) if condition.get("reason") == "DeadlineExceeded" else "job_failed"
     )
     with workspace.db() as db:
+        key = "cause:" + job["id"]
+        previous = workspace.setting(db, key, job.get("note"))
+        # Cleanup can refine a generic failure but must not erase a specific cause.
+        if job["target"] == "failed" and previous not in {
+            "",
+            "job_failed",
+            "lease_expired_or_runtime_missing",
+            "job_deadline_exceeded",
+        }:
+            return
+        if previous == "job_deadline_exceeded" and reason == "job_failed":
+            return
         changed = db.execute(
-            "UPDATE jobs SET target='failed',note=? WHERE id=? AND target='succeeded'",
+            "UPDATE jobs SET target='failed',note=? "
+            "WHERE id=? AND target IN ('succeeded','failed')",
             (reason, job["id"]),
         )
         if changed.rowcount:
-            workspace.save(db, "cause:" + job["id"], reason)
+            workspace.save(db, key, reason)
+            job["target"] = "failed"
+            job["note"] = reason
 
 
 def reconcile(workspace, runtime, row):
@@ -2281,7 +2297,7 @@ def reconcile(workspace, runtime, row):
                 if config.get("steps"):
                     job["exit_record"] = workspace.setting(db, "ended:" + identity)
                     job["step_hint"] = workspace.setting(db, "stage:" + identity)
-                    if target == "succeeded":
+                    if target in {"succeeded", "failed"}:
                         job["confirm_job"] = lambda item: confirm_cluster_result(
                             workspace, job, item
                         )
