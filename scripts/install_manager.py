@@ -35,6 +35,7 @@ AGENTS = {
     "opencode": (".config/opencode", ".config/opencode/skills"),
 }
 MCP_NAME = "joongi-hub"
+UNVERIFIED_SOURCE = "@unverified-legacy-source"
 COMPONENTS = ("skills", "hub", "runtime")
 TOML_START = "# BEGIN joongi-skills managed MCP\n"
 TOML_END = "# END joongi-skills managed MCP\n"
@@ -743,21 +744,67 @@ class Installer:
         self.messages.append(f"Register MCP for {agent}: {path}")
 
     def _recover_native_targets(self):
-        """Version 1 recorded web copies without recording their target agent."""
+        """Recover the scope of each pre-component installation from owned copies."""
         state = self.manifest
-        if state.get("skill_selection_version") == 2 or not self.hub_installed():
+        version = state.get("skill_selection_version")
+        if version == 2:
             return
+        owned = state["entries"]
+        previous = owned.get(self._key(self.runtime), {}).get("files", {})
+        bundled = {p.split("/")[1] for p in previous if re.fullmatch(r"skills/[^/]+/SKILL\.md", p)}
+        standalone = (
+            not previous
+            and not self.hub_installed()
+            and bool(
+                state.get("configs")
+                or state.get("skill_overrides")
+                or state.get("native_only_agents")
+            )
+        )
+        if standalone:
+            # A checkout can register MCP clients and manage copies without a launcher.
+            state.update(skills_only=not state.get("configs"), native_skills_disabled=True)
+        overrides = state.get("skill_overrides", {})
+        legacy = "agent_selection" not in state
         for agent, (_, directory) in AGENTS.items():
-            if agent in state.get("configs", {}) or not self._has_native_copies(agent):
+            prefix = directory + "/"
+            copies = {key[len(prefix) :]: key for key in owned if key.startswith(prefix)}
+            connected = agent in state.get("configs", {})
+            if not copies and not connected:
                 continue
-            self.record_native_agent(agent)
-            state.setdefault("agent_selection", {}).setdefault(agent, {"mode": "named"})
-            overrides = state.setdefault("skill_overrides", {})
-            for key in state["entries"]:
-                if key.startswith(directory + "/"):
-                    overrides.setdefault(key, True)
-        if state.get("skill_selection_version") == 1:
+            for name, key in copies.items():
+                if legacy:
+                    self._recover_skill_origin(key, name, previous)
+            if not connected and (self.hub_installed() or standalone):
+                self.record_native_agent(agent)
+            elif not standalone and (
+                version != 1 or state.get("native_skills_disabled") and not copies
+            ):
+                continue
+            elif copies and set(copies) == bundled:
+                if state.get("skill_names") and set(state["skill_names"]) != bundled:
+                    state.setdefault("agent_selection", {}).setdefault(agent, {"mode": "all"})
+                continue
+            elif copies and not overrides and set(copies) == set(state.get("skill_names", ())):
+                continue
+            state.setdefault("agent_selection", {}).setdefault(
+                agent, {"mode": "named" if copies else "connection"}
+            )
+            for key in copies.values():
+                state.setdefault("skill_overrides", {}).setdefault(key, True)
+        if version == 1 or standalone:
             state["skill_selection_version"] = 2
+
+    def _recover_skill_origin(self, key, name, previous):
+        """An older Hub tracked the file hashes but not the directory used by a web install."""
+        state = self.manifest
+        prefix = "skills/" + name + "/"
+        expected = {
+            k[len(prefix) :]: value for k, value in previous.items() if k.startswith(prefix)
+        }
+        if expected and expected == state["entries"][key].get("files"):
+            return
+        state.setdefault("custom_skills", {}).setdefault(key, UNVERIFIED_SOURCE)
 
     def _migrate_skill_choices(self):
         """Recover per-agent choices from the previous release's ownership record."""

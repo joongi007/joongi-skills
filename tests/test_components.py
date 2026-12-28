@@ -481,6 +481,170 @@ class SelectionTests(unittest.TestCase):
                 self.assertTrue(self.manager().registration_matches("claude"))
                 self.manage("uninstall")
 
+    def downgrade_selection(self, *, standalone=False):
+        manager = self.manager()
+        state = manager.manifest
+        for field in (
+            "custom_skills",
+            "native_only_agents",
+            "agent_selection",
+            "components",
+            "bundled_names",
+        ):
+            state.pop(field, None)
+        if standalone:
+            for field in ("skill_selection_version", "skills_only", "native_skills_disabled"):
+                state.pop(field, None)
+        else:
+            state["skill_selection_version"] = 1
+        state["agents"] = sorted(state.get("configs", {}))
+        manager._apply(record_source=False)
+
+    def test_legacy_web_connection_and_single_copy_remain_distinct(self):
+        from joongi_hub.updates import apply_release
+
+        for automatic in (False, True):
+            with self.subTest(automatic=automatic):
+                for directory in (".claude", ".cursor"):
+                    (self.home / directory).mkdir(exist_ok=True)
+                self.manage("install", "--agent", "claude")
+                with self.subTest(phase="connect"):
+                    hub = Hub(ROOT / "skills", self.state)
+                    self.addCleanup(hub.close)
+                    conn, skills = hub.agent_connections, hub.skill_manager
+                    conn.home = skills.home = self.home
+                    conn.apply(conn.plan(["cursor", "codex"])["id"])
+                    skills.apply(skills.plan("install", ["usual-korean"], ["codex"])["id"])
+                self.downgrade_selection()
+                if automatic:
+                    apply_release(self.manager(), "a" * 40, automatic=True)
+                else:
+                    self.manage("update")
+                self.manage("update")
+                state = self.manager().status()
+                self.assertEqual(state["native_copies"]["codex"], ["usual-korean"])
+                self.assertEqual(state["native_copies"]["cursor"], [])
+                self.assertEqual(
+                    sorted(state["native_copies"]["claude"]), sorted(state["bundled_source"])
+                )
+                for agent in ("claude", "codex", "cursor"):
+                    self.assertTrue(self.manager().registration_matches(agent))
+                self.manage("uninstall")
+
+    def test_legacy_custom_copy_remains_unchanged_until_source_is_confirmed(self):
+        from tests.test_projects import skill
+
+        (self.home / ".claude").mkdir()
+        self.manage("install", "--agent", "claude")
+        custom = self.home / "my-team" / "skills"
+        names = ["team", "usual-korean"]
+        for name in names:
+            skill(custom, name, "original team")
+        hub = Hub(custom, self.state)
+        self.addCleanup(hub.close)
+        skills = hub.skill_manager
+        skills.home = self.home
+        skills.apply(skills.plan("install", names, ["codex"])["id"])
+        self.downgrade_selection()
+        self.manage("update")
+        self.manage("update")
+        for name in names:
+            target = self.home / ".agents/skills" / name / "SKILL.md"
+            self.assertEqual(target.read_bytes(), (custom / name / "SKILL.md").read_bytes())
+        self.assertFalse(self.manager().registration_matches("codex"))
+        public = Hub(ROOT / "skills", self.home / "public")
+        self.addCleanup(public.close)
+        public.skill_manager.home = self.home
+        blocked = public.skill_manager.plan("install", ["usual-korean"], ["codex"])
+        self.assertEqual(blocked["actions"][0]["action"], "blocked")
+        skills.apply(skills.plan("install", names, ["codex"])["id"])
+        skill(custom, "team", "team update")
+        skills.apply(skills.plan("update", ["team"], ["codex"])["id"])
+        self.assertIn("team update", (self.home / ".agents/skills/team/SKILL.md").read_text())
+        self.assertEqual(set(self.manager().manifest["custom_skills"].values()), {str(custom)})
+
+    def test_legacy_web_copy_without_launcher_never_opts_in_to_mcp(self):
+        (self.home / ".claude").mkdir()
+        hub = Hub(ROOT / "skills", self.state)
+        self.addCleanup(hub.close)
+        manager = hub.skill_manager
+        manager.home = self.home
+        manager.apply(manager.plan("install", ["usual-korean"], ["codex"])["id"])
+        self.downgrade_selection(standalone=True)
+        for _ in range(2):
+            self.manage("update")
+            state = self.manager().status()
+            self.assertEqual(state["components"], ["skills"])
+            self.assertFalse(self.manager().hub_installed())
+            self.assertFalse(self.manager().manifest.get("configs"))
+            self.assertEqual(state["native_copies"]["codex"], ["usual-korean"])
+            self.assertFalse(state["native_copies"].get("claude"))
+
+    def test_legacy_checkout_connections_without_a_launcher(self):
+        (self.home / ".cursor").mkdir()
+        for action in ("connect", "combined", "separate"):
+            with self.subTest(action=action):
+                hub = Hub(ROOT / "skills", self.state)
+                self.addCleanup(hub.close)
+                conn, skills = hub.agent_connections, hub.skill_manager
+                conn.home = skills.home = self.home
+                agents = ["cursor"] if action == "separate" else ["cursor", "codex"]
+                conn.apply(conn.plan(agents)["id"])
+                if action != "connect":
+                    skills.apply(skills.plan("install", ["usual-korean"], ["codex"])["id"])
+                self.downgrade_selection(standalone=True)
+                original = self.config.read_bytes()
+                for _ in range(2):
+                    self.manage("update")
+                    current = self.manager()
+                    copies = current.status()["native_copies"]
+                    self.assertEqual(copies["cursor"], [])
+                    self.assertEqual(
+                        copies["codex"], [] if action == "connect" else ["usual-korean"]
+                    )
+                    self.assertEqual(set(current.manifest["configs"]), set(agents))
+                    self.assertEqual(self.config.read_bytes(), original)
+                self.manage("uninstall")
+
+    def test_legacy_overlaid_update_with_no_explicit_override_preserves_team_copy(self):
+        from tests.test_projects import skill
+
+        self.manage("install", "--agent", "codex")
+        custom = self.home / "team" / "skills"
+        skill(custom, "usual-korean", "team version")
+        manager = self.manager()
+        target = self.home / ".agents/skills/usual-korean"
+        manager._stage(target, custom / "usual-korean", "tree")
+        manager._apply()
+        self.downgrade_selection()
+        self.assertFalse(self.manager().manifest.get("skill_overrides"))
+        self.manage("update")
+        self.assertIn("team version", (target / "SKILL.md").read_text())
+
+    def test_legacy_team_directory_is_not_the_official_bundle_after_first_update(self):
+        from tests.test_projects import skill
+
+        custom = self.home / "team" / "skills"
+        names = ["usual-korean", "private"]
+        for name in names:
+            skill(custom, name, "private copy")
+        hub = Hub(custom, self.state)
+        self.addCleanup(hub.close)
+        manager = hub.skill_manager
+        manager.home = self.home
+        manager.apply(manager.plan("install", names, ["codex"])["id"])
+        old = self.manager()
+        old.manifest["source"] = str(custom.parent)
+        old._apply(record_source=False)
+        self.downgrade_selection(standalone=True)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["update", "--home", str(self.home)]), 0)
+        self.manage("update")
+        for name in names:
+            self.assertIn(
+                "private copy", (self.home / ".agents/skills" / name / "SKILL.md").read_text()
+            )
+
     def test_full_restore_of_one_overlay_keeps_other_mcp_clients_empty(self):
         (self.home / ".claude").mkdir()
         for mode in ("--hub-only", "--runtime-only"):

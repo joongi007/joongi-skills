@@ -18,6 +18,7 @@ from joongi_hub.skills import NAME_PATTERN, Skills
 from joongi_hub.storage import atomic_json
 from scripts.install_manager import (
     AGENTS,
+    UNVERIFIED_SOURCE,
     Installer,
     InstallError,
     RollbackError,
@@ -252,8 +253,17 @@ class SkillManager:
                             previous
                             and operation in {"install", "update"}
                             and (prior_origin != (str(origin) if custom else None))
+                            and not (
+                                prior_origin == UNVERIFIED_SOURCE
+                                and operation == "install"
+                                and incoming == current
+                            )
                         ):
-                            reason = "다른 출처에서 관리하는 스킬"
+                            reason = (
+                                "이전 출처가 불분명합니다. 같은 내용의 원본에서 설치하세요."
+                                if prior_origin == UNVERIFIED_SOURCE
+                                else "다른 출처에서 관리하는 스킬"
+                            )
                         elif target.exists() and previous is None:
                             reason = "다른 도구 또는 프로젝트가 소유한 스킬"
                         elif previous and current != previous.get("files"):

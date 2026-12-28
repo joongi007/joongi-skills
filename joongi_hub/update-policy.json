@@ -3,5 +3,7 @@
   "channel": "joongi007/joongi-skills@main",
   "write": ["managed-runtime", "managed-launchers", "managed-common-skills"],
   "windows": "same-wsl-backend",
-  "newAgent": "owner-review"
+  "newAgent": "owner-review",
+  "nativeSkills": "selected-agent-copies-without-mcp",
+  "customSources": "preserve-unverified-origins"
 }

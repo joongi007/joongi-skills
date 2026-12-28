@@ -112,6 +112,19 @@ def check_services(runtime, work):
             raise ValueError("Service changed")
 
 
+def job_condition(item):
+    """Failure takes precedence over a cached exit or a delayed completion condition."""
+    complete = None
+    for condition in item.get("status", {}).get("conditions", []):
+        if condition.get("status") != "True":
+            continue
+        if condition.get("type") in {"Failed", "FailureTarget"}:
+            return condition
+        if condition.get("type") == "Complete":
+            complete = condition
+    return complete
+
+
 def stop(runtime, work):
     cfg = work["preset"]
     controller = "Job" if cfg["kind"] == "job" else "Deployment"
@@ -152,6 +165,8 @@ def stop(runtime, work):
                 if remember := work.get("pin_uid"):
                     remember("kuids:", registry, key, meta["uid"])
                 registry[key] = meta["uid"]
+            if kind == "Job" and (confirm := work.get("confirm_job")):
+                confirm(item)
             if not meta.get("deletionTimestamp"):
                 api, resource = ENDPOINTS[kind]
                 path = f"/{api}/namespaces/{cfg['namespace']}/{resource}/{name}"

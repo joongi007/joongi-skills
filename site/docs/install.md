@@ -106,6 +106,8 @@ Windows에서는 클론한 저장소의 PowerShell에서 다음 명령을 실행
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install
 ```
 
+**기존 사용자라면** [관리 명령](#관리-명령)으로 설치 상태를 확인하세요. `components`가 표시되지 않으면 먼저 최신 설치 스크립트로 한 번 갱신해야 합니다.
+
 ## 에이전트에게 업데이트 맡기기
 
 Hub를 연결해 두었다면 에이전트에게 이렇게 말해 보세요.
@@ -152,6 +154,11 @@ Hub 자체를 업데이트하면 이후 업데이트 출처로 공식 배포 주
 
 위 표의 `update` 명령은 기존 연결을 유지하고 새로 발견한 에이전트를 등록합니다. 스킬만 쓰던 에이전트에는 MCP를 추가하지 않습니다. 직접 수정한 파일과 충돌하면 해당 에이전트를 건너뛰고 다른 에이전트부터 갱신합니다. 이때 종료 코드 2와 함께 건너뛴 대상이 표시됩니다. 클론에서 설치했다면 먼저 저장소에서 `git pull --ff-only`를 실행하세요. 제거해도 직접 수정한 파일과 Hub의 등록·인증 상태는 남습니다.
 
-**이전 버전에서 처음 업데이트할 때** 에이전트마다 다른 스킬이나 연결 경로를 선택했다면 최신 설치 스크립트를 사용하세요. [간편 설치](../index.html#install) 명령 끝의 `install`을 `update --dry-run`으로 바꿔 계획을 확인하고 `update`로 적용합니다. 클론에서는 Bash로 `bash install.sh update`를 실행하세요. Windows PowerShell에서는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 update`를 실행하세요. 이전 관리 명령으로 갱신하면 일부 선택이 초기화될 수 있습니다.
+**이전 버전에서 처음 업데이트할 때**는 설치 상태에 `components`가 있는지 확인하세요. 이 항목이 없다면 예전 명령이나 Hub 승인 버튼을 누르기 전에 최신 설치 스크립트를 사용하세요. 이전 설치기는 웹에서 골랐던 스킬과 개인 사본을 덮어쓸 수 있습니다.
+
+- [다운로드 설치](../index.html#install)는 기본 명령 끝의 `install`을 `update --dry-run`으로 바꾸세요. 적용할 대상을 확인한 뒤 `--dry-run`을 뺍니다.
+- 최신 클론에서는 `bash install.sh update`를 실행하세요. Windows PowerShell에서는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 update`를 실행하세요.
+
+이번 갱신부터는 MCP를 연결하지 않은 에이전트의 스킬 사본도 갱신합니다. 그래서 자동 모드에서도 처음에는 검토를 기다립니다. 출처가 불분명한 스킬은 기존 파일이 남습니다. 원본 폴더에 같은 내용이 있다면 Hub에서 해당 스킬을 다시 설치해 출처를 연결할 수 있습니다.
 
 스킬만 설치했다면 에이전트의 새 세션에서 스킬 이름을 요청하세요. Hub도 설치했다면 [첫 연결을 확인하세요](start.md#설치하고-첫-연결-확인하기).

@@ -185,11 +185,18 @@ def cluster_binding(config):
     return sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest()
 
 
+def last_step(entry):
+    """An absent Pod or failed read does not supersede observed startup progress."""
+    for field in ("waiting", "note", "step_hint"):
+        value = entry.get(field)
+        if value and value not in {"waiting_for_pod", "runtime_unavailable", "cleanup_retry"}:
+            return value
+    return ""
+
+
 def failed_start(entry):
     """Keep the last actionable step when a Job deadline races the final Pod status."""
-    current = entry.get("waiting")
-    if current in {None, "waiting_for_pod"}:
-        current = entry.get("note") or ""
+    current = last_step(entry)
     reason, _, name = current.partition(":")
     if name in entry["preset"].get("steps", ()):
         if reason == "step_image_unavailable":
@@ -201,7 +208,7 @@ def failed_start(entry):
 
 def job_timeout(entry):
     """Report the last observed step, not a diagnosis inferred from a delayed Job condition."""
-    pending = entry.get("waiting") or entry.get("note") or ""
+    pending = last_step(entry)
     kind, _, name = pending.partition(":")
     if kind == "waiting_for_readiness" and name in entry["preset"].get("steps", ()):
         return "job_deadline_exceeded:" + name
@@ -920,6 +927,9 @@ class Runtime:
                 if end.get("finishedAt"):
                     entry["finished_at"] = end["finishedAt"]
                 if end["exitCode"] == 0:
+                    if status.get("phase") == "Failed":
+                        entry["failure"] = "job_failed"
+                        return "failed"
                     return "succeeded"
                 entry["failure"] = "step_failed:" + steps[-1]
                 return "failed"
@@ -946,6 +956,9 @@ class Runtime:
             }:
                 entry["waiting"] = "step_retry:" + state["name"]
                 break
+        if status.get("phase") == "Failed":
+            entry["failure"] = failed_start(entry) or "job_failed"
+            return "failed"
         if "waiting" not in entry:
             if any(
                 c.get("type") == "PodScheduled" and c.get("status") == "False"
@@ -982,7 +995,7 @@ class Runtime:
             return "failed"
         try:
             pods = self.job_pods(entry, job)
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
             if not previous:
                 raise
             pods = []
@@ -1030,11 +1043,12 @@ class Runtime:
             pass
         if success and "failure" not in entry:
             return "succeeded"
-        if reason := failed_start(entry):
-            entry.setdefault("failure", reason)
-        if condition.get("reason") == "DeadlineExceeded":
-            entry.setdefault("failure", job_timeout(entry))
-        entry.setdefault("failure", "job_failed")
+        if entry.get("failure") in (None, "job_failed"):
+            entry["failure"] = failed_start(entry) or (
+                job_timeout(entry)
+                if condition.get("reason") == "DeadlineExceeded"
+                else "job_failed"
+            )
         return "failed"
 
     def cluster_state(self, entry):
@@ -1083,13 +1097,8 @@ class Runtime:
             if preset.get("steps") and not checked_steps(entry, found[0]):
                 entry["failure"] = "workload_spec_changed"
                 return "failed"
-            for condition in found[0].get("status", {}).get("conditions", []):
-                if condition["status"] == "True" and condition["type"] in {
-                    "Complete",
-                    "Failed",
-                    "FailureTarget",
-                }:
-                    return self.job_outcome(entry, found[0], condition)
+            if condition := kube_objects.job_condition(found[0]):
+                return self.job_outcome(entry, found[0], condition)
             if not found[0].get("status", {}).get("active") and not preset.get("steps"):
                 return "starting"
             if preset.get("steps"):
@@ -1097,10 +1106,11 @@ class Runtime:
                 if status:
                     entry["observed_terminal"] = status
                     entry["waiting"] = "checking_completion"
-                    if (
-                        entry.get("observe_only")
-                        or entry.get("failure") == "kubernetes_resource_changed"
-                    ):
+                    if entry.get("observe_only") or entry.get("failure") in {
+                        "kubernetes_resource_changed",
+                        "pod_evicted",
+                        "job_failed",
+                    }:
                         return status
                 return "running" if entry.get("waiting") == "running" else "starting"
             running = any(

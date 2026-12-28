@@ -108,6 +108,8 @@ Hub를 연결했다면 “내 Hub에 새 버전이 있는지 확인해 줘” �
 | 제거 대상 미리 보기 | `~/.local/bin/joongi-skills uninstall --dry-run` | `& "$HOME/.local/bin/joongi-skills.cmd" uninstall --dry-run` |
 | 설치 파일 제거 | `~/.local/bin/joongi-skills uninstall` | `& "$HOME/.local/bin/joongi-skills.cmd" uninstall` |
 
+**구성 선택 기능이 없는 이전 버전**에서 처음 갱신할 때는 [최신 설치기로 업데이트](docs/installation/00-index.md#업데이트)하세요. 웹에서 연결만 한 에이전트와 스킬을 따로 고른 에이전트의 설정을 유지할 수 있습니다.
+
 원격 설치는 같은 배포 주소에서 갱신하고, 클론 설치는 저장소에서 `git pull --ff-only` 후 업데이트합니다.
 업데이트할 때 새로 발견한 에이전트도 등록합니다. 제거는 관리 중인 설치 파일을 대상으로 하며
 사용자 수정본·다른 설정·Hub의 서버 등록·작업·인증은 보존합니다.

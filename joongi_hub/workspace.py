@@ -2236,6 +2236,23 @@ def before_step(workspace, job, name):
         return True
 
 
+def confirm_cluster_result(workspace, job, item):
+    """Recheck already fetched evidence before deletion, including across cleanup retries."""
+    condition = kube_objects.job_condition(item)
+    if not condition or condition["type"] == "Complete":
+        return
+    reason = (
+        "job_deadline_exceeded" if condition.get("reason") == "DeadlineExceeded" else "job_failed"
+    )
+    with workspace.db() as db:
+        changed = db.execute(
+            "UPDATE jobs SET target='failed',note=? WHERE id=? AND target='succeeded'",
+            (reason, job["id"]),
+        )
+        if changed.rowcount:
+            workspace.save(db, "cause:" + job["id"], reason)
+
+
 def reconcile(workspace, runtime, row):
     job = entry(row)
     identity = job["id"]
@@ -2263,6 +2280,11 @@ def reconcile(workspace, runtime, row):
                 job["claim_ids"] = workspace.setting(db, "claim:" + identity, {})
                 if config.get("steps"):
                     job["exit_record"] = workspace.setting(db, "ended:" + identity)
+                    job["step_hint"] = workspace.setting(db, "stage:" + identity)
+                    if target == "succeeded":
+                        job["confirm_job"] = lambda item: confirm_cluster_result(
+                            workspace, job, item
+                        )
         job["pin_uid"] = lambda *args: persist_recovered_uid(workspace, identity, *args)
         if config["backend"] == "compose" and config.get("steps"):
             job["before_step"] = lambda name: before_step(workspace, job, name)
@@ -2272,15 +2294,20 @@ def reconcile(workspace, runtime, row):
                 workspace.save(
                     db, "clean:" + identity, "preserved" if job.get("preserved") else "released"
                 )
+                if job.get("preserved") and config["backend"] == "k3s" and config.get("steps"):
+                    db.execute(
+                        "UPDATE jobs SET target='failed',note='kubernetes_resource_changed' "
+                        "WHERE id=? AND target='succeeded'",
+                        (identity,),
+                    )
                 db.execute(
-                    "UPDATE jobs SET state=?,finished=?,"
+                    "UPDATE jobs SET state=target,finished=?,"
                     "note=CASE WHEN ? AND (target<>'failed' OR note='') "
                     "THEN 'kubernetes_resource_changed' "
                     "WHEN note IN ('stop_requested', 'cleanup_retry',"
                     " 'resource_ownership_unconfirmed',"
                     "'kubeconfig_changed') THEN ? ELSE note END WHERE id=?",
                     (
-                        target,
                         time.time(),
                         bool(job.get("preserved")),
                         workspace.setting(db, "cause:" + identity, ""),
@@ -2399,6 +2426,12 @@ def reconcile(workspace, runtime, row):
                 workspace.save(db, "check:" + identity, time.time())
                 if job.get("exit_record"):
                     workspace.save(db, "ended:" + identity, job["exit_record"])
+                if (
+                    "step_hint" in job
+                    and (hint := job.get("waiting"))
+                    and hint != "waiting_for_pod"
+                ):
+                    workspace.save(db, "stage:" + identity, hint)
                 db.execute(
                     "UPDATE jobs SET state=?,note=? WHERE id=? AND target IS NULL",
                     (
@@ -2443,7 +2476,7 @@ def prune_history(db):
         "'lease:%' OR key LIKE 'agent:%' OR key LIKE 'check:%' "
         "OR key LIKE 'owner:%' OR key LIKE 'start:%' OR key LIKE 'claim:%' OR key LIKE 'kuids:%' "
         "OR key LIKE 'retry:%' OR key LIKE 'clean:%' OR key LIKE 'cause:%' OR key LIKE 'phase:%' "
-        "OR key LIKE 'ended:%') "
+        "OR key LIKE 'ended:%' OR key LIKE 'stage:%') "
         "AND substr(key,7) NOT IN (SELECT id FROM jobs)"
     )
 

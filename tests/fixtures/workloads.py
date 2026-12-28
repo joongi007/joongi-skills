@@ -145,19 +145,32 @@ def host_memory_mib():
 
 def measure(case, profiles, count, backend):
     stopped = threading.Event()
-    points = [host_memory_mib()]
+    points = []
 
     def observe():
         while not stopped.wait(0.25):
             points.append(host_memory_mib())
 
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        observer = pool.submit(observe)
-        try:
-            stats = run_batch(case, profiles, count, backend)
-        finally:
-            stopped.set()
+    sampling = True
+    try:
+        points.append(host_memory_mib())
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            observer = pool.submit(observe)
+            sampling = False
+            try:
+                stats = run_batch(case, profiles, count, backend)
+            finally:
+                stopped.set()
+            sampling = True
             observer.result()
+    except Exception:
+        if sampling:
+            print(
+                "WORKLOAD_FAILURE",
+                json.dumps({"backend": backend, "projects": count, "stage": "host_memory"}),
+                flush=True,
+            )
+        raise
     stats.update(host_baseline_mib=points[0], host_peak_mib=max(points), host_samples=len(points))
     print("WORKLOAD_RESULT", json.dumps(stats, sort_keys=True), flush=True)
 
@@ -171,15 +184,21 @@ class KubeTrace:
         self.lock = threading.Lock()
 
     def __call__(self, entry, *args, **kwargs):
-        if args[:2] not in (("get", "job"), ("get", "pods")):
+        if args[:2] not in (("get", "job"), ("get", "pods"), ("get", "jobs")):
             return self.kube(entry, *args, **kwargs)
         start = time.monotonic()
         try:
             data = self.kube(entry, *args, **kwargs)
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            if args[1] == "jobs":
+                items = [json.loads(data)] if data else []
+            else:
+                items = json.loads(data)["items"]
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             self.record(entry, start, {"read_error": type(error).__name__})
             raise
-        for item in json.loads(data)["items"]:
+        if not items:
+            self.record(entry, start, {"last_empty": args[1]})
+        for item in items:
             status = item.get("status", {})
             fields = {
                 "created": item["metadata"].get("creationTimestamp"),
@@ -190,7 +209,7 @@ class KubeTrace:
                     condition["type"]: condition.get("lastTransitionTime")
                     for condition in status.get("conditions", [])
                     if condition.get("status") == "True"
-                    and condition["type"] in {"PodScheduled", "Failed", "Complete"}
+                    and condition["type"] in {"PodScheduled", "Failed", "FailureTarget", "Complete"}
                 }
             )
             for container in [
@@ -208,7 +227,7 @@ class KubeTrace:
                     times.get("startedAt"),
                     times.get("finishedAt"),
                 ]
-            self.record(entry, start, {args[1]: fields})
+            self.record(entry, start, {"cleanup_job" if args[1] == "jobs" else args[1]: fields})
         return data
 
     def record(self, entry, start, fields):
@@ -220,8 +239,6 @@ class KubeTrace:
 
 def run_batch(case, profiles, count, backend):
     key = "run-" + secrets.token_hex(5)
-    scopes = [case.hub.scoped(k) for k in profiles[:count]]
-    before = case.ws.path.stat().st_size
 
     def submit(hub):
         info = invoke(hub, "hub_workspace_capacity")
@@ -232,41 +249,94 @@ def run_batch(case, profiles, count, backend):
         return result["id"]
 
     start = time.monotonic()
-    with ThreadPoolExecutor(max_workers=count) as pool:
-        ids = list(pool.map(submit, scopes))
-    case.assertEqual(len(set(ids)), count)
-    peak = 0
-    finished = []
-    transitions = {identity: [] for identity in ids}
-    # Each pair has its own 120s execution limit. Queueing consumes batch time only.
-    timeout = 60 + 120 * ((count + 1) // 2)
     trace_kube = KubeTrace(case.runtime.kube)
-    while time.monotonic() - start < timeout:
-        with patch.object(case.runtime, "kube", trace_kube):
-            tick(case.ws, case.runtime, sample())
-        rows = [case.ws.status(None, identity) for identity in ids]
-        for row in rows:
-            trace = transitions[row["id"]]
-            point = [
-                row["state"],
-                row.get("note") or "",
-                row.get("waiting_step") or row.get("failed_step") or "",
-            ]
-            if len(trace) < 16 and (not trace or trace[-1][1:] != point):
-                trace.append([round(time.monotonic() - start, 2), *point])
-        active = [r for r in rows if r["started"] and not r["finished"]]
-        peak = max(peak, len(active))
-        case.assertLessEqual(len(active), 2)
-        finished = [r for r in rows if r["finished"]]
-        if len(finished) == count:
-            break
-        # Use the worker's normal observation cadence on single-node k3s.
-        time.sleep(5 if backend == "k3s" else 0.3)
-    if len(finished) != count or any(r["state"] != "succeeded" for r in finished):
+    stage = "prepare"
+    ids, rows, transitions = [], [], {}
+    try:
+        scopes = [case.hub.scoped(k) for k in profiles[:count]]
+        before = case.ws.path.stat().st_size
+        stage = "submit"
+        with ThreadPoolExecutor(max_workers=count) as pool:
+            ids = list(pool.map(submit, scopes))
+        case.assertEqual(len(set(ids)), count)
+        peak = 0
+        finished = []
+        transitions = {identity: [] for identity in ids}
+        # Each pair has its own 120s execution limit. Queueing consumes batch time only.
+        timeout = 60 + 120 * ((count + 1) // 2)
+        stage = "execute"
+        while time.monotonic() - start < timeout:
+            with patch.object(case.runtime, "kube", trace_kube):
+                tick(case.ws, case.runtime, sample())
+            rows = [case.ws.status(None, identity) for identity in ids]
+            for row in rows:
+                trace = transitions[row["id"]]
+                point = [
+                    row["state"],
+                    row.get("note") or "",
+                    row.get("waiting_step") or row.get("failed_step") or "",
+                ]
+                if len(trace) < 16 and (not trace or trace[-1][1:] != point):
+                    trace.append([round(time.monotonic() - start, 2), *point])
+            active = [r for r in rows if r["started"] and not r["finished"]]
+            peak = max(peak, len(active))
+            case.assertLessEqual(len(active), 2)
+            finished = [r for r in rows if r["finished"]]
+            if len(finished) == count:
+                break
+            # Use the worker's normal observation cadence on single-node k3s.
+            time.sleep(5 if backend == "k3s" else 0.3)
+        case.assertEqual(len(finished), count, [(r["state"], r["note"]) for r in rows])
+        elapsed = time.monotonic() - start
+        memory = []
+        for hub, identity in zip(scopes, ids, strict=True):
+            stage = "status"
+            status = invoke(hub, "hub_workspace_status", id=identity)
+            evidence = {k: status.get(k) for k in ("note", "failed_step", "started", "finished")}
+            evidence["transitions_s"] = transitions[identity]
+            case.assertEqual(status["state"], "succeeded", evidence)
+            stage = "metrics"
+            values = re.findall(r"JH_METRIC (\d+) (\d+) (\d+)", status["log"] or "")
+            case.assertEqual(len(values), 1)
+            memory.append(sum(map(int, values[0])) / 1024)
+        stage = "replay"
+        case.assertEqual(set(ids), {submit(h) for h in scopes})
+        stage = "cleanup"
+        for row in finished:
+            case.assertEqual(row.get("cleanup"), "released")
+        leftovers = remaining(case, finished, backend)
+        case.assertEqual(leftovers, 0)
+        roots = [case.projects[p]["root"] for p in profiles[:count]]
+        retained = sum(
+            p.stat().st_size
+            for root in roots
+            for p in (Path(root) / ".local").rglob("*")
+            if p.is_file()
+        )
+        case.assertEqual(retained, 0)
+        stats = {
+            "backend": backend,
+            "projects": count,
+            "finished": len(finished),
+            "peak_reservations": peak,
+            "wall_s": round(elapsed, 2),
+            "transitions_s": list(transitions.values()),
+            "reserved_s": [round(r["finished"] - r["started"], 2) for r in finished],
+            "wait_s": [round(r["started"] - r["created"], 2) for r in finished],
+            "end_to_end_s": [round(r["finished"] - r["created"], 2) for r in finished],
+            "max_process_peak_sum_mib": round(max(memory), 2),
+            "leftover_objects": leftovers,
+            "released": sum(r.get("cleanup") == "released" for r in finished),
+            "project_data_bytes": retained,
+            "sqlite_file_growth_bytes": case.ws.path.stat().st_size - before,
+        }
+        return stats
+    except Exception:
         print(
             "WORKLOAD_FAILURE",
             json.dumps(
                 {
+                    "stage": stage,
                     "backend": backend,
                     "projects": count,
                     "transitions_s": list(transitions.values()),
@@ -279,44 +349,7 @@ def run_batch(case, profiles, count, backend):
             ),
             flush=True,
         )
-    case.assertEqual(len(finished), count, [(r["state"], r["note"]) for r in rows])
-    elapsed = time.monotonic() - start
-    memory = []
-    for hub, identity in zip(scopes, ids, strict=True):
-        status = invoke(hub, "hub_workspace_status", id=identity)
-        evidence = {k: status.get(k) for k in ("note", "failed_step", "started", "finished")}
-        evidence["transitions_s"] = transitions[identity]
-        case.assertEqual(status["state"], "succeeded", evidence)
-        values = re.findall(r"JH_METRIC (\d+) (\d+) (\d+)", status["log"] or "")
-        case.assertEqual(len(values), 1)
-        memory.append(sum(map(int, values[0])) / 1024)
-    case.assertEqual(set(ids), {submit(h) for h in scopes})
-    leftovers = remaining(case, finished, backend)
-    case.assertEqual(leftovers, 0)
-    roots = [case.projects[p]["root"] for p in profiles[:count]]
-    retained = sum(
-        p.stat().st_size
-        for root in roots
-        for p in (Path(root) / ".local").rglob("*")
-        if p.is_file()
-    )
-    case.assertEqual(retained, 0)
-    stats = {
-        "backend": backend,
-        "projects": count,
-        "finished": len(finished),
-        "peak_reservations": peak,
-        "wall_s": round(elapsed, 2),
-        "transitions_s": list(transitions.values()),
-        "reserved_s": [round(r["finished"] - r["started"], 2) for r in finished],
-        "wait_s": [round(r["started"] - r["created"], 2) for r in finished],
-        "end_to_end_s": [round(r["finished"] - r["created"], 2) for r in finished],
-        "max_process_peak_sum_mib": round(max(memory), 2),
-        "leftover_objects": leftovers,
-        "project_data_bytes": retained,
-        "sqlite_file_growth_bytes": case.ws.path.stat().st_size - before,
-    }
-    return stats
+        raise
 
 
 def check_worktree_ports(case, image):
