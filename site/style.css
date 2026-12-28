@@ -61,6 +61,7 @@ a:hover {
 a:focus-visible,
 button:focus-visible,
 summary:focus-visible,
+select:focus-visible,
 pre:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 4px;
@@ -247,6 +248,70 @@ footer a:hover {
   align-self: start;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
+}
+.install-choice {
+  padding: var(--space-4) var(--space-5);
+  border-bottom: 1px solid var(--border-soft);
+}
+.install-choice > div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+.install-choice label {
+  font-weight: 600;
+}
+.choice-control {
+  position: relative;
+  flex: 1 1 15rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.choice-control::after {
+  position: absolute;
+  top: 50%;
+  right: 18px;
+  width: 8px;
+  height: 8px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: translateY(-70%) rotate(45deg);
+  pointer-events: none;
+  content: '';
+}
+.install-choice select {
+  cursor: pointer;
+  appearance: none;
+  width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  min-height: 44px;
+  background-color: var(--bg);
+  padding: 8px 42px 8px 12px;
+  color: var(--fg);
+  font: inherit;
+}
+@media (forced-colors: active) {
+  .choice-control::after {
+    display: none;
+  }
+  .install-choice select {
+    appearance: auto;
+    padding-right: 12px;
+  }
+}
+#component-warning a {
+  white-space: nowrap;
+}
+#windows-runtime {
+  margin: 0 0 var(--space-3);
+}
+.install-choice p {
+  margin-top: var(--space-2);
+  color: var(--muted);
+  font-size: 0.9375rem;
+  line-height: 1.6;
 }
 .install-tabs {
   display: flex;
@@ -794,7 +859,7 @@ body {
   .install .section-intro p {
     margin: 0;
   }
-  .install .section-intro p:not(:first-of-type) {
+  .install .section-intro p:not(:first-of-type):not(.choice-guide) {
     order: 1;
   }
   .install .install-box {

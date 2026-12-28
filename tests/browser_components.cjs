@@ -48,6 +48,8 @@ async function check(browser, mode) {
       await shows('127.0.0.1:31421');
       await shows('227');
       await shows('동시 실행 한도에 도달했습니다.');
+      await shows('시작 시각은 정해지지 않았습니다.');
+      await shows('0.5코어');
       assert.equal(await page.locator('.nav [data-view]:visible').count(), 3);
       assert(await page.locator('#search-toggle').isHidden());
       assert.equal(await page.locator('#mcp-task-list').count(), 0);
@@ -55,6 +57,20 @@ async function check(browser, mode) {
       await page.setViewportSize({ width: 390, height: 844 });
       await capture('runtime-small');
       await page.setViewportSize({ width: 1360, height: 1060 });
+      const current = '**/api/v1/state*';
+      const updated = async (route) => {
+        const response = await route.fetch();
+        const json = await response.json();
+        const runs = json.workspace_runs;
+        runs.policy.quick_slot = false;
+        const check = runs.jobs.find((row) => row.state === 'running');
+        Object.assign(check, { quick_slot: true, name: 'last-check' });
+        await route.fulfill({ response, json });
+      };
+      await page.route(current, updated);
+      await page.locator('#refresh').click();
+      await page.locator('.job-wait-summary').filter({ hasText: 'last-check' }).waitFor();
+      await page.unroute(current, updated);
       await click('프로젝트 범위');
       await click('+ 프로젝트');
       await page.locator('#project-root').fill(fixture.root);

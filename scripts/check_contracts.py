@@ -148,6 +148,16 @@ def runtime_snapshot(root):
         "edge-browser",
         "workspace",
         "workspace preview",
+        "workspace register",
+        "workspace capacity",
+        "workspace submit",
+        "workspace lease",
+        "workspace configure",
+        "workspace policy",
+        "workspace status",
+        "workspace volumes",
+        "workspace stop",
+        "workspace worker",
         "workspace claim",
     ):
         command = subprocess.run(

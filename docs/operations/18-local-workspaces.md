@@ -1,8 +1,10 @@
 # 로컬 개발 환경 실행과 정리
 
 프로젝트에 등록한 개발 서비스와 일회성 테스트를 Hub의 같은 대기열에서 실행합니다.
-기본 설치에서는 꺼져 있습니다. Linux·WSL의 Docker Compose 또는 같은 컴퓨터에 준비한 단일 노드 k3s를 사용합니다.
+로컬 실행 관리를 설치하고 실행 구성을 등록한 뒤 사용할 수 있습니다. 작업 관리자 자동 시작은 기본적으로 꺼져 있습니다. Linux·WSL의 Docker Compose 또는 같은 컴퓨터에 준비한 단일 노드 k3s를 사용합니다.
 Hub 웹을 켜 두지 않아도 됩니다.
+
+터미널에서 바로 실행해 보려면 [첫 작업과 DB·API 통합 테스트](20-workload-runs.md)를 따르세요. 기존 서비스를 다시 사용할 때는 이 문서의 `kind: service`를 사용합니다.
 
 ## 웹에서 설정하거나 에이전트에게 제안받기
 
@@ -18,7 +20,7 @@ CLI의 configure는 프로젝트 구성 전체를 교체하고 policy는 전체 
 
 기존 파일은 `joongi-hub workspace preview my-project compose compose.yaml`로 미리 봅니다.
 MCP에서는 `hub_workspace_configure`에 `{"import_file":{"format":"helm","path":"charts/values.yaml"}}`을 보냅니다.
-`compose`, `kubernetes`, `helm`의 이미지와 지원하는 자원 값만 읽습니다. 명령, 포트, 네트워크와 마운트는 검토 후 직접 보완하세요. 결과를 저장하거나 기존 자원을 인수하지 않습니다.
+`compose`, `kubernetes`, `helm`의 이미지와 지원하는 자원 값만 읽습니다. 명령, 포트, 네트워크와 마운트는 검토 후 직접 보완하세요. 결과를 저장하거나 기존 자원을 인수하지 않습니다. Compose의 `excluded_by_service`에는 읽어 오지 않은 `ports`, `depends_on`, `healthcheck` 등의 필드 이름만 서비스별로 표시합니다. 통합 테스트의 의존 순서와 준비 확인 명령은 직접 설정하세요.
 
 ## 준비하기
 
@@ -99,7 +101,7 @@ Docker에 있는 `example-app:dev`를 사용합니다. 표시된 명령과 포�
 - “`dev`를 중지해 줘. 데이터 볼륨은 보관해.”
 
 등록한 프로젝트의 MCP 연결에서 `hub_workspace_status`, `hub_workspace_submit`, `hub_workspace_stop`을
-쓸 수 있습니다. STDIO와 HTTP는 같은 실행 상태를 사용합니다. 최초 등록 후에는 에이전트에서 연결을 다시
+쓸 수 있습니다. stdio와 HTTP는 같은 실행 상태를 조회합니다. 접수·중지·임대는 stdio 또는 세션을 유지하는 HTTP 연결에서 요청하세요. 세션이 없는 HTTP에서는 이 세 도구가 보이지 않습니다. 최초 등록 후에는 에이전트에서 연결을 다시
 열어 도구 목록을 갱신하세요. 각 도구의 실행 범위는 에이전트가 연결한 프로젝트입니다. 구성 이름과 배정량,
 작업 ID, 대기 이유는 **실행 작업** 화면에도 표시됩니다. 터미널에서는
 `joongi-hub workspace status --project my-project`로 확인할 수 있습니다.
@@ -130,6 +132,10 @@ Compose 실행 전 고정 포트가 이미 사용 중이면 `host_port_in_use`�
 작업의 상태 확인도 제한된 개수로 병행하므로, 한 런타임이 늦게 응답해도 다른 프로젝트에 남은
 예산으로 작업을 시작할 수 있습니다. 같은 디스크에 놓인 프로젝트 볼륨은 예약량을 공유합니다.
 
+기본 동시 실행 한도는 전체 4개, 프로젝트당 2개입니다. 같은 프로젝트에서 서비스가 정상 실행 중이고 일반 자리가 부족하면, 모든 프로젝트를 합쳐 `quick` 검사 한 건에만 추가 자리를 줍니다. 한 컨테이너, GPU 없음, 최대 600초, CPU 1000밀리코어, 메모리와 디스크 각각 1024MiB 이하여야 합니다. CPU·메모리·디스크 예산은 늘지 않습니다.
+
+`quick_slot: false`로 끄면 이미 시작된 검사도 일반 자리로 계산합니다. CLI에서 `parallel` 또는 `per_project`를 지정하고 `quick_slot`을 생략하면 추가 자리가 꺼집니다. DB와 API가 테스트에만 필요하면 [`steps`로 묶어 일반 자리 한 개만 예약](20-workload-runs.md)하세요.
+
 ### CPU와 메모리 요청
 
 등록 파일의 각 `components` 항목에 `cpu_millicores`와 `memory_mib`를 지정합니다.
@@ -138,7 +144,7 @@ Compose 실행 전 고정 포트가 이미 사용 중이면 `host_port_in_use`�
 특정 물리 코어를 지정하지 않습니다. 환경에 API와 DB를 함께 넣으면 각 구성요소의 요구량을 합산합니다.
 
 예산이 다른 `test-light`와 `test-full`을 각각 등록하면 에이전트가 현재 여유에 맞는 구성을 선택할 수
-있습니다. `hub_workspace_submit`은 구성 이름을 받습니다. `hub_workspace_status`의 `presets`에서 확인한 `revision`을 함께 전달하면 실행 구성이나 인증정보 연결이 달라진 요청을 거절합니다. 스크립트, 키 또는 DB 접속을 사용하는 에이전트 작업에는 최신 `revision`과 작업별 `request_id`가 필수입니다. 공유 서비스는 `hub_workspace_capacity`의 `shared_services`에서 확인한 `revision`을 `hub_infra_lease`에 전달합니다. 로컬 관리 화면의 `/api/v1/workspace/submit`과 `/api/v1/workspace/lease`에서는 해당 값이 필수입니다. 단일 일반 구성은 `limits`의 `cpu_millicores`와 `memory_mib`로 기존 한도 안에서 배정량을 낮출 수 있습니다. `wait_seconds`는 최대 15초까지 상태를 기다립니다. 한도를 높이려면 설정과 제안에서 수정하거나 등록 파일을 고쳐 다시 등록하세요. 사용 가능한 예산이 부족하면 작업이 대기하고, 실행할 때 Compose 컨테이너에는
+있습니다. `hub_workspace_submit`에는 `preset`, `hub_workspace_capacity`에서 확인한 `revision`과 작업마다 새로 정한 `request_id`를 함께 보내세요. MCP Hub 없이 실행 관리만 설치한 경우와 DB·API 통합 테스트, 스크립트, 키 또는 DB 접속을 사용하는 에이전트 작업은 세 값이 모두 필요합니다. `revision`이 다르면 설정이 바뀐 것으로 보고 거절합니다. 공유 서비스는 `hub_workspace_capacity`의 `shared_services`에서 확인한 `revision`을 `hub_infra_lease`에 전달합니다. 로컬 관리 화면의 `/api/v1/workspace/submit`과 `/api/v1/workspace/lease`에서는 해당 값이 필수입니다. 단일 일반 구성은 `limits`의 `cpu_millicores`와 `memory_mib`로 기존 한도 안에서 배정량을 낮출 수 있습니다. `wait_seconds`는 최대 15초까지 상태를 기다립니다. 한도를 높이려면 설정과 제안에서 수정하거나 등록 파일을 고쳐 다시 등록하세요. 사용 가능한 예산이 부족하면 작업이 대기하고, 실행할 때 Compose 컨테이너에는
 CPU·메모리 한도, k3s Pod에는 리소스 요청값과 한도를 적용합니다.
 [Docker 컨테이너 자원 제한](https://docs.docker.com/engine/containers/resource_constraints/) ·
 [Kubernetes 리소스 관리](https://kubernetes.io/docs/concepts/configuration/manage-resources-containers/)
@@ -147,7 +153,7 @@ CPU·메모리 한도, k3s Pod에는 리소스 요청값과 한도를 적용합�
 
 - **Compose**는 로컬 Unix 소켓에서 실행합니다. 사전 빌드한 로컬 이미지를 사용하며, 공개 포트는
   loopback에만 엽니다. 포트와 별도 health check가 없는 성공 상태는 컨테이너 실행 상태를 뜻합니다.
-  일회성 작업은 기본으로 네트워크가 꺼집니다. 외부 연결이 필요한 테스트를 검토한 뒤 구성에
+  단일 컨테이너로 실행하는 일회성 작업은 기본으로 네트워크가 꺼집니다. `steps`가 있는 작업은 전용 내부 네트워크만 허용합니다. 외부 연결이 필요한 테스트를 검토한 뒤 구성에
   `"network": "default"`를 넣으세요. 개발 서비스는 Compose 네트워크를 기본 사용합니다.
   `source`로 프로젝트의 소스 하위 폴더를 읽기 전용으로 `/workspace`에 연결할 수 있습니다.
   이미지에는 그 폴더의 파일을 읽을 권한이 있으므로 필요한 파일만 담긴 폴더를 선택하세요.

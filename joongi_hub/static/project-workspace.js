@@ -16,7 +16,7 @@ window.createProjectViews = ({
 }) => {
   const jobResources = (resources = {}) =>
     [
-      resources.cpu_millicores == null ? null : `CPU ${resources.cpu_millicores}m`,
+      resources.cpu_millicores == null ? null : `CPU ${resources.cpu_millicores / 1000}코어`,
       resources.memory_mib == null ? null : `메모리 ${resources.memory_mib} MiB`,
       resources.disk_mib == null ? null : `디스크 ${resources.disk_mib} MiB`,
       resources.gpu_slots ? `GPU ${resources.gpu_slots}슬롯` : null,
@@ -89,6 +89,16 @@ window.createProjectViews = ({
     };
     const available = work.capacity?.available;
     const active = work.jobs.filter((job) => job.finished == null);
+    const waiting = active
+      .filter((job) => job.state === 'queued' && job.note === 'concurrency_limit')
+      .sort((a, b) => a.created - b.created);
+    const firstWaiter = waiting[0];
+    const busy = active.filter(
+      (job) => job.state !== 'queued' && !(work.policy.quick_slot && job.quick_slot),
+    );
+    const sameProject = busy.filter((job) => job.profile === firstWaiter?.profile);
+    const occupied = sameProject.length >= work.policy.per_project ? sameProject : busy;
+    const occupiedNames = occupied.slice(0, 2).map((job) => job.profile + ' / ' + job.name);
     const summary = el(
       'div',
       { class: 'resource-overview', 'aria-label': '실행 현황' },
@@ -96,7 +106,7 @@ window.createProjectViews = ({
         ['실행 중', active.filter((j) => j.state === 'running').length],
         ['시작·대기', active.filter((j) => ['starting', 'queued'].includes(j.state)).length],
         ['서비스 주소', active.reduce((n, j) => n + (j.endpoints?.length || 0), 0)],
-        ['세션 자동 회수', work.policy.agent_sessions ? '켜짐' : '꺼짐'],
+        ['연결 종료 시 회수', work.policy.agent_sessions ? '켜짐' : '꺼짐'],
       ].map(([label, value]) => el('div', {}, el('small', {}, label), el('strong', {}, value))),
     );
     const rank = { cleaning: 0, running: 1, starting: 2, queued: 3 };
@@ -256,7 +266,7 @@ window.createProjectViews = ({
         'div',
         { class: 'connection-head' },
         available
-          ? el('p', {}, `남은 공용 예산 · ${jobResources(available)}`)
+          ? el('p', {}, `더 쓸 수 있는 자원 · ${jobResources(available)}`)
           : el(
               'p',
               {},
@@ -265,7 +275,21 @@ window.createProjectViews = ({
             ),
         scope === 'global' && work.enabled ? pause : null,
       ),
+      firstWaiter && occupied.length && !work.policy.pause_new
+        ? el(
+            'p',
+            { class: 'job-wait-summary' },
+            `${firstWaiter.profile} / ${firstWaiter.name} 대기 중 · 동시 실행 한도에 도달했습니다. 현재 ${occupiedNames.join(', ')}${occupied.length > 2 ? ' 외 ' + (occupied.length - 2) + '개' : ''} 작업이 자리를 사용 중입니다. 시작 시각은 정해지지 않았습니다.`,
+          )
+        : null,
       work.policy.pause_new ? el('p', {}, '새 작업 일시 중지 중') : null,
+      work.checkout_changed
+        ? el(
+            'p',
+            { role: 'status', class: 'job-wait-summary' },
+            work.guidance + ' 설정과 제안에서 경로와 명령을 확인한 뒤 다시 저장하세요.',
+          )
+        : null,
       work.input_cleanup_pending
         ? el(
             'p',

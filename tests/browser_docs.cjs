@@ -67,7 +67,7 @@ async function main() {
     const shot = page.locator('img[src*="screens/"]');
     assert.equal(
       await shot.count(),
-      { index: 3, 'docs/workspace': 4, 'docs/secrets': 3, 'docs/start': 2 }[path] || 1,
+      { index: 3, 'docs/workspace': 5, 'docs/secrets': 3, 'docs/start': 2 }[path] || 1,
       path,
     );
     for (const img of await shot.all()) {
@@ -215,7 +215,9 @@ async function main() {
     );
   }
   await page.goto('https://pages.example/joongi-skills/');
-  await page.getByRole('heading', { name: 'AI 에이전트의 스킬과 MCP 관리', exact: true }).waitFor();
+  await page
+    .getByRole('heading', { name: 'AI 에이전트를 위한 로컬 개발 도구', exact: true })
+    .waitFor();
   await page.locator('label[for="review"]').click();
   assert(await page.locator('.scene.review').isVisible());
   assert.match(await page.locator('.scene.review').innerText(), /usual-korean/);
@@ -223,7 +225,7 @@ async function main() {
   assert(await page.locator('.scene.report').isVisible());
   assert.deepEqual(await page.locator('main h2').allTextContents(), [
     '설치하고 시작하기',
-    '기본으로 제공하는 것',
+    '기본 설치에 포함된 기능',
     '프로젝트 등록과 첫 실행을 한 번에',
     '개발 서버와 테스트를 한눈에',
   ]);
@@ -284,7 +286,7 @@ async function main() {
   assert.equal(await page.locator(':target').getAttribute('id'), 'section-보안-도구-고르기');
   assert(await page.locator('a[href="https://github.com/gitleaks/gitleaks"]').isVisible());
   await page.goto('https://pages.example/joongi-skills/guide.html');
-  await guide.getByRole('link', { name: '설치 후 연결 확인', exact: true }).click();
+  await guide.getByRole('link', { name: '구성별 첫 사용', exact: true }).click();
   await page.getByRole('heading', { name: 'Joongi Hub 시작하기', exact: true }).waitFor();
   await page
     .getByRole('navigation', { name: '사이트 메뉴' })

@@ -18,6 +18,25 @@ AI 에이전트용 스킬과 `joongi-hub` MCP 연결을 사용자 홈에 설치�
 [환경별 보안 준비](../operations/10-security-boundaries.md) · [인증 저장소](../operations/05-auth-project-skills.md).
 기본은 순수 stdio로, 에이전트가 필요할 때 Hub를 실행합니다. 관리 웹을 미리 켤 필요는 없습니다.
 
+## 설치 구성 선택
+
+아래 옵션은 OS별 설치 명령의 마지막 `install` 뒤에 붙인다. 처음에 생략하면 세 가지가 모두 설치된다. 옵션을 지정하지 않은 재설치와 업데이트는 현재 구성을 유지한다.
+
+| 처음 설치할 때 | 에이전트 스킬 사본 | Hub의 기본 스킬 검색 | 외부 MCP 연결 | 로컬 실행 관리 |
+|---|---|---|---|---|
+| `--skills-only` | 예 | — | — | — |
+| `--hub-only` | — | — | 예 | — |
+| `--runtime-only` | — | — | — | 예 |
+| `--components 'skills,hub'` | 예 | 예 | 예 | — |
+| `--components 'skills,runtime'` | 예 | — | — | 예 |
+| `--components 'hub,runtime'` | — | — | 예 | 예 |
+| `--components 'skills,hub,runtime'` 또는 `--with-hub` | 예 | 예 | 예 | 예 |
+
+- **스킬만** 쓰면 관리 명령 `joongi-skills`로 사본을 관리한다. MCP가 필요한 조합은 모두 같은 `joongi-hub`를 등록한다. 실행 전용도 MCP·CLI·웹을 제공한다. [첫 검사](../operations/20-workload-runs.md)에는 별도의 Linux·WSL 실행 환경이 필요하다.
+- `--components`와 `--hub-only`, `--runtime-only`는 기존 구성을 교체한다. 하나의 실행 파일을 공유하는 에이전트 전체가 영향을 받는다. `--dry-run`으로 제거 대상을 먼저 확인한다. 실행 관리를 빼려면 대기 중인 작업과 상시 서비스를 포함해 작업을 중지하고 회수를 마친다. 등록 정보와 인증정보, 보관 데이터는 남는다. 변경 후 실행 중인 HTTP 서버와 에이전트의 MCP 연결을 다시 연다.
+- `--skills-only`는 기존 Hub가 있으면 에이전트 사본만 다룬다. 관리 중인 MCP 등록까지 제거하려면 `--components skills`를 쓴다. 수정된 설정이나 사용자 파일은 그대로 두고 충돌을 확인한다.
+- `joongi-skills status`에서 `components`(활성 구성), `native_copies`(에이전트별 사본), `bundled_source`(Hub에 포함된 검색 원본)를 나눠 본다. 실제 검색 범위는 출처·카테고리·프로젝트 선택에 따라 달라진다. [검색 설정](../operations/14-catalog-preferences.md)을 확인한다.
+
 ## 클론 없이 설치
 
 macOS·Linux·WSL의 Bash에서 실행합니다.
@@ -107,8 +126,8 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install --
 & "$HOME/.local/bin/joongi-skills.cmd" status
 ```
 
-- 최초 설치에서 `--skill`을 생략하면 전체를 선택한다. 처음으로 `--skill`을 쓰면 지정한 이름만 기본 업데이트 대상이 된다. 이후 `--skill`을 반복하면 이름이 누적되며 새 에이전트에도 적용된다.
-- `--reset-skill-selection`으로 이름·제외 목록과 에이전트별 선택을 비운다. 같은 명령에 `--skill`을 붙여 새 목록을 정하거나 생략해 전체를 선택한다. 이름을 줄여도 다른 사본은 남는다. 카테고리 제외에 따른 제거 대상은 `--dry-run`으로 확인한다.
+- 최초 설치에서 `--skill`을 생략하면 전체를 선택한다. 처음으로 `--skill`을 쓰면 지정한 이름만 기본 업데이트 대상이 된다. 이후 공통 설치에서 `--skill`을 반복하면 이름이 누적되며 새 에이전트에도 적용된다. 기존 Hub에서 `install --skills-only --agent codex --skill usual-korean`으로 추가한 사본은 Codex에만 반영한다. 다른 에이전트의 업데이트 대상과 Hub 검색 원본은 유지한다.
+- `--reset-skill-selection`으로 이름·제외 목록과 에이전트별 선택을 비운다. 같은 명령에 `--skill`을 붙여 새 목록을 정하거나 생략해 전체를 선택한다. 선택을 초기화하면서 이름을 줄이면 기존에 관리하던 미선택 사본이 제거될 수 있다. 카테고리 제외에 따른 제거 대상은 `--dry-run`으로 확인한다.
 - Hub가 이미 설치된 환경에서 스킬만 갱신하거나 제거하려면 `update --skills-only`, `uninstall --skills-only`를 사용한다. 기존 Hub 실행 파일·MCP 등록은 계속 사용하며 설치 계약상 수정된 사본과 타 도구 소유 파일은 보호한다.
 - 스킬만 설치한 뒤 Hub를 추가하려면 클론 또는 다운로드 설치의 `install` 명령에 `--with-hub`를 붙인다.
 
@@ -139,7 +158,7 @@ bash install.sh update --dry-run
 스킬 디렉터리는 교체하므로 소스에서 삭제한 참조 파일이 설치본에 남지 않는다.
 Pages 설치는 다운로드 주소를 기억하므로 이후 `joongi-skills update`만 실행하면 된다.
 클론 설치는 원래 클론의 현재 파일을 사용한다. Git pull은 사용자가 실행하며,
-원래 클론이 사라지면 설치된 스냅샷으로 새 에이전트를 탐지한다.
+원래 클론이 사라지면 설치된 스냅샷으로 기존 선택을 유지하며 새 에이전트를 탐지한다. 구성 확장, 일부 스킬만 담긴 스냅샷에서 전체 선택 복원, 스냅샷 밖에서 따로 추가한 에이전트별 사본 갱신에는 전체 소스가 필요하다. 이때 `joongi-skills update --source /path/to/joongi-skills`로 새 클론을 지정한다.
 `--source`를 명시하면 기억한 원격 다운로드 주소를 해제하고 로컬 소스로 전환한다.
 
 ## 제거
@@ -221,6 +240,7 @@ WSL 안에서 실행하는 에이전트는 WSL 터미널에서 설치합니다. 
 
 Windows 에이전트도 이미 설치된 WSL Hub 하나를 사용하려면 Windows 설치 명령에
 `--wsl-distribution 배포판이름`을 명시합니다. 설치된 배포판 이름은 `wsl.exe --list --quiet`로 확인합니다.
+구성을 바꿀 때는 WSL에서 먼저 변경한 뒤 Windows에서 같은 구성을 선택합니다. `delegated_to_wsl`이 `true`이면 `bundled_source`는 WSL의 `joongi-skills status`에서 확인하세요.
 또는 WSL 관리 화면의 **Windows용 WSL 연결 생성**을 사용해 검토한 설정을 Windows 에이전트에 복사합니다.
 [상태 경로와 공유](../operations/07-state-consistency.md) · [연결 설정](../operations/06-connection-modes.md).
 

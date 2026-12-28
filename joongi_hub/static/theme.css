@@ -1989,6 +1989,12 @@ kbd {
   gap: 12px;
   margin-block: 16px;
 }
+.job-wait-summary {
+  color: var(--fg);
+  overflow-wrap: anywhere;
+  line-height: 1.6;
+  margin: 0;
+}
 #workspace-live .resource-overview {
   margin: 0;
 }
@@ -2069,8 +2075,23 @@ kbd {
   .workspace-launch {
     padding: 12px;
   }
+  #workspace-live .resource-overview {
+    gap: 8px;
+  }
   .resource-overview > div {
-    padding: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 10px 12px;
+  }
+  .resource-overview strong {
+    flex: none;
+    margin: 0;
+    font-size: 1.05rem;
+  }
+  #workspace-live .connection-head {
+    margin-block: 0;
   }
 }
 @media (min-width: 1500px) {

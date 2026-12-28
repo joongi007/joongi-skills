@@ -1,13 +1,34 @@
 # 설치·업데이트·제거
 
-운영체제에 맞는 명령으로 쓰던 에이전트에 스킬과 Hub 연결을 추가합니다. 작업 지침만 필요하다면 [스킬 전용 설치](#스킬만-설치하기)를 선택하세요.
+[설치 페이지](../index.html#install)에서 **설치할 구성**을 고르고 운영체제에 맞는 명령을 복사하세요. 기본 설치는 처음에 세 가지를 모두 설치합니다. 재설치와 업데이트에서는 이전 선택을 유지합니다.
 
 [운영체제별 설치 명령 복사](../index.html#install) · [클론에서 설치](#클론에서-설치) · [업데이트와 제거](#관리-명령)
 
 ## 설치 전에 확인할 것
 
 - Python 3.10 이상이 필요합니다. 다운로드 설치와 원격 업데이트에는 `gh attestation verify`를 지원하는 GitHub CLI도 필요합니다.
-- 설치기가 기존 에이전트를 찾아 사용자 홈에 등록합니다. 에이전트가 아직 없으면 Hub가 먼저 설치됩니다. 에이전트를 준비한 뒤 설치 명령을 다시 실행하세요.
+- 설치기는 현재 사용자 계정에서 에이전트를 찾습니다. 에이전트를 나중에 추가했다면 같은 명령을 다시 실행하세요.
+- 로컬 실행 관리의 작업 관리자(worker)는 Linux·WSL에서 동작합니다. Docker나 k3s, 실행 이미지는 직접 준비합니다. 설치만으로 컨테이너를 띄우지는 않습니다.
+
+## 설치 구성 바꾸기
+
+아래 옵션은 간편 설치 명령의 마지막 `install` 뒤에 붙입니다. 보안 설치를 쓴다면 [설치 페이지](../index.html#install)에서 구성을 먼저 고르세요. 복사할 명령에 옵션이 포함됩니다.
+
+| 원하는 결과 | 옵션 | 설치 후 첫 확인 |
+|---|---|---|
+| 에이전트에서 스킬만 사용 | `--skills-only` | 새 세션에서 [스킬 요청](skills.md#요청-예시) |
+| 내 스킬 폴더나 외부 MCP만 연결 | `--hub-only` | 빈 목록에 [MCP 등록](mcp.md) |
+| 개발 서버와 테스트만 관리 | `--runtime-only` | [실행 작업](workspace.md)에서 공용 예산 확인 |
+| 기본 스킬 없이 두 기능 사용 | `--components 'hub,runtime'` | 에이전트의 MCP 목록에 `joongi-hub` 한 개 등록 |
+
+`--components`에는 `skills`, `hub`, `runtime` 중 원하는 이름을 쉼표로 연결해 적으세요. 전체 구성으로 돌아가려면 `--components 'skills,hub,runtime'`을 사용합니다. `skills,runtime` 조합에서 에이전트는 스킬을 직접 읽고, MCP로는 실행 작업을 관리합니다.
+
+**기존 설치를 변경할 때** `--components`, `--hub-only`, `--runtime-only`는 선택을 교체합니다. 먼저 끝에 `--dry-run`을 붙여 제거 대상과 에이전트별 변경을 확인하세요. 같은 실행 파일을 쓰는 에이전트 전체에 적용됩니다.
+
+- **스킬만 추가**하려면 `--skills-only`를 쓰세요. 기존 MCP 등록과 Hub 검색 범위는 유지됩니다. **MCP 등록도 제거**하려면 `--components skills`를 사용하세요.
+- 실행 관리를 빼려면 대기 중인 작업과 상시 서비스를 포함해 모든 작업을 중지하고 회수가 끝날 때까지 기다리세요. 프로젝트 데이터와 인증정보는 그대로 남습니다.
+- Windows 에이전트가 WSL의 Hub에 연결돼 있다면 WSL에서 먼저 변경하고 Windows에도 같은 구성을 지정하세요.
+- 변경 후 `joongi-skills status`의 `components`(활성 기능), `native_copies`(에이전트 사본), `bundled_source`(Hub의 기본 검색 출처)를 확인하세요. Windows가 WSL에 위임한다면 검색 출처는 WSL에서 확인합니다. 이미 실행 중인 Hub와 에이전트의 MCP 연결을 다시 여세요.
 
 ## macOS·Linux·WSL
 
@@ -26,6 +47,8 @@ PowerShell에서 실행합니다. WSL에 설치하려면 WSL 터미널에서 Bas
 ```powershell
 & ([scriptblock]::Create((Invoke-RestMethod 'https://joongi007.github.io/joongi-skills/install.ps1'))) install
 ```
+
+Windows 에이전트에서 WSL의 작업을 관리할 수 있습니다. WSL에서 먼저 설치하고, Windows에서도 같은 구성을 골라 PowerShell 명령 끝에 `--wsl-distribution 'Ubuntu'`를 추가하세요. `Ubuntu`는 `wsl.exe -l -q`에 표시된 배포판 이름으로 바꿉니다. Windows에서 `joongi-skills status`를 실행했을 때 `delegated_to_wsl`이 `true`인지 확인하세요.
 
 `LocalApplicationData is unavailable`이 뜨면 Windows 사용자 프로필에서 `AppData\Local` 폴더에 접근할 수 있는지 확인한 뒤 다시 실행하세요.
 
@@ -52,7 +75,7 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 - 이름을 골라 설치했다면 `--skill engineering-playbook`으로 기존 목록에 하나를 더할 수 있습니다. 전체를 설치한 뒤 처음으로 `--skill`을 쓰면 그때 지정한 이름만 기본 업데이트 대상이 됩니다. 나머지 사본은 남습니다.
 - 디자인 묶음을 제외하려면 `--exclude-category design`을 붙이세요. 이 경우 설치기가 관리하는 미수정 사본은 제거 대상입니다.
 - `--reset-skill-selection`은 이름 선택, 제외 목록, 에이전트별 선택을 지웁니다. 다른 옵션을 주지 않으면 다시 전체를 선택합니다. `--reset-skill-selection --skill usual-korean`은 이후 갱신할 스킬을 하나로 줄이고 다른 사본은 남겨 둡니다. 먼저 `--dry-run`으로 파일 변경 계획을 확인하세요.
-- 나중에 Hub도 쓰려면 위의 운영체제별 설치 명령을 다시 실행하면서 `install --with-hub`를 사용하세요. 스킬 전용 설치에서 만든 관리 명령만으로는 Hub를 추가할 수 없습니다.
+- 나중에 Hub도 쓰려면 위의 운영체제별 설치 명령을 다시 실행하면서 `install --with-hub`를 사용하세요. 설치한 관리 명령도 기존의 전체 저장소나 서명된 배포본을 다시 사용할 수 있으면 `joongi-skills install --components 'skills,hub'`로 전환할 수 있습니다.
 
 스킬만 설치한 환경에서도 아래의 `joongi-skills status`, `update`, `uninstall` 명령을 그대로 씁니다. 이미 Hub가 있다면 스킬만 갱신하거나 제거할 때 `update --skills-only` 또는 `uninstall --skills-only`를 사용하세요.
 

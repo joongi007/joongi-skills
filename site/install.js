@@ -45,6 +45,80 @@ if (location.protocol !== 'https:') {
   for (const button of document.querySelectorAll('[data-copy$="-verified-command"]'))
     button.disabled = true;
 }
+const choice = document.querySelector('#components');
+const overview = document.querySelector('#component-info');
+const warning = document.querySelector('#component-warning');
+const components = new Map([
+  [
+    'default',
+    [
+      '',
+      '첫 설치에는 스킬·MCP Hub·로컬 실행 관리가 포함됩니다. 다시 설치하면 기존 구성을 유지합니다.',
+    ],
+  ],
+  [
+    'skills',
+    [' --skills-only', '에이전트 폴더에 스킬만 설치합니다. 기존 Hub는 변경하지 않습니다.'],
+  ],
+  [
+    'hub',
+    [' --hub-only', '내 스킬 폴더와 외부 MCP를 직접 연결합니다. 기본 스킬은 포함하지 않습니다.'],
+  ],
+  [
+    'runtime',
+    [
+      ' --runtime-only',
+      'Linux·WSL에서 Docker Compose와 k3s 중 하나를 준비하세요. 기본 스킬과 외부 MCP는 포함하지 않습니다.',
+    ],
+  ],
+  [
+    'skills,hub',
+    [" --components 'skills,hub'", '기본 스킬을 설치합니다. 외부 MCP는 직접 추가하세요.'],
+  ],
+  [
+    'hub,runtime',
+    [" --components 'hub,runtime'", '기본 스킬 없이 직접 등록한 도구와 로컬 작업을 관리합니다.'],
+  ],
+  [
+    'skills,runtime',
+    [
+      " --components 'skills,runtime'",
+      '스킬은 에이전트에서 직접 쓰고 MCP로 로컬 작업만 관리합니다.',
+    ],
+  ],
+  [
+    'skills,hub,runtime',
+    [
+      " --components 'skills,hub,runtime'",
+      '기본 스킬, MCP 연결, 로컬 실행 관리를 모두 설치합니다.',
+    ],
+  ],
+]);
+const commands = [...document.querySelectorAll('.install-panel pre')].map((node) => ({
+  node,
+  original: node.textContent,
+  verified: node.id.endsWith('-verified-command'),
+}));
+function selectComponents() {
+  const [flags, explanation] = components.get(choice.value);
+  overview.textContent = explanation;
+  document.querySelector('#windows-runtime').hidden =
+    choice.value !== 'default' && !choice.value.includes('runtime');
+  warning.hidden = choice.value === 'default' || choice.value === 'skills';
+  for (const { node, original, verified } of commands) {
+    if (!verified) node.textContent = original + flags;
+    else if (location.protocol === 'https:') {
+      node.textContent = original.replace(
+        / install(?=\)$|\n  if \(\$LASTEXITCODE)/,
+        () => ' install' + flags,
+      );
+    }
+  }
+  document.querySelector('#copy-notice').textContent = '';
+}
+choice.addEventListener('change', selectComponents);
+document.querySelector('.install-choice').hidden = false;
+selectComponents();
 const tabs = [...document.querySelectorAll('[role=tab]')];
 function activate(tab) {
   for (const item of tabs) {

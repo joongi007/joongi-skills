@@ -3146,11 +3146,11 @@ function renderTasks() {
             'span',
             {},
             projects.length
-              ? '새 작업은 프로젝트를 선택한 뒤 실행할 수 있습니다.'
+              ? '공용 화면에서는 모든 프로젝트를 봅니다. 새 작업은 프로젝트를 고른 뒤 실행하세요.'
               : '테스트를 실행할 프로젝트 폴더를 먼저 등록하세요.',
           ),
           projects.length
-            ? button('작업 범위 선택', () => $('#profile-select').focus(), 'small')
+            ? button('프로젝트 선택', () => $('#profile-select').focus(), 'small')
             : button('프로젝트 등록', () => navigate('projects'), 'primary'),
         )
       : null,
