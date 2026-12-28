@@ -125,7 +125,7 @@ def job_condition(item):
     return complete
 
 
-def owned_resource(runtime, work, kind, name, component):
+def owned_resource(runtime, work, kind, name, component, *, initial=False):
     """Apply identical ownership and outcome checks before and after a delete request."""
     item = fetch(runtime, work, kind, name)
     if not item:
@@ -154,7 +154,7 @@ def owned_resource(runtime, work, kind, name, component):
             remember("kuids:", registry, key, meta["uid"])
         registry[key] = meta["uid"]
     if kind == "Job" and (confirm := work.get("confirm_job")):
-        confirm(item)
+        confirm(item, initial and not meta.get("deletionTimestamp"))
     return meta
 
 
@@ -172,7 +172,7 @@ def stop(runtime, work):
             else [controller]
         )
         for kind in kinds:
-            meta = owned_resource(runtime, work, kind, name, component)
+            meta = owned_resource(runtime, work, kind, name, component, initial=True)
             if not meta:
                 continue
             if not meta.get("deletionTimestamp"):

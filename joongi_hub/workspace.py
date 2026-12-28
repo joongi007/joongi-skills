@@ -2236,15 +2236,34 @@ def before_step(workspace, job, name):
         return True
 
 
-def confirm_cluster_result(workspace, job, item):
+def record_cluster_progress(workspace, db, job):
+    if "step_hint" not in job:
+        return
+    if job.get("exit_record"):
+        workspace.save(db, "ended:" + job["id"], job["exit_record"])
+        # A finished check supersedes any earlier startup or image warning.
+        workspace.save(db, "stage:" + job["id"], "checking_completion")
+    elif (hint := job.get("waiting")) and hint != "waiting_for_pod":
+        workspace.save(db, "stage:" + job["id"], hint)
+
+
+def confirm_cluster_result(workspace, runtime, job, item, before_delete):
     """Recheck evidence from both cleanup reads, including across retries."""
     condition = kube_objects.job_condition(item)
-    if not condition or condition["type"] == "Complete":
-        return
     details = {**job, "note": ""}
-    reason = failed_start(details) or (
-        job_timeout(details) if condition.get("reason") == "DeadlineExceeded" else "job_failed"
-    )
+    if condition and condition["type"] != "Complete":
+        reason = failed_start(details) or (
+            job_timeout(details) if condition.get("reason") == "DeadlineExceeded" else "job_failed"
+        )
+    elif (
+        before_delete and not condition and job["target"] == "succeeded" and job.get("exit_record")
+    ):
+        # A Pod can be replaced while the controller is still publishing the result.
+        if runtime.check_steps(details, item) != "failed":
+            return
+        reason = details.get("failure", "job_failed")
+    else:
+        return
     with workspace.db() as db:
         key = "cause:" + job["id"]
         previous = workspace.setting(db, key, job.get("note"))
@@ -2298,8 +2317,8 @@ def reconcile(workspace, runtime, row):
                     job["exit_record"] = workspace.setting(db, "ended:" + identity)
                     job["step_hint"] = workspace.setting(db, "stage:" + identity)
                     if target in {"succeeded", "failed"}:
-                        job["confirm_job"] = lambda item: confirm_cluster_result(
-                            workspace, job, item
+                        job["confirm_job"] = lambda item, initial: confirm_cluster_result(
+                            workspace, runtime, job, item, initial
                         )
         job["pin_uid"] = lambda *args: persist_recovered_uid(workspace, identity, *args)
         if config["backend"] == "compose" and config.get("steps"):
@@ -2432,6 +2451,7 @@ def reconcile(workspace, runtime, row):
                 ):
                     log = runtime.logs(job)[-8192:]
             with workspace.db() as db:
+                record_cluster_progress(workspace, db, job)
                 db.execute(
                     "UPDATE jobs SET state='cleaning',target=?,note=?,log=? "
                     "WHERE id=? AND target IS NULL",
@@ -2440,14 +2460,7 @@ def reconcile(workspace, runtime, row):
         else:
             with workspace.db() as db:
                 workspace.save(db, "check:" + identity, time.time())
-                if job.get("exit_record"):
-                    workspace.save(db, "ended:" + identity, job["exit_record"])
-                if (
-                    "step_hint" in job
-                    and (hint := job.get("waiting"))
-                    and hint != "waiting_for_pod"
-                ):
-                    workspace.save(db, "stage:" + identity, hint)
+                record_cluster_progress(workspace, db, job)
                 db.execute(
                     "UPDATE jobs SET state=?,note=? WHERE id=? AND target IS NULL",
                     (

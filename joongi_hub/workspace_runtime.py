@@ -1016,6 +1016,7 @@ class Runtime:
             status
             and pods
             and uid
+            and (status == "succeeded" or entry.get("failure", "").startswith("step_failed:"))
             and entry.get("finished_at")
             and (pod := pods[0]["metadata"].get("uid"))
         ):

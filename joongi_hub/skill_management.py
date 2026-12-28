@@ -106,21 +106,16 @@ class SkillManager:
                 continue
             shutil.rmtree(folder, ignore_errors=True)
 
-    def _custom_source(self, installer):
+    def _origin(self, installer):
+        """Classify the folder supplying the bytes, including a redirected local snapshot."""
         directory = self.hub.common_skills.directory
-        # Older web installs also used "source" for arbitrary personal directories.
-        return directory not in (BUNDLED, installer.runtime / "skills")
-
-    def _source(self, installer):
-        directory = self.hub.common_skills.directory
+        if directory != installer.runtime / "skills":
+            return directory, directory != BUNDLED
         saved = installer.manifest.get("source")
-        if (
-            directory == installer.runtime / "skills"
-            and saved
-            and (Path(saved) / "skills").is_dir()
-        ):
-            return Path(saved) / "skills"
-        return directory
+        if saved and (Path(saved) / "skills").is_dir():
+            directory = Path(saved) / "skills"
+        # A skills-only snapshot may have been copied from an arbitrary personal folder.
+        return directory, directory != BUNDLED and not installer.hub_installed()
 
     def status(self, *, include_paths=True):
         try:
@@ -149,7 +144,7 @@ class SkillManager:
                 "scope": self.hub.profile_id,
                 "installed": result,
                 "available": sorted(self._available()),
-                **({"source": str(self._source(installer))} if include_paths else {}),
+                **({"source": str(self._origin(installer)[0])} if include_paths else {}),
                 "agents": list(destinations),
             }
         except (InstallError, OSError, ValueError) as exc:
@@ -168,9 +163,8 @@ class SkillManager:
             committed = False
             try:
                 installer = self._installer()
-                origin = self._source(installer)
+                origin, custom = self._origin(installer)
                 source = origin
-                custom = self._custom_source(installer)
                 download = (
                     installer.manifest.get("download_base") if refresh and not custom else None
                 )
@@ -394,9 +388,9 @@ class SkillManager:
                 if digest(installer.original_manifest) != plan["manifest_digest"]:
                     raise RpcError(-32602, "설치 상태가 바뀌었습니다. 계획을 다시 만드세요.")
                 if plan["operation"] in {"install", "update"} and (
-                    plan.get("custom_source") != self._custom_source(installer)
-                    or plan["source"] != str(self._source(installer))
-                ):
+                    Path(plan["source"]),
+                    plan.get("custom_source"),
+                ) != self._origin(installer):
                     raise RpcError(-32602, "공용 스킬 출처가 바뀌었습니다. 다시 확인하세요.")
                 pins = installer.manifest.setdefault("skill_pins", {})
                 versions = installer.manifest.setdefault("skill_versions", {})

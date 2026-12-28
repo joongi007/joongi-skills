@@ -1224,6 +1224,73 @@ class WorkloadTests(unittest.TestCase):
             if action in {"refine", "specific"}:
                 self.assertEqual(result["failed_step"], "api" if action == "refine" else "test")
 
+    def test_provisional_exit_is_rechecked_before_delete_and_supersedes_old_image_error(self):
+        p = self.project("late-pod")
+        engine = Runtime()
+        for mode, expected in (
+            ("new-pod", "kubernetes_resource_changed"),
+            ("failed-job", "job_deadline_exceeded"),
+            ("absent", ""),
+        ):
+            identity = self.submit(p, request=mode)["id"]
+            self.run_ticks(1)
+            with self.ws.db() as db:
+                work = entry(self.ws.find(db, p, identity))
+                work["preset"].update(backend="k3s", namespace="joongi-run")
+                db.execute(
+                    "UPDATE jobs SET config=?,note='step_image_unavailable:api' WHERE id=?",
+                    (json.dumps(work["preset"]), identity),
+                )
+                self.ws.save(db, "kuids:" + identity, {"job": "job"})
+                self.ws.save(db, "stage:" + identity, "step_image_unavailable:api")
+            end = work["started"] + work["preset"]["seconds"]
+            stamp = datetime.fromtimestamp(end - 3, timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+            job = kubernetes_model(work)["items"][0]
+            job["metadata"]["uid"] = "job"
+            job["status"] = {"active": 1}
+            pod = {
+                "metadata": {
+                    "uid": "pod-1",
+                    "ownerReferences": [{"uid": "job", "controller": True}],
+                },
+                "status": {
+                    "containerStatuses": [
+                        {
+                            "name": "test",
+                            "state": {"terminated": {"exitCode": 0, "finishedAt": stamp}},
+                        }
+                    ]
+                },
+            }
+            responses = [
+                json.dumps({"items": [job]}),
+                json.dumps({"items": [pod]}),
+                json.dumps(job),
+            ]
+            pod["metadata"]["uid"] = "pod-2"
+            pod["status"] = {"phase": "Running"}
+            responses.extend([json.dumps({"items": [pod] if mode == "new-pod" else []}), ""])
+            if mode == "failed-job":
+                job["status"] = {
+                    "conditions": [
+                        {"type": "Failed", "status": "True", "reason": "DeadlineExceeded"}
+                    ]
+                }
+                responses.append(json.dumps(job))
+            responses.append("")
+            with (
+                patch.object(engine, "kube", side_effect=responses),
+                patch.object(engine, "logs", return_value=""),
+                patch("time.time", return_value=end + 1),
+            ):
+                for _ in range(3):
+                    tick(self.ws, engine, sample())
+            result = self.ws.status(p, identity)
+            self.assertEqual(
+                (result["state"], result["note"]), ("failed" if expected else "succeeded", expected)
+            )
+            self.assertEqual(result["cleanup"], "released")
+
     def test_empty_pod_list_contributes_to_kube_trace_latency(self):
         from tests.fixtures.workloads import KubeTrace
 
