@@ -162,8 +162,9 @@ window.createProjectViews = ({
             ? el(
                 'p',
                 { class: 'job-reason' },
-                (job.failed_step ? job.failed_step + ' · ' : '') +
-                  (reasons[job.note] || job.guidance || job.note),
+                (job.failed_step || job.waiting_step
+                  ? (job.failed_step || job.waiting_step) + ' · '
+                  : '') + (reasons[job.note] || job.guidance || job.note),
               )
             : null,
           job.guidance &&

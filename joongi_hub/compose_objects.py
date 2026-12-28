@@ -94,7 +94,9 @@ def create(runtime, job, secrets, verify):
     if steps:
         if verify:
             verify()
+        job["starting_step"] = steps[0]
         docker(runtime, job, "start", containers[steps[0]])
+        del job["starting_step"]
 
 
 def completed(job, finished, uid, code):
@@ -104,6 +106,18 @@ def completed(job, finished, uid, code):
     if steps := job["preset"].get("steps"):
         job["failure"] = "step_failed:" + steps[-1]
     return "failed"
+
+
+def stopped_after(end, check_end):
+    # Docker reports UTC with a variable number of fractional digits.
+    def timestamp(value):
+        match = re.fullmatch(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,9}))?Z", value)
+        if match and not value.startswith("0001-"):
+            return match[1], (match[2] or "").ljust(9, "0")
+        return None
+
+    stopped, checked = timestamp(end), timestamp(check_end)
+    return bool(stopped and checked and stopped >= checked)
 
 
 def phase(runtime, job):
@@ -139,6 +153,15 @@ def phase(runtime, job):
         if all(s == "running" and h in {"", "healthy"} for s, _, h, _ in states.values()):
             return "running"
         return "starting"
+    check = owned[steps[-1]]
+    if states[check][0] == "exited":
+        # A service may have shut down after the completed test but before the next poll.
+        for name in steps[:-1]:
+            uid = owned[name]
+            if states[uid][0] != "running" and not stopped_after(finished[uid], finished[check]):
+                job["failure"] = "step_exited:" + name
+                return "failed"
+        return completed(job, finished, check, states[check][1])
     for name in steps:
         uid = owned[name]
         status, code, health, started = states[uid]
@@ -147,12 +170,12 @@ def phase(runtime, job):
                 return "starting"
             if job["state"] != "starting" or not started.startswith("0001-"):
                 return "failed"
-            job["before_step"]()
+            if not job["before_step"](name):
+                job["failure"] = "step_start_failed:" + name
+                return "failed"
             docker(runtime, job, "start", uid)
             return "starting"
         if name == steps[-1]:
-            if status == "exited":
-                return completed(job, finished, uid, code)
             return "running" if status == "running" else "failed"
         if status != "running" or health == "unhealthy":
             reason = "readiness_failed" if health == "unhealthy" else "step_exited"

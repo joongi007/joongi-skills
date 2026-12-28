@@ -444,6 +444,38 @@ class WorkloadTests(unittest.TestCase):
         self.assertEqual(set(blocked), {"a", "b"})
         self.assertEqual(self.ws.status(local, job["id"])["state"], "running")
 
+    def test_new_policy_does_not_reject_unrelated_project_before_start(self):
+        a, b = self.project("a"), self.project("b")
+        self.ws.submit(a, "api")
+        self.ws.submit(a, "db")
+        self.run_ticks()
+
+        def verify(work, **options):
+            options["verify"]()
+
+        self.ws.apply_policy({"parallel": 4, "per_project": 1})
+        job = self.ws.submit(b, "check")
+        with (
+            patch.object(Runtime, "start", side_effect=verify),
+            patch.object(Runtime, "state", return_value="running"),
+        ):
+            tick(self.ws, Runtime(), sample())
+        self.assertEqual(self.ws.status(b, job["id"])["state"], "starting")
+        self.ws.stop(b, job["id"])
+        self.run_ticks()
+        self.ws.apply_policy({"parallel": 4, "per_project": 2, "quick_slot": True})
+        self.ws.submit(a, "check")
+        self.run_ticks()
+        self.ws.apply_policy({"parallel": 4, "per_project": 3, "quick_slot": False})
+        job = self.ws.submit(b, "check")
+        runtime = Runtime()
+        with (
+            patch.object(runtime, "start", side_effect=verify),
+            patch.object(runtime, "state", return_value="running"),
+        ):
+            tick(self.ws, runtime, sample())
+        self.assertEqual(self.ws.status(b, job["id"])["state"], "starting")
+
     def test_engine_completion_deadline_and_dependency_failure(self):
         project = self.project("deadlines")
         preset = {**suite(self.compose()), "seconds": 15}
@@ -678,6 +710,128 @@ class WorkloadTests(unittest.TestCase):
         self.run_ticks()
         self.assertFalse(self.backend.states)
         self.assertEqual(self.ws.shared(consumer), [])
+
+    def test_completed_check_is_evaluated_before_subsequent_shutdown(self):
+        owned = {name: name for name in ("db", "api", "test")}
+        for stop, wanted in [("08", "failed"), ("12", "succeeded")]:
+            rows = (
+                f"db|exited|0||x|2026-01-01T00:00:{stop}.1Z\n"
+                "api|running|0|healthy|x|\ntest|exited|0||x|2026-01-01T00:00:10Z"
+            )
+            with (
+                patch.object(compose_objects, "objects", return_value=owned),
+                patch.object(compose_objects, "docker", return_value=rows),
+            ):
+                work = {"preset": suite(self.compose())}
+                self.assertEqual(compose_objects.phase(None, work), wanted)
+
+    def test_failed_step_start_is_not_replayed(self):
+        p = self.project("ambiguous")
+        job = self.submit(p)
+        self.run_ticks(1)
+        owned = {name: name for name in ("db", "api", "test")}
+        runtime = Runtime(lambda *_: "")
+        starts = []
+
+        def docker(engine, work, *args):
+            if args[0] == "start":
+                starts.append(args[1])
+                raise subprocess.CalledProcessError(1, args)
+            return "db|running|0|healthy|x|\napi|created|0||0001-a|\ntest|created|0||0001-b|"
+
+        with (
+            patch.object(compose_objects, "objects", return_value=owned),
+            patch.object(compose_objects, "docker", side_effect=docker),
+            patch.object(runtime, "stop") as stop,
+        ):
+            for _ in range(4):
+                tick(self.ws, runtime, sample())
+        self.assertEqual(starts, ["api"])
+        stop.assert_called_once()
+        result = self.ws.status(p, job["id"])
+        self.assertEqual((result["failed_step"], result["note"]), ("api", "step_start_failed"))
+
+    def test_cluster_deadline_uses_pod_result_and_preserves_evidence(self):
+        p = self.project("lag")
+        engine = Runtime()
+        for mode, expected in [
+            ("late-condition", "succeeded"),
+            ("deadline", "failed"),
+            ("backoff", "starting"),
+        ]:
+            job = self.submit(p, request=mode)
+            self.run_ticks(1)
+            with self.ws.db(write=False) as db:
+                work = entry(self.ws.find(db, p, job["id"]))
+            work["preset"].update(backend="k3s", namespace="joongi-run")
+            controller = kubernetes_model(work)["items"][0]
+            controller["metadata"]["uid"] = "uid"
+            end = work["started"] + work["preset"]["seconds"]
+
+            def stamp(delta, end=end):
+                return datetime.fromtimestamp(end + delta, timezone.utc).strftime(
+                    "%Y-%m-%dT%H:%M:%S.%fZ"
+                )
+
+            controller["status"] = {
+                "conditions": [
+                    {
+                        "status": "True",
+                        "type": "Complete" if mode == "late-condition" else "Failed",
+                        "reason": "DeadlineExceeded" if mode == "deadline" else "Complete",
+                        "lastTransitionTime": stamp(3),
+                    }
+                ]
+            }
+            status = {}
+            if mode == "backoff":
+                controller["status"] = {"active": 1}
+                status = {
+                    "phase": "Pending",
+                    "initContainerStatuses": [
+                        {
+                            "name": "db",
+                            "restartCount": 3,
+                            "state": {"waiting": {"reason": "CrashLoopBackOff"}},
+                        }
+                    ],
+                }
+            elif mode == "late-condition":
+                status = {
+                    "containerStatuses": [
+                        {
+                            "name": "test",
+                            "state": {"terminated": {"exitCode": 0, "finishedAt": stamp(-2)}},
+                        }
+                    ]
+                }
+            pod = {
+                "metadata": {"ownerReferences": [{"controller": True, "uid": "uid"}]},
+                "status": status,
+            }
+
+            def observe(receipt, work=work):
+                receipt["preset"] = work["preset"]
+                return engine.cluster_state(receipt)
+
+            with (
+                patch.object(
+                    engine,
+                    "kube",
+                    side_effect=[json.dumps({"items": [controller]}), json.dumps({"items": [pod]})],
+                ),
+                patch.object(self.backend, "state", side_effect=observe),
+                patch("time.time", return_value=end + (6 if mode != "backoff" else -15)),
+            ):
+                self.run_ticks(1 if mode == "backoff" else 2)
+                result = self.ws.status(p, job["id"])
+            self.assertEqual(result["state"], expected)
+            if mode == "deadline":
+                self.assertEqual(result["note"], "job_deadline_exceeded")
+            elif mode == "backoff":
+                self.assertEqual(result["waiting_step"], "db")
+                self.ws.stop(p, job["id"])
+                self.run_ticks()
 
     def test_pause_before_next_step_releases_job_even_without_step_name(self):
         project = self.project("pause")

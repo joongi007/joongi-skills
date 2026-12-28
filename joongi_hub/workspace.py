@@ -1151,7 +1151,11 @@ class Workspace:
             item["retains_data"] = True
             if any(u.get("pvc_policy") == "temporary" for u in volumes):
                 item["retained_pv"] = True
-        if item["note"].startswith(("readiness_failed:", "step_exited:", "step_failed:")):
+        if item["note"].startswith("step_retry:"):
+            item["note"], item["waiting_step"] = item["note"].split(":", 1)
+        if item["note"].startswith(
+            ("readiness_failed:", "step_exited:", "step_failed:", "step_start_failed:")
+        ):
             item["note"], item["failed_step"] = item["note"].split(":", 1)
         if row["state"] == "running" and Workspace.setting(db, "policy", {}).get("observability"):
             points = Workspace.setting(db, "stats:" + row["id"], {}).get("points", [])
@@ -2162,6 +2166,18 @@ def persist_recovered_uid(workspace, identity, prefix, previous, name, uid, reco
         raise kube_objects.UnconfirmedOwnership() from exc
 
 
+def before_step(workspace, job, name):
+    # Observe the container again after an ambiguous start. Never issue a second start.
+    before_create(workspace, job)
+    with workspace.db() as db:
+        key = "phase:" + job["id"]
+        attempted = workspace.setting(db, key, [])
+        if name in attempted:
+            return False
+        workspace.save(db, key, [*attempted, name])
+        return True
+
+
 def reconcile(workspace, runtime, row):
     job = entry(row)
     identity = job["id"]
@@ -2189,7 +2205,7 @@ def reconcile(workspace, runtime, row):
                 job["claim_ids"] = workspace.setting(db, "claim:" + identity, {})
         job["pin_uid"] = lambda *args: persist_recovered_uid(workspace, identity, *args)
         if config["backend"] == "compose" and config.get("steps"):
-            job["before_step"] = lambda: before_create(workspace, job)
+            job["before_step"] = lambda name: before_step(workspace, job, name)
         if target:
             runtime.stop(job)
             with workspace.db() as db:
@@ -2265,9 +2281,14 @@ def reconcile(workspace, runtime, row):
         if (
             deadline is not None
             and time.time() >= deadline
-            and not (current in ("succeeded", "failed") and finished_in_time(job, deadline))
+            and current != "failed"
+            and not (current == "succeeded" and finished_in_time(job, deadline))
         ):
-            current = "missing"
+            if job.get("waiting", "").startswith("step_retry:"):
+                current = "failed"
+                job["failure"] = "readiness_failed:" + job["waiting"].partition(":")[2]
+            else:
+                current = "missing"
         if current == "running":
             if any(
                 u.get("host_port") == "auto" or (u.get("host_port") and config["backend"] == "k3s")
@@ -2310,7 +2331,13 @@ def reconcile(workspace, runtime, row):
                 workspace.save(db, "check:" + identity, time.time())
                 db.execute(
                     "UPDATE jobs SET state=?,note=? WHERE id=? AND target IS NULL",
-                    (current, "waiting_for_readiness" if current == "starting" else "", identity),
+                    (
+                        current,
+                        job.get("waiting", "waiting_for_readiness")
+                        if current == "starting"
+                        else "",
+                        identity,
+                    ),
                 )
     except RUNTIME_ERRORS as exc:
         note = "cleanup_retry" if target else "runtime_unavailable"
@@ -2345,7 +2372,7 @@ def prune_history(db):
         "DELETE FROM setting WHERE (key LIKE 'stats:%' OR key LIKE "
         "'lease:%' OR key LIKE 'agent:%' OR key LIKE 'check:%' "
         "OR key LIKE 'owner:%' OR key LIKE 'start:%' OR key LIKE 'claim:%' OR key LIKE 'kuids:%' "
-        "OR key LIKE 'retry:%' OR key LIKE 'clean:%' OR key LIKE 'cause:%') "
+        "OR key LIKE 'retry:%' OR key LIKE 'clean:%' OR key LIKE 'cause:%' OR key LIKE 'phase:%') "
         "AND substr(key,7) NOT IN (SELECT id FROM jobs)"
     )
 
@@ -2474,7 +2501,7 @@ def before_create(workspace, job):
         ).fetchall()
         allocations = [resources(effective(json.loads(r["config"]))) for r in active]
         kube_resources.require(
-            workspace_slots.within_limit(policy, active)
+            workspace_slots.within_limit(policy, active, job["profile"])
             and all(sum(alloc[k] for alloc in allocations) <= policy[k] for k in resources(cfg))
             and record["state"] == "starting"
             and not record["target"]
@@ -2611,6 +2638,8 @@ def launch(workspace, runtime, work):
         reason = exc.reason if isinstance(exc, kube_resources.AdmissionError) else "launch_failed"
         if isinstance(exc, HostPortInUse):
             reason = "host_port_in_use"
+        if step := work.get("starting_step"):
+            reason = "step_start_failed:" + step
         with workspace.db() as db:
             if (
                 cfg["backend"] == "k3s"

@@ -53,7 +53,7 @@ from joongi_hub.search import (
     rank,
 )
 from joongi_hub.skill_categories import skill_search_aliases
-from joongi_hub.skill_management import SkillManager
+from joongi_hub.skill_management import BUNDLED, SkillManager
 from joongi_hub.skills import Skills
 from joongi_hub.state_store import describe
 from joongi_hub.storage import Registry, TaskStore
@@ -122,6 +122,8 @@ TOOL_SEARCH_ALIASES = {
 }
 
 WORKSPACE_NAMES = frozenset((*WORKSPACE_TOOLS, *workspace_modules.TOOLS, workspace_settings.TOOL))
+SESSION_TOOLS = frozenset((WORKSPACE_TOOLS[1], WORKSPACE_TOOLS[2], workspace_modules.LEASE))
+HIDDEN_TOOLS = contextvars.ContextVar("hidden_tools", default=frozenset())
 RUNTIME_GUIDE = (
     "Local Compose/k3s. For capacity, running apps, DBs, ports or monitoring call "
     "hub_workspace_capacity({}) once. Never run shell commands or request keys. "
@@ -170,7 +172,8 @@ SKILL_INSTALL_HINT = (
 COMPACT_GUIDE = (
     'Setup: propose once with root and intent="run" for first launch (even with cost), '
     '"register" for registration alone, "preview" for inspection. Never repeat propose. '
-    'If given, use bindings={VAR:"hub://global/alias/key"} and estimate={currency,per_call,calls}. '
+    '공용 키 maps → GEO_KEY example: bindings={"GEO_KEY":"hub://global/maps/key"}. '
+    "Substitute the exact alias and variable requested. Use estimate={currency,per_call,calls}. "
     "Use next_call once. Check status with the original request_id. Never quote approval IDs. "
     'For a Hub version check call hub_call(name="hub_update", arguments={"action":"check"}) '
     'once. To install updates call only action="request" once. It already checks first. '
@@ -200,7 +203,8 @@ HUB_INSTRUCTIONS = (
     'First launch (even with cost and registration): intent="run". '
     'Register only: intent="register" (omit script, bindings and estimate). '
     'Inspect only: intent="preview". Never put prose in intent. '
-    "Include bindings={VAR:'hub://global/alias/key'} for named keys or {VAR:'input'} "
+    "Map requested ENV to hub://global/<alias>/key, e.g. maps to GEO_KEY: "
+    "bindings={GEO_KEY:'hub://global/maps/key'}. Use {VAR:'input'} "
     "for owner entry, estimate={currency:'KRW' or 'USD',per_call:number,calls:integer} "
     "only given both rate and count. One owner review includes cost before launch. "
     "Follow next_call once if present. Never repeat propose or show request_id. "
@@ -422,7 +426,14 @@ class Hub:
         self.profile_id = project["id"] if project else "global"
         self.projects = self.root_hub.projects if root_hub else Projects(state_dir)
         self.profile_hubs = {}
-        self.common_skills = self.root_hub.common_skills if root_hub else Skills(skills_dir)
+        self.common_skills = (
+            self.root_hub.common_skills
+            if root_hub
+            else Skills(
+                skills_dir,
+                bundled="skills" in self.components and Path(skills_dir).resolve() == BUNDLED,
+            )
+        )
         self.catalog_preferences = CatalogPreferences(state_dir)
         base_skills = ProjectSkills(root_hub.skills, project) if project else self.common_skills
         self.skills = CatalogSkills(base_skills, self.catalog_preferences)
@@ -977,7 +988,9 @@ class Hub:
                 )
                 yield from zip(context_tools(), aliases, strict=True)
         if self.has_runtime:
-            yield from self.runtime_tools()
+            for tool, aliases in self.runtime_tools():
+                if tool["name"] not in HIDDEN_TOOLS.get():
+                    yield tool, aliases
 
     def hub_tools(self):
         yield (
@@ -1024,8 +1037,11 @@ class Hub:
             "skills" in self.components or self.skill_manager.has_source_or_installation()
         )
 
+    def bundled_guides(self):
+        return {item["name"]: item["files"] for item in self.skills.list() if item.get("bundled")}
+
     def guide_routes(self):
-        files = {item["name"]: item["files"] for item in self.skills.list()}
+        files = self.bundled_guides()
         routes = ""
         if "references/documentation-testing.md" in files.get("engineering-playbook", ()):
             routes += (
@@ -1124,7 +1140,9 @@ class Hub:
                     {"kind": "skill", **skill},
                     {
                         "name": name,
-                        "aliases": skill_search_aliases(name, skill.get("source")),
+                        "aliases": skill_search_aliases(name, skill.get("source"))
+                        if skill.get("bundled")
+                        else name,
                         "description": skill["description"],
                         "server": "",
                         "parameters": "",
@@ -1338,7 +1356,12 @@ class Hub:
             "settings": settings,
             "revision": revision,
             "categories": list(CATEGORIES),
-            "inventory": {"skills": skills, "servers": servers, "warnings": warnings},
+            "inventory": {
+                "skills": skills,
+                "servers": servers,
+                "warnings": warnings,
+                "bundled_root": self.common_skills.bundled,
+            },
             "cache": self.search_cache.status(),
             "profile": self.profile_id,
             "native_installation": "Independent of catalog selection; use an installation plan",
@@ -1884,9 +1907,7 @@ class Hub:
                 },
             ]
         )
-        if self.has_hub and any(
-            skill["name"] == "building-procedural-3d" for skill in self.skills.list()
-        ):
+        if self.has_hub and "building-procedural-3d" in self.bundled_guides():
             tools.append(copy.deepcopy(SCULPT_TOOL))
         if not self.has_hub:
             panel = next(tool for tool in tools if tool["name"] == "hub_open_settings")
@@ -1899,13 +1920,13 @@ class Hub:
                 "projects",
                 "workspace",
             ]
-            return [panel]
+            return [panel] if panel["name"] not in HIDDEN_TOOLS.get() else []
         if not self.supports_skill_install():
             tools = [t for t in tools if t["name"] not in {"hub_skills_plan", "hub_skills_apply"}]
         # Forwarded reads, login polling and plans can have side effects.
         for tool in tools:
             tool.setdefault("annotations", {"readOnlyHint": tool["name"] == "hub_3d_review"})
-        return tools
+        return [t for t in tools if t["name"] not in HIDDEN_TOOLS.get()]
 
     def tools(self):
         if not self.has_hub:
@@ -2084,11 +2105,7 @@ class Hub:
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise RpcError(-32602, "Tool name and arguments must be a string and object")
         self.require_component(name, arguments)
-        if actor == "http-local" and name in (
-            workspace_modules.LEASE,
-            WORKSPACE_TOOLS[1],
-            WORKSPACE_TOOLS[2],
-        ):
+        if actor == "http-local" and name in SESSION_TOOLS:
             raise RpcError(
                 -32043,
                 "작업 실행·중지·임대에는 요청자를 구분할 수 있는 연결이 필요합니다.",
@@ -2263,7 +2280,7 @@ class Hub:
                     raise RpcError(-32602, "등록되지 않은 서버입니다.")
             return text_result([{"server": c["id"], **self.auth.status(c)} for c in configs])
         if name == "hub_3d_review":
-            if not any(item["name"] == "building-procedural-3d" for item in self.skills.list()):
+            if "building-procedural-3d" not in self.bundled_guides():
                 raise RpcError(-32601, "Enable the matching 3D skill first.")
             if set(arguments) != {"target_stage", "report"}:
                 raise RpcError(-32602, "target_stage와 report만 지정하세요.")
@@ -3167,6 +3184,16 @@ class Hub:
         return items
 
     def rpc(self, message, context):
+        hidden = {"hub_open_settings"} if context.get("http") else set()
+        if context.get("owner") == "http-local":
+            hidden.update(SESSION_TOOLS)
+        token = HIDDEN_TOOLS.set(frozenset(hidden))
+        try:
+            return self._rpc(message, context)
+        finally:
+            HIDDEN_TOOLS.reset(token)
+
+    def _rpc(self, message, context):
         request_id = message.get("id") if isinstance(message, dict) else None
         try:
             if (
@@ -3267,15 +3294,6 @@ class Hub:
                     result = {}
                 elif method == "tools/list":
                     result = {"tools": self.tools()}
-                    if context.get("http") and not self.has_hub:
-                        omitted = {"hub_open_settings"}
-                        if owner == "http-local":
-                            omitted.update(
-                                {WORKSPACE_TOOLS[1], WORKSPACE_TOOLS[2], workspace_modules.LEASE}
-                            )
-                        result["tools"] = [
-                            item for item in result["tools"] if item["name"] not in omitted
-                        ]
                     for tool in result["tools"]:
                         if modern:
                             tool.pop("execution", None)

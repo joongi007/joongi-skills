@@ -661,7 +661,18 @@ class CatalogTransport(unittest.TestCase):
             for message_ in requests:
                 _, _, body = self.request("POST", "/mcp", message_, headers=session)
                 response = json.loads(body)
-                self.assertEqual(response["result"], replies[message_["id"]]["result"])
+                expected = replies[message_["id"]]["result"]
+                if message_["method"] == "tools/list":
+                    # The local settings window requires a local stdio owner.
+                    expected = {
+                        **expected,
+                        "tools": [
+                            tool
+                            for tool in expected["tools"]
+                            if tool["name"] != "hub_open_settings"
+                        ],
+                    }
+                self.assertEqual(response["result"], expected)
             listed = replies[2]["result"]["tools"]
             names = {item["name"] for item in listed}
             self.assertNotIn("fixture__ordinary", names)

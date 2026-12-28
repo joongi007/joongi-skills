@@ -119,7 +119,7 @@ function shortDescription(text = '', limit = 100) {
 }
 function skillCopy(skill) {
   if (
-    skill.source === 'builtin' &&
+    skill.bundled === true &&
     skill.scope !== 'project' &&
     Object.hasOwn(skillPresentation, skill.name)
   ) {
@@ -1097,10 +1097,12 @@ function renderCatalogSettings() {
       for (const source of draft.sources) extra.delete(source.id);
       sourceRows.replaceChildren(
         choice(
-          '기본 제공 스킬',
+          inventory.bundled_root ? '기본 제공 스킬' : '직접 지정한 스킬 폴더',
           !draft.disabled.source.includes('builtin'),
           (enabled) => toggle('source', 'builtin', enabled),
-          '배포본에 포함된 공통 지침. 프로젝트 자체 스킬과 별개입니다.',
+          inventory.bundled_root
+            ? '배포본에 포함된 공통 지침. 프로젝트 자체 스킬과 별개입니다.'
+            : 'Hub를 시작할 때 지정한 스킬입니다. 추가 출처와 프로젝트 폴더는 별도로 설정하세요.',
         ),
         ...[...extra].map(([id, name]) =>
           choice(
@@ -1264,7 +1266,7 @@ function renderCatalogSettings() {
     function selectBuiltinDesign(enabled) {
       const selected = (inventory.skills || []).filter(
         (item) =>
-          item.source === 'builtin' &&
+          item.bundled === true &&
           (draft.category_overrides[`skill:${item.name}`] || item.categories || []).includes(
             'design',
           ),

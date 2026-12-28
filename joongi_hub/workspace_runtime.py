@@ -881,25 +881,62 @@ class Runtime:
             )
         ]
 
-    def job_failure(self, entry, job, condition):
-        if condition.get("reason") == "DeadlineExceeded":
-            return "job_deadline_exceeded"
+    @staticmethod
+    def step_status(entry, pods):
+        if len(pods) != 1:
+            return None
+        status = pods[0].get("status", {})
+        if status.get("reason") == "Evicted":
+            entry["failure"] = "pod_evicted"
+            return "failed"
+        steps = entry["preset"]["steps"]
+        for container in status.get("containerStatuses", ()):
+            end = container.get("state", {}).get("terminated", {})
+            if container.get("name") == steps[-1] and type(end.get("exitCode")) is int:
+                if end.get("finishedAt"):
+                    entry["finished_at"] = end["finishedAt"]
+                if end["exitCode"] == 0:
+                    return "succeeded"
+                entry["failure"] = "step_failed:" + steps[-1]
+                return "failed"
+        for state in status.get("initContainerStatuses", ()):
+            waiting = state.get("state", {}).get("waiting", {})
+            if state.get("name") in steps[:-1] and waiting.get("reason") in {
+                "CrashLoopBackOff",
+                "ImagePullBackOff",
+                "ErrImageNeverPull",
+                "CreateContainerConfigError",
+                "CreateContainerError",
+                "RunContainerError",
+            }:
+                entry["waiting"] = "step_retry:" + state["name"]
+                break
+        return None
+
+    def job_outcome(self, entry, job, condition):
+        success = condition["type"] == "Complete"
+        entry["finished_at"] = job["status"].get("completionTime") or condition.get(
+            "lastTransitionTime"
+        )
+        if not entry["preset"].get("steps"):
+            return "succeeded" if success else "failed"
+        # The Job controller can record completion after the check container exited.
         try:
-            pods = self.job_pods(entry, job)
-            if len(pods) == 1:
-                status = pods[0].get("status", {})
-                if status.get("reason") == "Evicted":
-                    return "pod_evicted"
-                check = entry["preset"]["steps"][-1]
-                for container in status.get("containerStatuses", ()):
-                    terminated = container.get("state", {}).get("terminated", {})
-                    if container.get("name") == check and terminated.get("exitCode", 0) > 0:
-                        return "step_failed:" + check
+            self.step_status(entry, self.job_pods(entry, job))
         except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
             pass
-        return "job_failed"
+        if success and "failure" not in entry:
+            return "succeeded"
+        if condition.get("reason") == "DeadlineExceeded":
+            entry.setdefault("failure", "job_deadline_exceeded")
+        if "waiting" in entry:
+            entry.setdefault("failure", "readiness_failed:" + entry["waiting"].partition(":")[2])
+        entry.setdefault("failure", "job_failed")
+        return "failed"
 
     def cluster_state(self, entry):
+        for field in ("failure", "waiting", "finished_at"):
+            entry.pop(field, None)
         preset = entry["preset"]
         kind = "job" if preset["kind"] == "job" else "deployment"
         found = json.loads(
@@ -944,15 +981,16 @@ class Runtime:
                 return "failed"
             for condition in found[0].get("status", {}).get("conditions", []):
                 if condition["status"] == "True" and condition["type"] in {"Complete", "Failed"}:
-                    entry["finished_at"] = found[0]["status"].get(
-                        "completionTime"
-                    ) or condition.get("lastTransitionTime")
-                    if condition["type"] == "Failed" and preset.get("steps"):
-                        entry["failure"] = self.job_failure(entry, found[0], condition)
-                    return "succeeded" if condition["type"] == "Complete" else "failed"
-            if not found[0].get("status", {}).get("active"):
+                    return self.job_outcome(entry, found[0], condition)
+            if not found[0].get("status", {}).get("active") and not (
+                preset.get("steps") and entry.get("observe_only")
+            ):
                 return "starting"
             pods = self.job_pods(entry, found[0])
+            if preset.get("steps"):
+                status = self.step_status(entry, pods)
+                if status and entry.get("observe_only"):
+                    return status
             running = any(
                 pod.get("status", {}).get("phase") == "Running"
                 and (

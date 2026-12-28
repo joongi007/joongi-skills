@@ -863,6 +863,7 @@ class Installer:
         self._migrate_skill_choices()
         explicit = components is not None
         keep_hub = skills_only and self.hub_installed() and not explicit
+        scoped = keep_hub and agents is not None
         previous = installed_components(self.manifest)
         active = self._components(components, skills_only)
         skills_only = active == ["skills"] or keep_hub
@@ -892,7 +893,8 @@ class Installer:
         ):
             raise InstallError("Excluded skill categories must use the supported category names")
         excluded = set(saved) | set(incoming)
-        self.manifest["excluded_categories"] = sorted(excluded)
+        if not scoped:
+            self.manifest["excluded_categories"] = sorted(excluded)
         selected = list(AGENTS) if all_agents else agents if agents is not None else self.detect()
         if explicit and set(previous) != set(active):
             # A single launcher serves every registered agent.
@@ -933,28 +935,35 @@ class Installer:
             raise InstallError(
                 "Unknown bundled skill: " + ", ".join(sorted(set(skill_names) - available))
             )
-        if skill_names:
+        if skill_names and not scoped:
             chosen = set(() if reset_skill_selection else self.manifest.get("skill_names", ()))
             chosen.update(skill_names)
             self.manifest["skill_names"] = sorted(chosen)
-        elif reset_skill_selection:
+        elif reset_skill_selection and not scoped:
             self.manifest.pop("skill_names", None)
         chosen = set(self.manifest.get("skill_names", ()))
         if not skills_only and not self.hub_installed():
             self.manifest["install_id"] = secrets.token_hex(16)
-        if reset_skill_selection:
+        if reset_skill_selection and not scoped:
             self.manifest.pop("skill_overrides", None)
         if not keep_hub and (
-            explicit
-            or not self.manifest["entries"]
+            not self.manifest["entries"]
             or reset_skill_selection
             or skill_names
-            and "bundled_names" in self.manifest
+            and (explicit or "bundled_names" in self.manifest)
+            or explicit
+            and "bundled_names" not in self.manifest
         ):
             self.manifest["bundled_names"] = sorted(chosen)
         if not native:
             self.manifest["native_skills_disabled"] = True
-        elif not self.updating or skills_only or skill_names or reset_skill_selection or explicit:
+        elif not scoped and (
+            ("skills" in active and not self.updating)
+            or skills_only
+            or skill_names
+            or reset_skill_selection
+            or explicit
+        ):
             self.manifest.pop("native_skills_disabled", None)
         self.manifest["skills_only"] = skills_only and not keep_hub
         # Keep staged files alive through apply; nothing is written to home during preflight.
@@ -1101,7 +1110,7 @@ class Installer:
                         raise InstallError(f"Preserved removed or modified registration: {agent}")
                     target = self.home / AGENTS[agent][1]
                     current_skills = set()
-                    overrides = self.manifest.get("skill_overrides", {})
+                    overrides = self.manifest.setdefault("skill_overrides", {})
                     for skill in sorted(native_source.iterdir()):
                         if skill.is_dir() and (skill / "SKILL.md").is_file():
                             key = AGENTS[agent][1] + "/" + skill.name
@@ -1111,7 +1120,21 @@ class Installer:
                                 )
                                 continue
                             categories = builtin_categories(skill.name)
-                            if set(incoming).intersection(categories) or (
+                            if scoped:
+                                if set(incoming).intersection(categories):
+                                    overrides[key] = False
+                                elif reset_skill_selection:
+                                    overrides[key] = not skill_names or skill.name in skill_names
+                                elif (
+                                    skill_names
+                                    and skill.name in skill_names
+                                    or not skill_names
+                                    and not incoming
+                                    and not self.updating
+                                    and self.manifest.get("native_skills_disabled")
+                                ):
+                                    overrides[key] = not excluded.intersection(categories)
+                            elif set(incoming).intersection(categories) or (
                                 skill_names and skill.name in skill_names
                             ):
                                 overrides.pop(key, None)
@@ -1144,6 +1167,7 @@ class Installer:
                                 and not reset_skill_selection
                                 and chosen
                                 and key[len(prefix) :] in available
+                                and overrides.get(key, True)
                                 and not excluded.intersection(
                                     builtin_categories(key[len(prefix) :])
                                 )

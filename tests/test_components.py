@@ -151,6 +151,33 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(after["bundled_source"], [])
             self.manage("uninstall")
 
+    def test_agent_only_selection_survives_update_and_does_not_expand_the_catalog(self):
+        (self.home / ".claude").mkdir()
+        for args in (
+            ["--hub-only"],
+            ["--runtime-only"],
+            ["--components", "skills,hub", "--skill", "usual-korean"],
+        ):
+            self.manage("install", *args)
+            before = self.manager().status()
+            self.manage(
+                "install", "--agent", "codex", "--skills-only", "--skill", "engineering-playbook"
+            )
+            for command in [["update"], ["install"]] + (
+                [["install", "--components", "skills,hub,runtime"]]
+                if args[0] == "--components"
+                else []
+            ):
+                self.manage(*command)
+                after = self.manager().status()
+                self.assertIn("engineering-playbook", after["native_copies"]["codex"])
+                self.assertEqual(
+                    after["native_copies"].get("claude", []),
+                    before["native_copies"].get("claude", []),
+                )
+                self.assertEqual(after["bundled_source"], before["bundled_source"])
+            self.manage("uninstall")
+
     def test_skill_bootstrap_expands_from_full_checkout_and_supports_explicit_reset(self):
         self.manage("install", "--skills-only", "--skill", "usual-korean")
         subprocess.run(
@@ -196,6 +223,51 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(InstallError, "registration"):
             manager.install(["codex"], components=["hub"])
         self.assertNotIn("joongi-hub", self.config.read_text())
+
+    def test_stateless_http_omits_unavailable_actions_in_every_component_mix(self):
+        for active in [("hub", "runtime"), ("runtime",), COMPONENTS]:
+            with patch("joongi_hub.components.installed", return_value=active):
+                hub = Hub(ROOT / "skills", self.home / "-".join(active))
+            self.addCleanup(hub.close)
+            hub.projects.put({"id": "example", "root": str(self.home)})
+            scope = hub.scoped("example")
+            scope.workspace.configure(
+                scope.project,
+                {
+                    "presets": {
+                        "lint": {
+                            "kind": "job",
+                            "backend": "compose",
+                            "docker_socket": str(self.home / "docker.sock"),
+                            "components": {"check": {"image": "test:v1"}},
+                        }
+                    }
+                },
+            )
+            for mode in ("compact", "search-first"):
+                if "hub" in active:
+                    scope.configure_catalog({"exposure": mode})
+                context = {"http": True, "owner": "http-local", "version": "2026-07-28"}
+                hidden = {
+                    "hub_open_settings",
+                    "hub_workspace_submit",
+                    "hub_workspace_stop",
+                    "hub_infra_lease",
+                }
+                tools = scope.rpc(request(1, "tools/list"), context)["result"]["tools"]
+                self.assertFalse(hidden.intersection(t["name"] for t in tools))
+                if "hub" in active:
+                    response = scope.rpc(
+                        request(
+                            2,
+                            "tools/call",
+                            name="hub_search",
+                            arguments={"query": "hub_workspace_submit"},
+                        ),
+                        context,
+                    )
+                    self.assertEqual(json.loads(response["result"]["content"][0]["text"]), [])
+                self.assertIn("hub_workspace_submit", [t["name"] for t in scope.tools()])
 
     def test_runtime_discovery_distinguishes_local_session_and_stateless_http(self):
         with patch("joongi_hub.components.installed", return_value=("runtime",)):
@@ -448,6 +520,38 @@ class SelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(InstallError, "cleanup"):
             self.manager().uninstall()
         self.assertEqual(self.manager().status()["components"], ["runtime"])
+
+    def test_same_names_do_not_inherit_bundle_keywords_or_tools(self):
+        personal = self.home / ".agents/skills"
+        names = ["engineering-playbook", "development-workflows", "building-procedural-3d"]
+        for name in names:
+            (personal / name / "references").mkdir(parents=True)
+            (personal / name / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: Personal recipes\n---\nCheese.\n"
+            )
+            (personal / name / "references/documentation-testing.md").write_text("Cheese.")
+        with patch("joongi_hub.components.installed", return_value=("hub",)):
+            custom = Hub(personal, self.state)
+        self.addCleanup(custom.close)
+        default = Hub(ROOT / "skills", self.home / "default")
+        self.addCleanup(default.close)
+        default.projects.put(
+            {
+                "id": "meal",
+                "root": str(self.home),
+                "skill_paths": [".agents/skills"],
+                "common_skills": names,
+            }
+        )
+        for hub in [custom, default.scoped("meal")]:
+            self.assertFalse(hub.search("garak", kind="local_skill"))
+            self.assertFalse(hub.search("media", kind="local_skill"))
+            self.assertEqual(len(hub.search("recipes", kind="local_skill")), 3)
+            self.assertNotIn("development-workflows", hub.session_instructions())
+            self.assertNotIn("engineering-playbook", hub.session_instructions())
+            self.assertNotIn("hub_3d_review", [t["name"] for t in hub.tools()])
+            with self.assertRaises(RpcError):
+                hub.invoke("hub_3d_review", {})
 
     def test_empty_custom_and_disabled_guides_do_not_route_to_missing_skills(self):
         personal = self.home / "guide"

@@ -19,17 +19,26 @@ def short_check(preset, needs):
     )
 
 
+def usage(policy, rows, configs):
+    # When the extra place is turned off an in-flight check consumes an ordinary place.
+    return Counter(
+        row["profile"]
+        for row, cfg in zip(rows, configs, strict=True)
+        if not (policy.get("quick_slot") and cfg.get("_quick_slot"))
+    )
+
+
 def choose(policy, profile, preset, needs, active, configs):
     """An optional, host-wide slot keeps a small check moving beside live services."""
-    regular = [row for row, cfg in zip(active, configs, strict=True) if not cfg.get("_quick_slot")]
-    if (
-        len(regular) < policy["parallel"]
-        and sum(row["profile"] == profile for row in regular) < policy["per_project"]
-    ):
+    regular = usage(policy, active, configs)
+    used = sum(regular.values())
+    if used < policy["parallel"] and regular[profile] < policy["per_project"]:
         return "regular"
     if (
         policy.get("quick_slot")
-        and len(regular) == len(active)
+        and used == len(active)
+        and used <= policy["parallel"]
+        and regular[profile] <= policy["per_project"]
         and short_check(preset, needs)
         and any(
             row["profile"] == profile
@@ -44,18 +53,13 @@ def choose(policy, profile, preset, needs, active, configs):
     return None
 
 
-def within_limit(policy, rows):
-    used = Counter()
-    extra = 0
-    for row in rows:
-        if json.loads(row["config"]).get("_quick_slot"):
-            extra += 1
-        else:
-            used[row["profile"]] += 1
+def within_limit(policy, rows, profile):
+    regular = usage(policy, rows, (json.loads(row["config"]) for row in rows))
+    used = sum(regular.values())
     return (
-        extra <= int(policy.get("quick_slot", False))
-        and sum(used.values()) <= policy["parallel"]
-        and max(used.values(), default=0) <= policy["per_project"]
+        len(rows) - used <= int(policy.get("quick_slot", False))
+        and used <= policy["parallel"]
+        and regular[profile] <= policy["per_project"]
     )
 
 
@@ -70,6 +74,10 @@ def guidance(note, *, grouped=False):
         return "클러스터의 작업 구성이 바뀌어 실행을 중단했습니다."
     if note == "job_deadline_exceeded":
         return "k3s의 작업 기한이 지났습니다. 단계별 준비 시간과 실행 기한을 확인하세요."
+    if note == "step_start_failed":
+        return "컨테이너를 시작하지 못했습니다. 이미지와 시작 명령을 확인하세요."
+    if note == "step_retry":
+        return "k3s가 서비스 시작을 재시도합니다. 이미지와 준비 검사 설정을 확인하세요."
     if note == "step_start_blocked":
         return "다음 단계를 시작할 수 없습니다. 실행 권한과 남은 시간을 확인하세요."
     if note == "checking_completion":

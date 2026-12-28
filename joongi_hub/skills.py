@@ -91,7 +91,8 @@ def frontmatter(text):
 
 
 class Skills:
-    def __init__(self, directory: Path):
+    def __init__(self, directory: Path, *, bundled=False):
+        self.bundled = bundled
         self.directory = directory.resolve()
 
     def _metadata(self, name):
@@ -174,7 +175,14 @@ class Skills:
         return result
 
     def source_items(self, warnings=None):
-        return {item["name"]: (self, item["name"], "builtin", item) for item in self.list(warnings)}
+        # Keep the base slot's persisted filter ID when a custom directory is selected.
+        origin = {"bundled": self.bundled}
+        if not self.bundled:
+            origin.update(source_name="사용자가 지정한 스킬 폴더", categories=[])
+        return {
+            item["name"]: (self, item["name"], "builtin", {**item, **origin})
+            for item in self.list(warnings)
+        }
 
     @staticmethod
     def uri(name, path="SKILL.md"):
