@@ -1079,7 +1079,13 @@ class Hub:
             return RUNTIME_GUIDE + panel + lease + (RUNTIME_RUN if can_start else connection)
         compact = self.catalog_preferences.get()["exposure"] == "compact"
         instructions = (
-            (COMPACT_ROUTE if compact else SETUP_ROUTE)
+            (
+                "이미 등록한 프로젝트의 환경·통합 검사 실행은 hub_workspace_capacity({})부터. "
+                "One hub_workspace_submit for the entire preset. Never register again. "
+                if can_start
+                else ""
+            )
+            + (COMPACT_ROUTE if compact else SETUP_ROUTE)
             + (WORKSPACE_ROUTES if can_start else connection)
             + ROUTES
             + lease

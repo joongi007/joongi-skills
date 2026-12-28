@@ -59,7 +59,7 @@ def within_limit(policy, rows):
     )
 
 
-def guidance(note):
+def guidance(note, *, grouped=False):
     if note in RETRYABLE:
         return "k3s의 가용량이나 측정값을 기다리는 중입니다. 대기 기한까지 다시 확인합니다."
     if note in {"namespace_quota_exceeded", "node_capacity_exceeded"}:
@@ -73,6 +73,8 @@ def guidance(note):
             "실행 관리자에서 원래 컨테이너와 네트워크를 확인하세요."
         )
     if note == "concurrency_limit":
+        if grouped:
+            return "자리가 나면 모든 단계를 함께 시작합니다. 쓰지 않는 개발 서비스는 중지해 주세요."
         return (
             "다른 작업이 끝날 때까지 기다리세요. 서비스가 자리를 모두 차지하면 "
             "API·DB와 테스트를 steps 구성 하나로 요청하세요."

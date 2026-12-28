@@ -1630,11 +1630,20 @@ td small {
   cursor: pointer;
 }
 #workspace-live [data-job] {
+  background: var(--surface);
   border: 1px solid var(--border);
   border-left: 3px solid var(--accent);
   border-radius: 10px;
   padding: 16px;
   margin-block: 10px;
+}
+#workspace-live [data-job] > button {
+  display: block;
+  margin-top: 12px;
+}
+#workspace-live [data-job] > .job-guidance {
+  font-size: 0.9rem;
+  line-height: 1.65;
 }
 #workspace-live [data-state='queued'],
 #workspace-live [data-state='cleaning'] {
@@ -1664,7 +1673,6 @@ td small {
 }
 #workspace-live .workspace-history [data-job] {
   border-left-color: var(--border);
-  background: var(--surface);
 }
 .workspace-history {
   margin-top: 20px;

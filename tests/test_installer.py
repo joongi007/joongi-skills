@@ -336,10 +336,13 @@ class InstallerTests(unittest.TestCase):
                 ),
                 0,
             )
+        expected = [["configure", "--mode", "http"], ["start", "--port", "0"]]
+        if os.name == "nt":
+            expected.insert(0, ["components", "--expect", "skills,hub,runtime"])
         self.assertEqual(
-            forwarded.call_args_list[0].args, (backend, ["configure", "--mode", "http"])
+            [call.args for call in forwarded.call_args_list],
+            [(backend, command) for command in expected],
         )
-        self.assertEqual(forwarded.call_args_list[1].args, (backend, ["start", "--port", "0"]))
         self.assertFalse((self.home / ".local/share/joongi-hub/connection.json").exists())
 
     def test_dry_run_writes_nothing(self):

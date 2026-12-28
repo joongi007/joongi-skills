@@ -21,6 +21,8 @@ class SkillManagement(unittest.TestCase):
         self.source = self.root / "source"
         skill(self.source / "skills", "demo", "version one")
         (self.source / "VERSION").write_text("1.0.0")
+        (self.source / "joongi_hub").mkdir()
+        (self.source / "joongi_hub/__main__.py").write_text("print('hub-ok')\n")
         self.hub = Hub(self.source / "skills", self.root / "state")
         self.addCleanup(self.hub.close)
         self.home = self.root / "home"

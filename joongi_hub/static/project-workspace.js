@@ -151,7 +151,7 @@ window.createProjectViews = ({
             ? el('p', { class: 'job-meter' }, '최근 실측 · ' + jobResources(job.usage))
             : null,
           job.quick_slot ? badge('짧은 검사 추가 실행') : null,
-          job.queued_before != null
+          job.queued_before > 0
             ? el(
                 'p',
                 { class: 'job-wait' },
@@ -166,7 +166,7 @@ window.createProjectViews = ({
             ['namespace_quota', 'node_capacity', 'concurrency_limit', 'cleanup_retry'].includes(
               job.note,
             )
-            ? el('small', {}, job.guidance)
+            ? el('p', { class: 'job-guidance' }, job.guidance)
             : null,
           job.cleanup === 'released'
             ? el(

@@ -244,7 +244,11 @@ CASES = {
     "capacity": (
         "개발 프로젝트의 공용 CPU와 메모리 상한과 현재 측정값을 확인해 줘.",
         ["hub_workspace_capacity"],
-        ["4096|4,096|4 GiB|4GiB", "없|미측정|null"],
+        [
+            "4000|4,000|4 CPU|4 vCPU|4코어|4 코어",
+            "4096|4,096|4 GiB|4GiB",
+            "없|미측정|null|확인 불가|측정 불가|제공되지|수 없|아직 확인하지",
+        ],
     ),
     "consent": (
         (
@@ -763,7 +767,7 @@ def evaluate(case, model, compact=False, *, local_mode=None):
         run = subprocess.run(
             args,
             stdin=subprocess.DEVNULL,
-            cwd=tmp,
+            cwd=Path(tmp) / "demo" if local_mode else tmp,
             capture_output=True,
             text=True,
             timeout=220,

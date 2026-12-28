@@ -24,7 +24,7 @@ def descriptor(*, with_runtime=True):
             "New project registration, first-run cost preview or first launch only. "
             "For saved key HTTPS/S3 checks use hub_secret(action=request). "
             + (
-                "Use hub_workspace_capacity for registered dev environments. "
+                "For existing presets or integration tests call hub_workspace_capacity instead. "
                 if with_runtime
                 else ""
             )

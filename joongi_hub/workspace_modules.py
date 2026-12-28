@@ -178,6 +178,11 @@ def invoke(workspace, project, name, args, *, actor=None):
         return workspace.lease(project, **args, actor=actor)
     shape(args, ())
     status = workspace_settings.request(workspace, project, {})
+    if status.get("capacity") is None:
+        status["capacity_note"] = (
+            "No worker sample yet. Host capacity is separate from optional per-job metrics. "
+            "Report unavailable. Do not enable modules to get this sample."
+        )
     policy = status["policy"]
     if name == INSIGHTS:
         if not project or not policy.get("observability"):

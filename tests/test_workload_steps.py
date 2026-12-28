@@ -81,11 +81,14 @@ class WorkloadTests(unittest.TestCase):
         self.ws = self.hub.workspace
         self.backend = Backend()
 
+    def compose(self):
+        return {"backend": "compose", "docker_socket": str(self.root / "docker.sock")}
+
     def project(self, name, folder=None):
         folder = folder or self.root / name
         folder.mkdir(exist_ok=True)
         project = self.hub.projects.put({"id": name, "root": str(folder)})
-        service = {"backend": "compose", "kind": "service", "components": {"app": unit()}}
+        service = {**self.compose(), "kind": "service", "components": {"app": unit()}}
         self.ws.configure(
             project,
             {
@@ -93,7 +96,7 @@ class WorkloadTests(unittest.TestCase):
                     "api": service,
                     "db": service,
                     "check": {**service, "kind": "job"},
-                    "suite": suite(),
+                    "suite": suite(self.compose()),
                 }
             },
         )
@@ -246,7 +249,7 @@ class WorkloadTests(unittest.TestCase):
         self.assertEqual(self.ws.status(b, other["id"])["state"], "running")
 
     def test_step_contract_and_rendered_models(self):
-        spec = suite()
+        spec = suite(self.compose())
         for diff in (
             {"steps": ["api", "test", "test"]},
             {"steps": []},
@@ -418,7 +421,7 @@ class WorkloadTests(unittest.TestCase):
             {
                 "presets": {
                     "app": {
-                        "backend": "compose",
+                        **self.compose(),
                         "kind": "service",
                         "share_with": ["dst"],
                         "components": {"web": {**unit(), "port": 8080, "host_port": 19080}},

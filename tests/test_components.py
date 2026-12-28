@@ -210,6 +210,7 @@ class SelectionTests(unittest.TestCase):
                         "lint": {
                             "kind": "job",
                             "backend": "compose",
+                            "docker_socket": str(self.home / "docker.sock"),
                             "components": {"check": {"image": "test:v1"}},
                         }
                     }

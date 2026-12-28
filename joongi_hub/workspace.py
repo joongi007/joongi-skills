@@ -590,10 +590,6 @@ def descriptors(*, with_hub=True):
             "After submission use hub_workspace_status(id). Stop only on request.",
             {
                 "preset": {"type": "string"},
-                "worktree": {
-                    "type": "string",
-                    "description": "Registered absolute root only. Cannot switch profiles.",
-                },
                 "revision": {"type": "string", "pattern": "^[a-f0-9]{24}$"},
                 "reason": {"type": "string"},
                 "request_id": {
@@ -634,7 +630,12 @@ def descriptors(*, with_hub=True):
         ("Show this project's workspace storage, including inactive persistent volumes.", {}, []),
     ]
     if not with_hub:
-        fields[0] = ("Read jobs, queue positions, reasons and cleanup by id.", fields[0][1], [])
+        fields[0] = (
+            "Follow a submitted job by ID. For active addresses, ports and CPU limits "
+            "start with hub_workspace_capacity.",
+            fields[0][1],
+            [],
+        )
         props = fields[1][1]
         props.pop("permit")
         props["request_id"]["description"] = "New ASCII request ID. Reuse for identical retries."
@@ -1143,7 +1144,7 @@ class Workspace:
             item["steps"] = config["steps"]
         if config.get("_quick_slot"):
             item["quick_slot"] = True
-        if hint := workspace_slots.guidance(item["note"]):
+        if hint := workspace_slots.guidance(item["note"], grouped="steps" in config):
             item["guidance"] = hint
         if row["state"] == "queued":
             item["queued_before"] = db.execute(
@@ -1734,7 +1735,6 @@ class Workspace:
                     arguments,
                     (
                         "preset",
-                        "worktree",
                         "reason",
                         "request_id",
                         "wait_seconds",
@@ -1746,9 +1746,7 @@ class Workspace:
                     ("preset",) if self.with_hub else ("preset", "request_id", "revision"),
                 )
             )
-            if any(
-                key in args and args[key] is None for key in ("revision", "request_id", "worktree")
-            ):
+            if any(key in args and args[key] is None for key in ("revision", "request_id")):
                 fail("실행 구성의 revision과 고유한 request_id를 확인하세요.")
             if not self.with_hub and "permit" in args:
                 fail("인증정보를 사용하는 실행은 Hub를 함께 설치하세요.")
