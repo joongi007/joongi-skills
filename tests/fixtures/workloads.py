@@ -17,15 +17,18 @@ from tests.test_workspace import sample
 DB = """
 import os, socket, sqlite3, resource
 db=sqlite3.connect('/tmp/sample.db')
-db.execute('create table sample(value text)')
-db.execute('insert into sample values (?)',(os.environ['CASE'],))
+db.execute('create table if not exists sample(id integer primary key,value text)')
+db.execute('insert or ignore into sample values (1,?)',(os.environ['CASE'],))
 db.commit()
 s=socket.create_server(('0.0.0.0',17891))
 while True:
  c,_=s.accept()
  with c:
   key=db.execute('select value from sample').fetchone()[0]
-  c.sendall(f'{key} {resource.getrusage(0).ru_maxrss}'.encode())
+  try:
+   c.sendall(f'{key} {resource.getrusage(0).ru_maxrss}'.encode())
+  except ConnectionError:
+   continue
 """
 API = """
 import os, socket, resource
@@ -33,7 +36,7 @@ from http.server import BaseHTTPRequestHandler,HTTPServer
 class API(BaseHTTPRequestHandler):
  def do_GET(self):
   with socket.create_connection((os.environ['DB'],17891),2) as c:
-   data=c.recv(128)
+   data=c.makefile("rb").read(128)
   self.send_response(200)
   self.end_headers()
   self.wfile.write(data+b' '+str(resource.getrusage(0).ru_maxrss).encode())
@@ -41,7 +44,7 @@ HTTPServer(('0.0.0.0',17892),API).serve_forever()
 """
 CHECK = """
 import os, resource, urllib.request
-with urllib.request.urlopen('http://'+os.environ['API']+':17892/',timeout=5) as r:
+with urllib.request.urlopen('http://'+os.environ['API']+':17892/',timeout=10) as r:
  key,db,api=r.read().decode().split()
  assert key==os.environ['CASE']
 print('JH_METRIC',int(db),int(api),resource.getrusage(0).ru_maxrss,flush=True)
@@ -118,7 +121,7 @@ def remaining(case, jobs, backend):
                 "-n",
                 case.cluster.namespace(row["profile"]),
                 "get",
-                "jobs,pods,services,pvc",
+                "deployments,replicasets,jobs,pods,services,pvc",
                 "-l",
                 "io.joongi.workspace=" + row["id"],
                 "-o",
@@ -162,7 +165,9 @@ def measure(case, profiles, count, backend):
     memory = []
     for hub, identity in zip(scopes, ids, strict=True):
         status = invoke(hub, "hub_workspace_status", id=identity)
-        case.assertEqual(status["state"], "succeeded", status["note"])
+        evidence = {k: status.get(k) for k in ("note", "failed_step", "started", "finished")}
+        evidence["log"] = (status.get("log") or "")[-600:]
+        case.assertEqual(status["state"], "succeeded", evidence)
         values = re.findall(r"JH_METRIC (\d+) (\d+) (\d+)", status["log"] or "")
         case.assertEqual(len(values), 1)
         memory.append(sum(map(int, values[0])) / 1024)

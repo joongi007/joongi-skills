@@ -172,7 +172,9 @@ COMPACT_GUIDE = (
     '"register" for registration alone, "preview" for inspection. Never repeat propose. '
     'If given, use bindings={VAR:"hub://global/alias/key"} and estimate={currency,per_call,calls}. '
     "Use next_call once. Check status with the original request_id. Never quote approval IDs. "
-    "Use hub_update for Hub updates. No shell. "
+    'For a Hub version check call hub_call(name="hub_update", arguments={"action":"check"}) '
+    'once. To install updates call only action="request" once. It already checks first. '
+    "No preliminary check, search or shell. "
     "For key inventory: hub_secret(action=list) once without alias. For app input: "
     "hub_secret(action=request,alias,kind,mode=project,env). "
     "Do not ask for plaintext. For saved app commands or .env use hub_environment. "

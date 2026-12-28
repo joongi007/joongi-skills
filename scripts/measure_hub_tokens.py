@@ -123,13 +123,18 @@ def measure(size, mode, count, *, decision="approve", answer="found"):
                     tool, args = "hub_call", {"name": name, "arguments": args}
                 result = call(tool, args)
                 status = outcome(result, expected)
-                if status == "pending" and decision in ("approve", "deny"):
+                if status == "pending":
                     receipt = result["structuredContent"]["approval_id"]
-                    hub.tool_policy.decide(receipt, decision == "approve")
-                    if decision == "deny":
-                        status = "denied" if not received else "failed"
-                    else:
+                    if decision in ("approve", "deny"):
+                        hub.tool_policy.decide(receipt, decision == "approve")
+                    saved = hub.tool_policy.get(receipt)["status"]
+                    expected_state = {"deny": "denied", "approve": "approved", "wait": "pending"}
+                    if saved != expected_state[decision] or received:
+                        status = "failed"
+                    elif decision == "approve":
                         status = outcome(call(tool, args, receipt=receipt), expected)
+                    else:
+                        status = saved
             else:
                 name = "engineering-playbook"
                 path = "references/documentation-testing.md"
@@ -165,8 +170,11 @@ def main():
 
     print("external mode visible initial median min max status server_calls_per_sample")
     for size in (0, 1, 10, 50, 100, 150, 200):
-        for mode in ("direct", *MODES) if size else MODES:
-            decision = "approve" if not size or mode == "direct" else args.decision
+        if size == 0 and args.decision != "approve":
+            continue
+        modes = ("direct", *MODES) if size and args.decision == "approve" else MODES
+        for mode in modes:
+            decision = args.decision
             expected = {"approve": "completed", "deny": "denied", "wait": "pending"}[decision]
             rows = [measure(size, mode, count, decision=decision) for _ in range(args.samples)]
             totals = [r[2] for r in rows]

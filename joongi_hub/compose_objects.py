@@ -97,6 +97,18 @@ def create(runtime, job, secrets, verify):
         docker(runtime, job, "start", containers[steps[0]])
 
 
+def completed(runtime, job, uid, code):
+    if job.get("observe_only"):
+        job["finished_at"] = docker(
+            runtime, job, "container", "inspect", "--format", "{{.State.FinishedAt}}", uid
+        ).strip()
+    if code == "0":
+        return "succeeded"
+    if steps := job["preset"].get("steps"):
+        job["failure"] = "step_failed:" + steps[-1]
+    return "failed"
+
+
 def phase(runtime, job):
     """Inspect by immutable ID, never restart an exited check."""
     steps = job["preset"].get("steps")
@@ -122,7 +134,7 @@ def phase(runtime, job):
         if job["preset"]["kind"] == "job":
             status, code, _, _ = next(iter(states.values()))
             if status == "exited":
-                return "succeeded" if code == "0" else "failed"
+                return completed(runtime, job, next(iter(states)), code)
         if any(s in {"dead", "exited"} or h == "unhealthy" for s, _, h, _ in states.values()):
             return "failed"
         if all(s == "running" and h in {"", "healthy"} for s, _, h, _ in states.values()):
@@ -132,6 +144,8 @@ def phase(runtime, job):
         uid = owned[name]
         status, code, health, started = states[uid]
         if status == "created":
+            if job.get("observe_only"):
+                return "starting"
             if job["state"] != "starting" or not started.startswith("0001-"):
                 return "failed"
             job["before_step"]()
@@ -139,9 +153,11 @@ def phase(runtime, job):
             return "starting"
         if name == steps[-1]:
             if status == "exited":
-                return "succeeded" if code == "0" else "failed"
+                return completed(runtime, job, uid, code)
             return "running" if status == "running" else "failed"
         if status != "running" or health == "unhealthy":
+            reason = "readiness_failed" if health == "unhealthy" else "step_exited"
+            job["failure"] = reason + ":" + name
             return "failed"
         if health != "healthy":
             return "starting"

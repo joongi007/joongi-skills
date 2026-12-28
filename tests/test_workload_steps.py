@@ -6,7 +6,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -412,7 +414,120 @@ class WorkloadTests(unittest.TestCase):
         self.run_ticks()
         self.assertEqual(self.ws.status(p, j["id"])["state"], "running")
 
+    def test_two_deferred_launches_do_not_starve_ready_projects(self):
+        cluster = {
+            "backend": "k3s",
+            "namespace": "joongi-test",
+            "context": "test",
+            "kubeconfig": str(self.root / "config"),
+        }
+        for key in ("a", "b"):
+            project = self.project(key)
+            with patch("joongi_hub.workspace.kube_credentials", return_value=("digest", {})):
+                self.ws.configure(project, {"presets": {"suite": suite(cluster)}})
+            self.submit(project)
+        local = self.project("c")
+        job = self.ws.submit(local, "check")
+        start = self.backend.start
+        blocked = []
+
+        def admit(work):
+            if work["preset"]["backend"] == "k3s":
+                blocked.append(work["profile"])
+                raise kube_resources.AdmissionError("node_metrics_stale")
+            return start(work)
+
+        now = time.time()
+        with patch.object(self.backend, "start", side_effect=admit):
+            for moment in (0, 5.1, 10.2):
+                with patch("time.time", return_value=now + moment):
+                    self.run_ticks(1)
+        self.assertEqual(set(blocked), {"a", "b"})
+        self.assertEqual(self.ws.status(local, job["id"])["state"], "running")
+
+    def test_engine_completion_deadline_and_dependency_failure(self):
+        project = self.project("deadlines")
+        preset = {**suite(self.compose()), "seconds": 15}
+        self.ws.configure(project, {"presets": {"suite": preset}})
+        for case, seconds, terminal in [
+            ("before", 14, "succeeded"),
+            ("late", 16, "failed"),
+            ("unhealthy", None, "failed"),
+            ("created", None, "failed"),
+        ]:
+            job = self.submit(project, request=case)
+            self.run_ticks(1)
+            began = self.ws.status(project, job["id"])["started"]
+            ids = {name: name for name in preset["steps"]}
+            end = datetime.fromtimestamp(began + (seconds or 0), timezone.utc)
+            ready = "unhealthy" if case == "unhealthy" else "healthy"
+            status = "exited" if seconds else "created"
+            rows = (
+                f"db|running|0|{ready}|x\napi|running|0|healthy|x\n"
+                f"test|{status}|0||0001-01-01T00:00:00Z"
+            )
+
+            def command(runtime, entry, *args, end=end, rows=rows):
+                self.assertEqual(args[:2], ("container", "inspect"))
+                if "FinishedAt" in args[3]:
+                    return end.strftime("%Y-%m-%dT%H:%M:%S.%f000Z")
+                return rows
+
+            with (
+                patch("time.time", return_value=began + (5 if case == "unhealthy" else 17)),
+                patch.object(compose_objects, "docker", side_effect=command),
+                patch.object(compose_objects, "objects", return_value=ids),
+                patch.object(
+                    self.backend,
+                    "state",
+                    side_effect=lambda work: compose_objects.phase(self.backend, work),
+                ),
+            ):
+                self.run_ticks()
+            result = self.ws.status(project, job["id"])
+            self.assertEqual(result["state"], terminal, case)
+            if case == "unhealthy":
+                self.assertEqual(result["failed_step"], "db")
+                self.assertEqual(result["note"], "readiness_failed")
+                self.assertIn("준비 검사", result["guidance"])
+
+    def test_detaching_a_project_separates_old_request_ids(self):
+        identities = []
+        for _ in range(2):
+            p = self.project("again")
+            initial = self.ws.submit(p, "api", request_id="one")
+            repeated = self.ws.submit(p, "api", request_id="two")
+            self.assertEqual(initial["id"], repeated["id"])
+            identities.append(initial["id"])
+            self.ws.stop(p, initial["id"])
+            self.run_ticks()
+            self.hub.projects.delete("again")
+        self.assertNotEqual(*identities)
+
+    def test_temporary_claim_is_not_erasure_of_the_volume(self):
+        project = self.project("volumes")
+        job = self.ws.submit(project, "api")
+        self.run_ticks()
+        self.ws.stop(project, job["id"])
+        self.run_ticks()
+        with self.ws.db(write=False) as db:
+            row = dict(self.ws.find(db, project, job["id"]))
+            config = json.loads(row["config"])
+            config["backend"] = "k3s"
+            config["components"]["app"].update(data="/data", pvc_policy="temporary")
+            row["config"] = json.dumps(config)
+            status = Workspace.public(db, row)
+        self.assertEqual(status["cleanup"], "released")
+        self.assertTrue(status["retains_data"])
+        self.assertTrue(status["retained_pv"])
+
+    def test_provider_checkout_cannot_be_replaced_during_a_lease(self):
+        self.check_shared_replacement(provider=True)
+
     def test_shared_services_follow_the_original_checkout(self):
+        self.check_shared_replacement(provider=False)
+
+    def check_shared_replacement(self, *, provider):
         a, b = new_worktrees(self.root)
         source, consumer = self.project("src", a), self.project("dst", b)
         self.ws.apply_policy({"infrastructure": True, "routing": True})
@@ -432,14 +547,17 @@ class WorkloadTests(unittest.TestCase):
         self.ws.lease(consumer, "src/app", "acquire")
         self.run_ticks()
         self.assertTrue(self.ws.shared(consumer)[0]["endpoints"])
-        b.rename(self.root / "former")
-        b.mkdir()
+        path = a if provider else b
+        path.rename(self.root / "former")
+        path.mkdir()
         self.assertEqual(self.ws.shared(consumer), [])
         with self.assertRaises(RpcError):
             self.ws.lease(consumer, "src/app", "acquire")
-        self.assertEqual(self.ws.lease(consumer, "src/app", "release")["state"], "released")
+        if not provider:
+            self.assertEqual(self.ws.lease(consumer, "src/app", "release")["state"], "released")
         self.run_ticks()
         self.assertFalse(self.backend.states)
+        self.assertEqual(self.ws.shared(consumer), [])
 
     def test_deferred_script_survives_admission_retry(self):
         from tests.test_workspace_live import PY
@@ -457,6 +575,18 @@ class WorkloadTests(unittest.TestCase):
         with patch("joongi_hub.workspace.kube_credentials", return_value=("digest", {})):
             self.ws.configure(project, {"presets": {"script": spec}})
         revision = self.ws.status(project)["presets"][0]["revision"]
+        if os.name != "posix":
+            with self.assertRaisesRegex(RpcError, "Linux"):
+                self.ws.submit(
+                    project,
+                    "script",
+                    script="assert 5 > 4",
+                    request_id="S",
+                    revision=revision,
+                    actor="cli",
+                )
+            self.assertFalse(self.ws.status(project)["jobs"])
+            return
         job = self.ws.submit(
             project, "script", script="assert 5 > 4", request_id="S", revision=revision, actor="cli"
         )

@@ -159,7 +159,12 @@ window.createProjectViews = ({
               )
             : null,
           job.note
-            ? el('p', { class: 'job-reason' }, reasons[job.note] || job.guidance || job.note)
+            ? el(
+                'p',
+                { class: 'job-reason' },
+                (job.failed_step ? job.failed_step + ' · ' : '') +
+                  (reasons[job.note] || job.guidance || job.note),
+              )
             : null,
           job.guidance &&
             reasons[job.note] &&
@@ -172,14 +177,24 @@ window.createProjectViews = ({
             ? el(
                 'p',
                 { class: 'job-reclaimed' },
-                job.retains_data ? '실행 자원 반납 · 저장 데이터 보관' : '일회용 자원 회수 완료',
+                job.retained_pv
+                  ? '실행 자원과 임시 PVC 반납 · PV와 파일 보관'
+                  : job.retains_data
+                    ? '실행 자원 반납 · 저장 데이터 보관'
+                    : '일회용 자원 회수 완료',
               )
             : job.cleanup === 'preserved'
               ? el('p', {}, '교체된 자원은 그대로 두었습니다.')
               : job.cleanup === 'pending'
                 ? el('p', {}, '회수 확인 전까지 계속 예약됩니다.')
                 : job.retains_data
-                  ? el('p', {}, '중지 후에도 저장 데이터를 보관합니다.')
+                  ? el(
+                      'p',
+                      {},
+                      job.retained_pv
+                        ? '중지하면 임시 PVC를 반납하고 PV와 파일은 보관합니다.'
+                        : '중지 후에도 저장 데이터를 보관합니다.',
+                    )
                   : null,
           job.keep_running
             ? badge('상시 실행')

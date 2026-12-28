@@ -261,7 +261,7 @@ def kubernetes(pod, container, job):
 
 
 def provider(workspace, db, project, config, holder, *, monitoring=False):
-    from joongi_hub.workspace import entry, original, shared_with
+    from joongi_hub.workspace import entry, original, shared_owner, shared_with
 
     profile, name = config["database_client"].split("/")
     row = db.execute(
@@ -281,6 +281,7 @@ def provider(workspace, db, project, config, holder, *, monitoring=False):
         not spec.get("database")
         or not current
         or current["config"] != original(row)
+        or not shared_owner(spec, row, identities)
         or not shared_with(spec, project["id"], identities)
         or identities.get(profile) != (row["root"], spec.get("provider_registration"))
         or spec["backend"] != config["backend"]

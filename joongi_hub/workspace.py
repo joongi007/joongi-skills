@@ -39,6 +39,7 @@ from joongi_hub.workspace_runtime import (
     HostPortInUse,
     KubeConfigChanged,
     Runtime,
+    finished_in_time,
     host_sample,
     kube_credentials,
 )
@@ -759,6 +760,7 @@ class Workspace:
                         if not remaining:
                             finish_lease(db, row)
             db.execute("DELETE FROM presets WHERE profile=?", scope)
+            db.execute("DELETE FROM reuses WHERE profile=?", scope)
             db.execute("DELETE FROM setting WHERE key=?", ("workspace-review:" + project["id"],))
             # Keep history but detach logs and request IDs from future registrations.
             db.execute(
@@ -942,8 +944,9 @@ class Workspace:
                 return []
             result = []
             for row in db.execute("SELECT * FROM presets ORDER BY profile,name"):
-                if projects.get(row["profile"]) != row["root"] or not shared_with(
-                    json.loads(row["config"]), project["id"], identities
+                config = json.loads(row["config"])
+                if not shared_owner(config, row, identities) or not shared_with(
+                    config, project["id"], identities
                 ):
                     continue
                 item = {
@@ -1091,7 +1094,11 @@ class Workspace:
                 and row["started"]
                 and time.time() >= row["started"] + config["seconds"]
             ):
-                item["note"] = "lease_expired_or_runtime_missing"
+                item["note"] = (
+                    "checking_completion"
+                    if config["kind"] == "job"
+                    else "lease_expired_or_runtime_missing"
+                )
             elif (
                 row["state"] == "running"
                 and not row["note"]
@@ -1127,11 +1134,13 @@ class Workspace:
         elif row["finished"] is not None:
             if outcome := Workspace.setting(db, "clean:" + row["id"]):
                 item["cleanup"] = outcome
-        if any(
-            u.get("data") and u.get("pvc_policy") != "temporary"
-            for u in config["components"].values()
-        ):
+        volumes = [u for u in config["components"].values() if u.get("data")]
+        if volumes:
             item["retains_data"] = True
+            if any(u.get("pvc_policy") == "temporary" for u in volumes):
+                item["retained_pv"] = True
+        if item["note"].startswith(("readiness_failed:", "step_exited:", "step_failed:")):
+            item["note"], item["failed_step"] = item["note"].split(":", 1)
         if row["state"] == "running" and Workspace.setting(db, "policy", {}).get("observability"):
             points = Workspace.setting(db, "stats:" + row["id"], {}).get("points", [])
             if points and time.time() - points[-1]["time"] <= 45:
@@ -1851,6 +1860,16 @@ def peer_identity(config):
     return config.get("peer_registrations", {key: "legacy" for key in config.get("peers", {})})
 
 
+def shared_owner(config, row, identities):
+    account = identities.get(row["profile"])
+    return bool(
+        account
+        and account[0] == row["root"]
+        and account[1] == config.get("project_registration", account[1])
+        and (not config.get("checkout_id") or checkout_matches(config, row["root"]))
+    )
+
+
 def shared_with(config, peer, identities, *, releasing=False):
     if peer not in identities or identities[peer] != (
         config.get("peers", {}).get(peer),
@@ -1997,8 +2016,21 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
         for r, p in zip(active, active_presets, strict=True)
         for name, u in p["components"].items()
     )
-    # Let projects with fewer running jobs go first without blocking small jobs behind a large one.
-    rows = sorted(rows, key=lambda row: sum(a["profile"] == row["profile"] for a in active))
+    retries = {
+        row["key"][6:]: json.loads(row["value"])
+        for row in db.execute("SELECT key,value FROM setting WHERE key LIKE 'retry:%'")
+    }
+    now = time.time()
+
+    def priority(row):
+        # Give fresh work a turn, then rotate deferred launches by the oldest retry.
+        # Overdue retries leave the lower tier even under continuous arrivals.
+        last = retries.get(row["id"], 0)
+        if last:
+            return (2 if last > now - 30 else 0, last, row["created"])
+        return (1, sum(a["profile"] == row["profile"] for a in active), row["created"])
+
+    rows.sort(key=priority)
     for row in rows:
         approved = db.execute(
             "SELECT config FROM presets WHERE profile=? AND root=? AND name=?",
@@ -2022,7 +2054,7 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
                 (time.time(), row["id"]),
             )
             continue
-        if Workspace.setting(db, "retry:" + row["id"], 0) > time.time():
+        if retries.get(row["id"], 0) > now:
             continue
         if preset.get("adaptive"):
             suggestion = history(db, row, preset)["recommended"]
@@ -2122,14 +2154,15 @@ def reconcile(workspace, runtime, row):
     target = job["target"]
     try:
         config = json.loads(row["config"])
-        if (
+        expired = (
             not target
             and not config.get("keep_running")
             and job["started"] is not None
-            and (time.time() - job["started"] >= config["seconds"])
-        ):
+            and time.time() >= job["started"] + config["seconds"]
+        )
+        if expired and config["kind"] == "service":
             with workspace.db() as db:
-                target = "stopped" if config["kind"] == "service" else "failed"
+                target = "stopped"
                 db.execute(
                     "UPDATE jobs SET state='cleaning',target=COALESCE(target,?),"
                     "note='lease_expired_or_runtime_missing' WHERE id=?",
@@ -2197,12 +2230,23 @@ def reconcile(workspace, runtime, row):
                         (identity,),
                     )
                 return
+        job["observe_only"] = expired
         try:
             current = runtime.state(job)
         except (RpcError, kube_resources.AdmissionError):
             if not config.get("steps"):
                 raise
             current = "failed"
+            job["failure"] = "step_start_blocked"
+        except RUNTIME_ERRORS:
+            if not expired:
+                raise
+            current = "missing"
+        if expired and not (
+            current in ("succeeded", "failed")
+            and finished_in_time(job, job["started"] + config["seconds"])
+        ):
+            current = "missing"
         if current == "running":
             if any(
                 u.get("host_port") == "auto" or (u.get("host_port") and config["backend"] == "k3s")
@@ -2225,7 +2269,7 @@ def reconcile(workspace, runtime, row):
             )
             note = "lease_expired_or_runtime_missing"
         else:
-            note = ""
+            note = job.get("failure", "")
         if current in {"succeeded", "failed", "stopped"}:
             log = None
             with suppress(*RUNTIME_ERRORS):
@@ -2298,6 +2342,8 @@ def tick(workspace, runtime, sample):
                 if approved and original(row) == approved["config"]
                 else {}
             )
+            if not shared_owner(shared_config, row, identities):
+                shared_config = {}
             valid = {
                 k: v
                 for k, v in leases.items()

@@ -185,6 +185,22 @@ def cluster_binding(config):
     return sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest()
 
 
+def finished_in_time(entry, deadline):
+    """Compare the engine's UTC completion timestamp with the original reservation."""
+    value = entry.get("finished_at")
+    if not isinstance(value, str) or not value.endswith("Z"):
+        return False
+    # Python 3.10 accepts only 3 or 6 fractional digits, Docker emits up to 9.
+    seconds, _, fraction = value[:-1].partition(".")
+    if fraction and not re.fullmatch("[0-9]{1,9}", fraction):
+        return False
+    try:
+        stamp = datetime.fromisoformat(seconds + "." + fraction.ljust(6, "0")[:6] + "+00:00")
+        return entry["started"] <= stamp.timestamp() <= deadline
+    except (OverflowError, ValueError, OSError):
+        return False
+
+
 def cleanup_config(runtime, entry):
     preset = entry["preset"]
     saved = entry.get("resource_ids", {}).get("cleanup")
@@ -890,9 +906,19 @@ class Runtime:
             return "failed"
         if kind == "job":
             if preset.get("steps") and not checked_steps(entry, found[0]):
+                entry["failure"] = "workload_spec_changed"
                 return "failed"
             for condition in found[0].get("status", {}).get("conditions", []):
                 if condition["status"] == "True" and condition["type"] in {"Complete", "Failed"}:
+                    entry["finished_at"] = found[0]["status"].get(
+                        "completionTime"
+                    ) or condition.get("lastTransitionTime")
+                    if condition["type"] == "Failed" and preset.get("steps"):
+                        entry["failure"] = (
+                            "job_deadline_exceeded"
+                            if condition.get("reason") == "DeadlineExceeded"
+                            else "step_failed:" + preset["steps"][-1]
+                        )
                     return "succeeded" if condition["type"] == "Complete" else "failed"
             if not found[0].get("status", {}).get("active"):
                 return "starting"
@@ -959,6 +985,8 @@ class Runtime:
     def logs(self, entry):
         if entry["preset"]["backend"] == "compose":
             runner = entry["preset"].get("steps", [])[-1:]
+            if runner and entry.get("failure"):
+                runner = [entry["failure"].split(":", 1)[1]]
             return self.docker(entry, "logs", "--no-color", "--tail", "80", *runner)
         return self.kube(
             entry,

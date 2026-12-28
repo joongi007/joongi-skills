@@ -2,6 +2,7 @@
 
 import json
 import unittest
+from unittest.mock import patch
 
 from scripts.measure_hub_tokens import MODES, measure
 
@@ -23,6 +24,10 @@ class Measurement(unittest.TestCase):
                     row = measure(1, mode, count, decision=decision, answer=answer)
                     self.assertEqual(row[3:], (status, calls))
                     self.assertGreater(row[2], row[1])
+
+    def test_missing_decision_is_not_a_denial(self):
+        with patch("joongi_hub.tool_policy.ToolPolicy.decide"):
+            self.assertEqual(measure(1, "compact", count, decision="deny")[3:], ("failed", 0))
 
     def test_direct_and_local(self):
         self.assertEqual(measure(1, "direct", count)[3:], ("completed", 1))
