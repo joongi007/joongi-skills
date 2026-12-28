@@ -42,7 +42,7 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 
 ## Windows
 
-PowerShell에서 실행합니다. WSL에 설치하려면 WSL 터미널에서 Bash 명령을 사용하세요.
+Windows용 에이전트에는 PowerShell로 설치하세요. 스킬과 MCP Hub는 WSL 없이도 쓸 수 있습니다. WSL 안에서 에이전트를 쓴다면 해당 터미널에서 Bash 명령을 실행하세요.
 
 ```powershell
 & ([scriptblock]::Create((Invoke-RestMethod 'https://joongi007.github.io/joongi-skills/install.ps1'))) install

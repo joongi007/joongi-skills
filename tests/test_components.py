@@ -171,6 +171,50 @@ class SelectionTests(unittest.TestCase):
         self.assertFalse((self.home / ".agents/skills/usual-korean").exists())
         self.assertFalse((self.home / ".cursor/skills/usual-korean").exists())
 
+    def test_update_named_selection_from_new_public_bundle(self):
+        import shutil
+
+        (self.home / ".claude").mkdir()
+        self.manage("install", "--agent", "claude", "--skill", "usual-korean")
+        self.manage("install", "--agent", "codex", "--skills-only", "--skill", "usual-korean")
+        changed = self.home / "v2"
+        shutil.copytree(self.manager().runtime, changed)
+        source = changed / "skills/usual-korean/SKILL.md"
+        source.write_text(source.read_text(encoding="utf-8") + "\nVersion 2", encoding="utf-8")
+        for names in (["usual-korean"], None):
+            updater = Installer(self.home, changed)
+            updater.updating = True
+            updater.install(skill_names=names)
+            for root in (".agents", ".claude"):
+                dest = self.home / root / "skills/usual-korean/SKILL.md"
+                self.assertTrue(dest.read_text(encoding="utf-8").endswith("Version 2"))
+
+    def test_reconcile_other_agents_does_not_register_native_only_agents(self):
+        self.config.unlink()
+        self.manage("install", "--agent", "claude")
+        self.manage("install", "--agent", "codex", "--skills-only", "--skill", "usual-korean")
+        for flags in (
+            ["--runtime-only", "--agent", "claude"],
+            ["--hub-only"],
+            ["--components", "skills,hub"],
+        ):
+            self.manage("install", *flags)
+            self.assertFalse(self.config.exists())
+            self.assertIn("codex", self.manager().status()["native_only_agents"])
+        self.manage("install", "--agent", "codex")
+        self.assertTrue(self.config.exists())
+
+    def test_replacing_overlay_reconciles_all_copies_immediately(self):
+        (self.home / ".claude").mkdir()
+        self.manage("install", "--hub-only")
+        for agent in ("codex", "claude"):
+            self.manage("install", "--skills-only", "--agent", agent, "--skill", "usual-korean")
+        self.manage("install", "--hub-only", "--agent", "codex")
+        after = self.manager().status()["native_copies"]
+        self.assertEqual(after, {"codex": [], "claude": []})
+        self.manage("update")
+        self.assertEqual(self.manager().status()["native_copies"], after)
+
     def test_named_copy_does_not_opt_into_future_bundle_additions(self):
         import shutil
 

@@ -902,6 +902,7 @@ class Installer:
         previous = installed_components(self.manifest)
         active = self._components(components, skills_only)
         skills_only = active == ["skills"] or keep_hub
+        replaces_native = explicit and bool(self.manifest.get("separate_native"))
         if explicit:
             self.manifest.pop("separate_native", None)
         elif keep_hub and "skills" not in active:
@@ -943,7 +944,7 @@ class Installer:
         if not scoped:
             self.manifest["excluded_categories"] = sorted(excluded)
         selected = list(AGENTS) if all_agents else agents if agents is not None else self.detect()
-        if explicit and set(previous) != set(active):
+        if replaces_native or (explicit and set(previous) != set(active)):
             # A single launcher serves every registered agent.
             selected = list(
                 dict.fromkeys(
@@ -1162,7 +1163,7 @@ class Installer:
                     elif (
                         not skills_only
                         and not self.updating
-                        and (all_agents or agent in (agents or ()) or explicit)
+                        and (all_agents or agent in (agents or ()))
                     ):
                         native_only.discard(agent)
                     self.manifest["native_only_agents"] = sorted(native_only)
@@ -1200,7 +1201,10 @@ class Installer:
                                 elif skill_names and skill.name in skill_names:
                                     overrides[key] = True
                             elif set(incoming).intersection(categories) or (
-                                skill_names and skill.name in skill_names
+                                not rule
+                                and skill_names
+                                and skill.name in skill_names
+                                and not overrides.get(key)
                             ):
                                 overrides.pop(key, None)
                             default = not self.manifest.get("native_skills_disabled") and (

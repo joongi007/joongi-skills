@@ -58,7 +58,10 @@ const components = new Map([
   ],
   [
     'skills',
-    [' --skills-only', '에이전트 폴더에 스킬만 설치합니다. 기존 Hub는 변경하지 않습니다.'],
+    [
+      ' --skills-only',
+      '에이전트에 스킬만 설치하고 기존 Hub는 유지합니다. Windows에서는 WSL 없이 PowerShell로 설치할 수 있습니다.',
+    ],
   ],
   [
     'hub',
