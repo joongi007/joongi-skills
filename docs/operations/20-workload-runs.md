@@ -96,7 +96,7 @@ JOB=$(joongi-hub workspace submit demo verify --revision "$REV" --request-id ver
 joongi-hub workspace status --project demo --id "$JOB"
 ```
 
-`status`에서 `steps`가 `["db", "api", "test"]`인지 확인하세요. 이 예제에서는 각 컨테이너에 CPU 250밀리코어와 메모리 128MiB를 할당합니다. 작업 전체는 CPU 750밀리코어, 메모리 384MiB, 임시 디스크 128MiB를 예약합니다. 실제 앱으로 바꿀 때는 다음 규칙을 지키세요.
+`status`에서 `steps`가 `["db", "api", "test"]`인지 확인하세요. 이 예제에서는 각 컨테이너에 CPU 250밀리코어와 메모리 128MiB를 할당합니다. 작업 전체는 CPU 750밀리코어, 메모리 384MiB, 임시 디스크 384MiB(컨테이너당 기본 128MiB)를 예약합니다. 실제 앱으로 바꿀 때는 다음 규칙을 지키세요.
 
 - `kind`는 `job`입니다. `steps`에 `components`의 이름을 한 번씩, 실행할 순서대로 적습니다. 의존 서비스와 마지막 검사를 합쳐 2~8개입니다.
 - 마지막을 제외한 각 단계에 `ready`를 명령 배열로 지정합니다. 해당 컨테이너 안에서 실행되며 요청을 처리할 수 있을 때만 0을 반환해야 합니다. 마지막 단계의 종료 코드가 0이어야 검사가 성공합니다.
@@ -111,7 +111,7 @@ joongi-hub workspace status --project demo --id "$JOB"
 3. 접수 응답을 잃었을 때만 같은 인자로 다시 요청합니다. 응답을 받았다면 `hub_workspace_status`에서 작업 ID로 확인합니다. `queued_before`는 같은 프로젝트에서 먼저 대기한 건수입니다. 전체 실행 순서나 시작 시각은 자원 상황에 따라 달라집니다.
 4. `failed_step`과 `note`로 실패한 단계를 확인하고, `cleanup`까지 확인합니다. 아직 준비 중이면 `waiting_step`이 표시될 수 있습니다. 수정 후 새 검사를 요청할 때는 최신 `revision`과 새 `request_id`를 사용합니다.
 
-Hub는 완료 기록을 최대 7일, 최근 512건까지 보관하며 해당 기록이 있을 때 같은 요청을 재사용합니다. [Kubernetes Job](https://kubernetes.io/docs/concepts/workloads/controllers/job/#handling-pod-and-container-failures)은 Pod를 다시 만들 수 있습니다. 외부 결제처럼 중복 실행의 영향이 큰 일은 서비스에서도 중복을 방지해야 합니다.
+작업 관리자는 정리할 때마다 7일이 지난 완료 기록을 지우고 나머지 중 최근 512건만 남깁니다. 관리자가 꺼져 있으면 다음 정리까지 기록이 더 오래 남을 수 있습니다. 같은 요청 ID는 해당 기록이 남아 있는 동안만 중복 실행을 막습니다. [Kubernetes Job](https://kubernetes.io/docs/concepts/workloads/controllers/job/#handling-pod-and-container-failures)은 Pod를 다시 만들 수 있습니다. 외부 결제처럼 중복 실행의 영향이 큰 일은 서비스에서도 중복을 방지해야 합니다.
 
 | 표시 | 확인할 일 |
 | --- | --- |

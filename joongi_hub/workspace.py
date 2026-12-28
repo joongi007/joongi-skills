@@ -1075,6 +1075,14 @@ class Workspace:
         return self.status()
 
     @staticmethod
+    def expired(row, config):
+        return (
+            not config.get("keep_running")
+            and row["started"] is not None
+            and time.time() >= row["started"] + config["seconds"]
+        )
+
+    @staticmethod
     def public(db, row, details=False):
         item = {
             key: row[key]
@@ -1097,11 +1105,7 @@ class Workspace:
         if replaced and row["state"] in ("queued", "starting", "running"):
             item["note"] = "checkout_changed"
         elif row["state"] in ("starting", "running") and not row["target"]:
-            if (
-                not config.get("keep_running")
-                and row["started"]
-                and time.time() >= row["started"] + config["seconds"]
-            ):
+            if Workspace.expired(row, config):
                 item["note"] = (
                     "checking_completion"
                     if config["kind"] == "job"
@@ -1524,7 +1528,11 @@ class Workspace:
                         ):
                             fail("이 세션의 요청 ID로 상태를 확인하세요.")
                         return self.public(db, previous)
-                    if not previous["target"] and previous["finished"] is None:
+                    if (
+                        not previous["target"]
+                        and previous["finished"] is None
+                        and not self.expired(previous, json.loads(previous["config"]))
+                    ):
                         workspace_sessions.attach(
                             self, db, previous, project, policy, task_id=task_id
                         )
@@ -1569,6 +1577,13 @@ class Workspace:
                         fail("환경 구성이 변경됐거나 중지 중입니다. 정리가 끝난 뒤 시작하세요.")
                     if consumer:
                         return self.update_lease(db, previous, peer, action)
+                    if self.expired(previous, json.loads(previous["config"])):
+                        fail("서비스 실행 시간이 끝났습니다. 정리 후 다시 요청하세요.")
+                    if (
+                        previous["state"] == "queued"
+                        and time.time() - previous["created"] > policy["queue_seconds"]
+                    ):
+                        fail("대기 시간이 끝났습니다. 정리 후 다시 요청하세요.")
                     if ref and actor is not None:
                         with vault.lock:
                             permit_key = workspace_access.permission(

@@ -781,6 +781,18 @@ window.createProjectViews = ({
           if (scope !== getProfile()) return;
           await load();
           panel.open = false;
+          if (!global && decision === 'save' && scope === getProfile()) {
+            const saved = Object.keys(change.presets || {});
+            const launch = document.querySelector('.workspace-launch select');
+            if (
+              saved.length === 1 &&
+              launch &&
+              Array.from(launch.options).some((option) => option.value === saved[0])
+            ) {
+              launch.value = saved[0];
+              launch.dispatchEvent(new Event('change'));
+            }
+          }
           body.replaceChildren();
           showNotice(decision === 'reject' ? '제안을 거절했습니다.' : '설정을 저장했습니다.');
         } finally {
@@ -1420,7 +1432,10 @@ window.createProjectViews = ({
         : '이번 실행에서만 이 앱에 연결된 인증정보를 파일로 제공합니다.';
       summarizeLimits();
     };
-    preset.addEventListener('change', setReasonVisibility);
+    preset.addEventListener('change', () => {
+      reason.value = '';
+      setReasonVisibility();
+    });
     setReasonVisibility();
     const submit = button(
       '실행 요청',

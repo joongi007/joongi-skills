@@ -11,7 +11,7 @@ AI 에이전트용 스킬과 `joongi-hub` MCP 연결을 사용자 홈에 설치�
 | Python 3.10 이상 | 모든 설치와 Hub 실행. Windows는 `py -3`, POSIX는 `python3` 확인 |
 | GitHub CLI (`gh attestation verify`) | 다운로드 설치와 원격 업데이트의 서명 검증 |
 | Bash·curl 또는 PowerShell | 해당 OS의 다운로드 명령 |
-| 에이전트 설정 폴더 | 자동 등록 대상 감지. 없으면 Hub만 설치 |
+| 에이전트 설정 폴더 | 자동 등록 대상 감지. 없으면 에이전트별 복사와 등록 생략 |
 | OS 보안 저장소 | 서비스 인증 저장. Linux는 Secret Service·열린 키링과 `secret-tool`·`gdbus` 필요 |
 | Linux/WSL 격리 또는 Docker | 외부 stdio MCP 실행. 단순 스킬 검색·원격 HTTPS MCP와는 구분 |
 
@@ -85,9 +85,9 @@ bash install.sh install
 `~/.local/bin`이 PATH에 있으면 명령에서 해당 경로를 생략할 수 있다. Hub의 상태·서버 등록 정보는
 `~/.local/share/joongi-hub`에 별도로 보관한다.
 
-설치기는 기존 에이전트 설정 디렉터리를 탐지하고, 해당 에이전트의 스킬과 MCP 등록을
-추가한다. 6개 지원 에이전트 모두 MCP 등록도 자동 적용한다. 에이전트가 없으면 Hub만 설치하며,
-나중에 설치를 다시 실행하면 된다.
+설치기는 지원하는 6개 에이전트의 설정 폴더를 찾고, 선택한 구성에 따라 스킬을 복사하거나 MCP를 등록합니다.
+감지한 에이전트가 없으면 설치 구성은 유지하고 에이전트별 복사와 등록을 건너뜁니다.
+나중에 에이전트를 한 번 실행한 뒤 설치를 다시 실행하거나 `--agent`로 직접 지정하세요.
 
 | 설치 대상 | 명령 |
 |---|---|
@@ -127,7 +127,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install --
 ```
 
 - 최초 설치에서 `--skill`을 생략하면 전체를 선택한다. 처음으로 `--skill`을 쓰면 지정한 이름만 기본 업데이트 대상이 된다. 이후 공통 설치에서 `--skill`을 반복하면 이름이 누적되며 새 에이전트에도 적용된다. 기존 Hub에서 `install --skills-only --agent codex --skill usual-korean`으로 추가한 사본은 Codex에만 반영한다. 다른 에이전트의 업데이트 대상과 Hub 검색 원본은 유지한다. 웹 설치 관리나 CLI로 처음 스킬만 따로 설치한 에이전트는 `native_only_agents`에 표시한다. 새 에이전트에 이름을 골라 설치했다면 다음 버전의 새 스킬도 자동으로 추가하지 않는다.
-- `--reset-skill-selection`으로 이름·제외 목록과 에이전트별 선택을 비운다. 같은 명령에 `--skill`을 붙여 새 목록을 정하거나 생략해 전체를 선택한다. 선택을 초기화하면서 이름을 줄이면 기존에 관리하던 미선택 사본이 제거될 수 있다. 카테고리 제외에 따른 제거 대상은 `--dry-run`으로 확인한다.
+- 공통 설정에서 `--reset-skill-selection`으로 이름·제외 목록과 에이전트별 선택을 비운다. 기존 Hub에서 `--skills-only --agent codex`와 함께 쓰면 Codex만 초기화한다. `--skill`을 따로 지정하지 않으면 Codex는 공통 제외 목록에 있던 스킬도 다시 설치하고 이후 업데이트에서 유지한다. 같은 명령에 `--skill`을 붙여 새 목록을 정하거나 생략해 전체를 선택한다. 선택을 초기화하면서 이름을 줄이면 기존에 관리하던 미선택 사본이 제거될 수 있다. 카테고리 제외에 따른 제거 대상은 `--dry-run`으로 확인한다.
 - Hub가 이미 설치된 환경에서 스킬만 갱신하거나 제거하려면 `update --skills-only`, `uninstall --skills-only`를 사용한다. 기존 Hub 실행 파일·MCP 등록은 계속 사용하며 설치 계약상 수정된 사본과 타 도구 소유 파일은 보호한다.
 - 스킬만 설치한 뒤 Hub를 추가하려면 클론 또는 다운로드 설치의 `install` 명령에 `--with-hub`를 붙인다.
 

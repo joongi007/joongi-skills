@@ -735,6 +735,8 @@ class Installer:
             return
         self.operations.append((path, updated.encode(), None))
         self.manifest.setdefault("configs", {})[agent] = entry
+        if agent in self.manifest.get("native_only_agents", ()):
+            self.manifest["native_only_agents"].remove(agent)
         self.messages.append(f"Register MCP for {agent}: {path}")
 
     def _migrate_skill_choices(self):
@@ -783,25 +785,27 @@ class Installer:
             manifest["native_only_agents"] = sorted(native_only)
         manifest["agents"] = sorted({*manifest.get("agents", ()), agent})
 
-    def _native_selection(self, agent, *, scoped, reset, names, categories, restore):
+    def _native_selection(self, agent, *, scoped, reset, names, categories):
         """Keep the default for future releases separate from per-name exceptions."""
         rules = self.manifest.setdefault("agent_selection", {})
         rule = rules.get(agent, {})
+        if "included_categories" in rule and categories:
+            rule["included_categories"] = sorted(set(rule["included_categories"]) - set(categories))
         if scoped:
             if reset:
-                rule = {"mode": "named" if names else "all"}
+                rule = {
+                    "mode": "named" if names else "all",
+                    "included_categories": sorted(
+                        set(self.manifest.get("excluded_categories", ())) - set(categories)
+                    ),
+                }
                 prefix = AGENTS[agent][1] + "/"
                 overrides = self.manifest.setdefault("skill_overrides", {})
                 for key in list(overrides):
                     if key.startswith(prefix):
                         del overrides[key]
-            elif (
-                not rule
-                and not names
-                and (restore or not self.updating)
-                and self.manifest.get("native_skills_disabled")
-            ):
-                rule = {"mode": "all"}
+            elif not rule and not names and self.manifest.get("native_skills_disabled"):
+                rule = {"mode": "selected"}
             if categories:
                 rule["excluded"] = sorted({*rule.get("excluded", ()), *categories})
             rules[agent] = rule
@@ -1011,6 +1015,10 @@ class Installer:
             and not self.manifest.get("skill_overrides")
         )
         if not native:
+            if explicit:
+                # Dropped copies must not return when a different agent opts in later.
+                self.manifest.pop("skill_overrides", None)
+                self.manifest.pop("agent_selection", None)
             self.manifest["native_skills_disabled"] = True
         elif not scoped and (
             (("skills" in active or skills_only) and not self.updating)
@@ -1183,9 +1191,10 @@ class Installer:
                         reset=reset_skill_selection,
                         names=skill_names,
                         categories=incoming,
-                        restore=restore_native,
                     )
-                    omit = excluded.union(rule.get("excluded", ()))
+                    omit = excluded.difference(rule.get("included_categories", ())).union(
+                        rule.get("excluded", ())
+                    )
                     for skill in sorted(native_source.iterdir()):
                         if skill.is_dir() and (skill / "SKILL.md").is_file():
                             key = AGENTS[agent][1] + "/" + skill.name
@@ -1207,9 +1216,10 @@ class Installer:
                                 and not overrides.get(key)
                             ):
                                 overrides.pop(key, None)
-                            default = not self.manifest.get("native_skills_disabled") and (
-                                not chosen or skill.name in chosen
-                            )
+                            default = (
+                                rule.get("mode") == "selected"
+                                or not self.manifest.get("native_skills_disabled")
+                            ) and (not chosen or skill.name in chosen)
                             if rule.get("mode") in {"named", "all"}:
                                 default = rule["mode"] == "all"
                             if not overrides.get(key, default):

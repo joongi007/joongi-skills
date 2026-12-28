@@ -79,7 +79,8 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 
 - 이름을 골라 설치했다면 `--skill engineering-playbook`으로 기존 목록에 하나를 더할 수 있습니다. 전체를 설치한 뒤 처음으로 `--skill`을 쓰면 그때 지정한 이름만 기본 업데이트 대상이 됩니다. 나머지 사본은 남습니다.
 - 디자인 묶음을 제외하려면 `--exclude-category design`을 붙이세요. 이 경우 설치기가 관리하는 미수정 사본은 제거 대상입니다.
-- `--reset-skill-selection`은 이름 선택, 제외 목록, 에이전트별 선택을 지웁니다. 다른 옵션을 주지 않으면 다시 전체를 선택합니다. `--reset-skill-selection --skill usual-korean`은 `usual-korean`만 선택합니다. 나머지 스킬 중 설치기가 관리하는 사본은 수정하거나 버전을 고정하지 않았다면 제거될 수 있습니다. 먼저 `--dry-run`으로 파일 변경 계획을 확인하세요.
+- 기존 Hub에서 `install --skills-only --agent codex --reset-skill-selection`을 실행하면 Codex의 선택만 초기화합니다. 새 이름이나 제외 항목을 지정하지 않으면 Codex에는 다음 업데이트에도 모든 기본 스킬을 설치합니다.
+- 공통 설정에서 `update --reset-skill-selection`을 실행하면 이름 선택, 제외 목록, 에이전트별 선택을 지웁니다. 다른 옵션을 주지 않으면 다시 전체를 선택합니다. `--reset-skill-selection --skill usual-korean`은 `usual-korean`만 선택합니다. 나머지 스킬 중 설치기가 관리하는 사본은 수정하거나 버전을 고정하지 않았다면 제거될 수 있습니다. 먼저 `--dry-run`으로 파일 변경 계획을 확인하세요.
 - 나중에 Hub도 쓰려면 위의 운영체제별 설치 명령을 다시 실행하면서 `install --with-hub`를 사용하세요. 설치한 관리 명령도 기존의 전체 저장소나 서명된 배포본을 다시 사용할 수 있으면 `joongi-skills install --components 'skills,hub'`로 전환할 수 있습니다.
 
 기존 Hub에서 새 에이전트에 스킬 하나만 추가하려면 공용 설치 관리에서 대상과 이름을 고르거나 `joongi-skills install --skills-only --agent codex --skill usual-korean`을 실행하세요. 다음 업데이트에서 이 에이전트에 다른 스킬이나 MCP 연결을 자동으로 추가하지 않습니다. 나중에 MCP도 연결하려면 `joongi-skills install --agent codex`를 실행하세요.

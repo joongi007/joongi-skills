@@ -311,6 +311,61 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(state["native_copies"]["codex"], ["usual-korean"])
         self.assertEqual(state["bundled_source"], ["usual-korean"])
 
+    def test_removed_copies_do_not_reappear_when_only_another_agent_returns(self):
+        (self.home / ".claude").mkdir()
+        self.manage("install", "--hub-only", "--agent", "claude")
+        self.manage("install", "--skills-only", "--agent", "codex", "--skill", "usual-korean")
+        self.manage("install", "--runtime-only")
+        self.manage(
+            "install", "--skills-only", "--agent", "claude", "--skill", "engineering-playbook"
+        )
+        self.manage("update")
+        self.assertEqual(
+            self.manager().status()["native_copies"],
+            {"codex": [], "claude": ["engineering-playbook"]},
+        )
+
+    def test_web_registration_reenables_mcp_for_later_component_switches(self):
+        (self.home / ".claude").mkdir()
+        self.manage("install", "--agent", "claude")
+        hub = Hub(ROOT / "skills", self.state)
+        self.addCleanup(hub.close)
+        skills = hub.skill_manager
+        connections = hub.agent_connections
+        skills.home = connections.home = self.home
+        skills.apply(skills.plan("install", ["usual-korean"], ["codex"])["id"])
+        connections.apply(connections.plan(["codex"])["id"])
+        self.assertNotIn("codex", self.manager().status()["native_only_agents"])
+        self.manage("install", "--components", "skills")
+        self.assertNotIn("joongi-hub", self.config.read_text())
+        self.manage("install", "--with-hub")
+        self.assertTrue(self.manager().registration_matches("codex"))
+        self.assertEqual(self.manager().status()["native_copies"]["codex"], ["usual-korean"])
+
+    def test_restore_single_agent_uses_the_saved_name_filter(self):
+        (self.home / ".claude").mkdir()
+        self.manage("install", "--components", "skills,hub", "--skill", "usual-korean")
+        self.manage("uninstall", "--skills-only")
+        self.manage("update", "--skills-only", "--agent", "codex")
+        for _ in range(2):
+            self.assertEqual(
+                self.manager().status()["native_copies"], {"codex": ["usual-korean"], "claude": []}
+            )
+            self.manage("update")
+
+    def test_scoped_reset_survives_update_but_not_new_category_exclusions(self):
+        (self.home / ".claude").mkdir()
+        self.manage("install", "--exclude-category", "design")
+        selected = self.manager().status()["native_copies"]["claude"]
+        self.manage("install", "--skills-only", "--agent", "codex", "--reset-skill-selection")
+        for _ in range(2):
+            state = self.manager().status()
+            self.assertEqual(state["native_copies"]["claude"], selected)
+            self.assertEqual(state["native_copies"]["codex"], state["bundled_source"])
+            self.manage("update")
+        self.manage("update", "--exclude-category", "design")
+        self.assertEqual(self.manager().status()["native_copies"]["codex"], selected)
+
     def test_move_clone_then_update_new_agent_from_selected_snapshot(self):
         self.manage("install", "--components", "skills,hub", "--skill", "usual-korean")
         manager = self.manager()

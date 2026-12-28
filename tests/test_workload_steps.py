@@ -387,6 +387,27 @@ class WorkloadTests(unittest.TestCase):
         with self.assertRaises(RpcError):
             self.ws.submit(p, "db", "keep existing", request_id="B")
 
+    def test_expired_reservations_do_not_claim_new_request_ids(self):
+        for state in ("queued", "running"):
+            with self.subTest(state=state):
+                project = self.project(state)
+                first = self.ws.submit(project, "api", request_id="A")
+                if state == "running":
+                    self.run_ticks()
+                with patch("time.time", return_value=time.time() + 5 * 86400):
+                    with self.assertRaisesRegex(RpcError, "시간이 끝났습니다"):
+                        self.ws.submit(project, "api", request_id="B")
+                    self.assertEqual(
+                        self.ws.submit(project, "api", request_id="A")["id"], first["id"]
+                    )
+                    self.run_ticks()
+                second = self.ws.submit(project, "api", request_id="B")
+                self.assertNotEqual(second["id"], first["id"])
+                self.run_ticks()
+                self.assertEqual(self.ws.status(project, second["id"])["state"], "running")
+                self.ws.stop(project, second["id"])
+                self.run_ticks()
+
     def test_temporary_cluster_pressure_allows_other_work_while_waiting(self):
         p = self.project("one")
         kube = {

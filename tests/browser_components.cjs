@@ -101,6 +101,12 @@ async function check(browser, mode) {
       await page.locator('#profile-select').selectOption('checkout');
       await click('실행 작업');
       await page.getByText('설정과 제안', { exact: true }).click();
+      await page.getByLabel('구성 이름').fill('dev');
+      await page.getByLabel('로컬 이미지').fill('dev:local');
+      await click('설정 저장');
+      const choice = page.getByLabel('실행 구성', { exact: true });
+      await choice.locator('option[value="dev"]').waitFor({ state: 'attached' });
+      await page.getByText('설정과 제안', { exact: true }).click();
       await page.getByLabel('구성 이름').fill('integrate');
       await page.getByLabel('작업 종류').selectOption('suite');
       await page.getByLabel('로컬 이미지').fill('check:local');
@@ -110,7 +116,9 @@ async function check(browser, mode) {
       }
       await click('설정 저장');
       await shows('설정을 저장했습니다.');
-      await page.getByLabel('실행 구성', { exact: true }).selectOption('integrate');
+      await choice.locator('option[value="integrate"]').waitFor({ state: 'attached' });
+      assert.equal(await choice.inputValue(), 'integrate');
+      await shows('db → api → test');
       await click('실행 요청');
       await shows('checkout / integrate');
       const job = await page
