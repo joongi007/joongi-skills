@@ -187,6 +187,8 @@ def cluster_binding(config):
 
 def last_step(entry):
     """An absent Pod or failed read does not supersede observed startup progress."""
+    if entry.get("exit_record"):
+        return "checking_completion"
     for field in ("waiting", "note", "step_hint"):
         value = entry.get(field)
         if value and value not in {"waiting_for_pod", "runtime_unavailable", "cleanup_retry"}:
@@ -924,6 +926,7 @@ class Runtime:
         for container in status.get("containerStatuses", ()):
             end = container.get("state", {}).get("terminated", {})
             if container.get("name") == steps[-1] and type(end.get("exitCode")) is int:
+                entry["waiting"] = "checking_completion"
                 if end.get("finishedAt"):
                     entry["finished_at"] = end["finishedAt"]
                 if end["exitCode"] == 0:
@@ -1008,6 +1011,7 @@ class Runtime:
             return "failed"
         status = self.step_status(entry, pods)
         if previous and not status:
+            entry["waiting"] = "checking_completion"
             entry["finished_at"] = previous["at"]
             if previous["status"] == "failed":
                 entry["failure"] = "step_failed:" + entry["preset"]["steps"][-1]
@@ -1043,6 +1047,7 @@ class Runtime:
         except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
             pass
         if success and "failure" not in entry:
+            entry["waiting"] = "checking_completion"
             return "succeeded"
         if entry.get("failure") in (None, "job_failed"):
             entry["failure"] = failed_start(entry) or (
@@ -1106,7 +1111,6 @@ class Runtime:
                 status = self.check_steps(entry, found[0])
                 if status:
                     entry["observed_terminal"] = status
-                    entry["waiting"] = "checking_completion"
                     if entry.get("observe_only") or entry.get("failure") in {
                         "kubernetes_resource_changed",
                         "pod_evicted",

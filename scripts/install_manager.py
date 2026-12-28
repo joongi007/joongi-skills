@@ -223,6 +223,16 @@ def installed_components(manifest):
     return selection(manifest.get("components", previous))
 
 
+def legacy_checkout(folder: Path) -> bool:
+    """A pre-component checkout would reinstall a manager that loses individual choices."""
+    return (
+        (folder / "scripts/install_manager.py").is_file()
+        and (folder / "joongi_hub/__main__.py").is_file()
+        and not (folder / "joongi_hub/components.py").is_file()
+        and not (folder / "joongi_hub/installed-components.json").is_file()
+    )
+
+
 def digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
@@ -751,6 +761,10 @@ class Installer:
             return
         owned = state["entries"]
         previous = owned.get(self._key(self.runtime), {}).get("files", {})
+        # A legacy skills-only update also mirrored arbitrary source directories.
+        # Matching such a mirror proves neither bundled origin nor an all-skills choice.
+        if not {"VERSION", "install.sh", "install.ps1"}.issubset(previous):
+            previous = {}
         bundled = {p.split("/")[1] for p in previous if re.fullmatch(r"skills/[^/]+/SKILL\.md", p)}
         standalone = (
             not previous
@@ -759,6 +773,8 @@ class Installer:
                 state.get("configs")
                 or state.get("skill_overrides")
                 or state.get("native_only_agents")
+                or state.get("skills_only")
+                and owned
             )
         )
         if standalone:
@@ -1065,6 +1081,11 @@ class Installer:
                 )
             )
             partial = False
+        if legacy_checkout(self.source):
+            raise InstallError(
+                "This checkout predates component selection. Update the checkout or use "
+                "--source with a current full checkout."
+            )
         if not (self.source / "skills").is_dir():
             raise InstallError(f"Source has no skills directory: {self.source}")
         if not skills_only:
@@ -1185,7 +1206,9 @@ class Installer:
             if manager_source.is_symlink() or verifier.is_symlink():
                 raise InstallError("Installer helpers cannot be symlinks")
             shutil.copy2(
-                manager_source if manager_source.is_file() else Path(__file__),
+                manager_source
+                if manager_source.is_file() and (self.source / "joongi_hub/components.py").is_file()
+                else Path(__file__),
                 runtime / "scripts/install_manager.py",
             )
             if not verifier.is_file():
@@ -1859,6 +1882,11 @@ def main(argv: list[str] | None = None) -> int:
                     and previous.get("source")
                     and (previous_source / "skills").is_dir()
                     and (installed_command or components is None)
+                    and (
+                        installed_command
+                        or not legacy_checkout(previous_source)
+                        and (skills_only or (previous_source / "joongi_hub/__main__.py").is_file())
+                    )
                 ):
                     source = previous_source
             if download_base and args.action in {"install", "update"}:

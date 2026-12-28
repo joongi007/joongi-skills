@@ -197,7 +197,10 @@ class KubeTrace:
             self.record(entry, start, {"read_error": type(error).__name__})
             raise
         if not items:
-            self.record(entry, start, {"last_empty": args[1]})
+            empty = {"last_empty": args[1]}
+            if args[1] == "jobs":
+                empty["cleanup_job"] = None
+            self.record(entry, start, empty)
         for item in items:
             status = item.get("status", {})
             fields = {
@@ -233,6 +236,16 @@ class KubeTrace:
     def record(self, entry, start, fields):
         with self.lock:
             row = self.by_job.setdefault(entry["id"], {})
+            if "cleanup_job" in fields:
+                reads = row.setdefault("cleanup_reads", [])
+                row["cleanup_count"] = row.get("cleanup_count", 0) + 1
+                current = fields.pop("cleanup_job")
+                if not reads or reads[-1] != current:
+                    reads.append(current)
+                # Keep the first read, failure evidence and final observation across retries.
+                if len(reads) > 3:
+                    failure = {"Failed", "FailureTarget"}.intersection(reads[1] or {})
+                    del reads[2 if failure else 1]
             row.update(fields)
             row["max_read_s"] = max(row.get("max_read_s", 0), round(time.monotonic() - start, 2))
 

@@ -621,6 +621,47 @@ class SelectionTests(unittest.TestCase):
         self.manage("update")
         self.assertIn("team version", (target / "SKILL.md").read_text())
 
+    def test_legacy_private_mirror_does_not_prove_bundled_origin(self):
+        from tests.test_projects import skill
+
+        custom = self.home / "personal"
+        names = ["usual-korean", "mine-only"]
+        for name in names:
+            skill(custom / "skills", name, "private mirror")
+        Installer(self.home, custom).install(["codex"], skills_only=True)
+        old = self.manager()
+        old.manifest["skill_overrides"] = {".agents/skills/" + name: True for name in names}
+        old._apply(record_source=False)
+        self.downgrade_selection()
+        for _ in range(2):
+            self.manage("update")
+            status = self.manager().status()
+            self.assertCountEqual(status["native_copies"]["codex"], names)
+            self.assertFalse(self.manager().hub_installed())
+            for name in names:
+                path = self.home / ".agents/skills" / name / "SKILL.md"
+                self.assertIn("private mirror", path.read_text())
+
+    def test_latest_checkout_never_restores_a_pre_component_manager(self):
+        self.manage("install", "--agent", "codex")
+        old = self.home / "older"
+        for folder in ("skills", "scripts", "joongi_hub"):
+            (old / folder).mkdir(parents=True)
+        for name in ("scripts/install_manager.py", "joongi_hub/__main__.py"):
+            (old / name).write_text("raise RuntimeError('old')")
+        state = self.manager()
+        state.manifest["source"] = str(old)
+        state._apply(record_source=False)
+        self.downgrade_selection()
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["update", "--home", str(self.home)]), 0)
+        self.assertEqual(self.manager().manifest["source"], str(ROOT))
+        installed = self.manager().runtime / "scripts/install_manager.py"
+        self.assertEqual(installed.read_bytes(), (ROOT / "scripts/install_manager.py").read_bytes())
+        for only in (False, True):
+            with self.assertRaisesRegex(InstallError, "predates component selection"):
+                Installer(self.home, old).install(["codex"], skills_only=only)
+
     def test_legacy_team_directory_is_not_the_official_bundle_after_first_update(self):
         from tests.test_projects import skill
 
