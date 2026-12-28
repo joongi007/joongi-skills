@@ -256,6 +256,29 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reject_authentication(
                     "management", 403, "Open the local panel to obtain an API session"
                 )
+            section = path.split("/", 4)[3]
+            if (
+                not self.server.hub.has_runtime
+                and section == "workspace"
+                or (
+                    not self.server.hub.has_hub
+                    and section
+                    not in {
+                        "workspace",
+                        "state",
+                        "session",
+                        "runtime",
+                        "panel",
+                        "projects",
+                        "connection",
+                        "updates",
+                        "permissions",
+                        "call",
+                    }
+                )
+            ):
+                self.send_data(404, {"error": "Feature not installed"})
+                return False
         return True
 
     def mcp_path(self):
@@ -360,6 +383,7 @@ class Handler(BaseHTTPRequestHandler):
                     200,
                     {
                         "mode": "temporary" if self.server.temporary else "persistent",
+                        "components": list(self.server.hub.components),
                         "instance": self.server.instance_id,
                     },
                 )
@@ -435,6 +459,7 @@ class Handler(BaseHTTPRequestHandler):
                     200,
                     {
                         "status": "ok",
+                        "components": list(self.server.hub.components),
                         "temporary": bool(self.server.temporary),
                         "instance": self.server.instance_id,
                         "state_id": state_id(self.server.hub.state_dir),
@@ -727,7 +752,9 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_data(
                     200,
                     self.server.hub.projects.save_reviewed(
-                        body, self.headers.get("X-Hub-Project-Revision")
+                        body,
+                        self.headers.get("X-Hub-Project-Revision"),
+                        runtime_only=not hub.has_hub,
                     ),
                 )
             elif self.path == "/api/v1/skill-management/plan":
@@ -966,6 +993,7 @@ class Handler(BaseHTTPRequestHandler):
                 return
         result = None
         try:
+            context["http"] = True
             result = self.server.hub.rpc(body, context)
         finally:
             if legacy or session_id:

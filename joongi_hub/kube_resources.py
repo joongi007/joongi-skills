@@ -19,6 +19,17 @@ UNITS = {
 }
 
 
+RETRYABLE = frozenset(
+    {
+        "node_capacity",
+        "node_metrics_stale",
+        "node_metrics_unknown",
+        "namespace_quota",
+        "quota_unknown",
+    }
+)
+
+
 class AdmissionError(ValueError):
     """Codes are suitable for an owner and never include kubectl output."""
 
@@ -122,6 +133,26 @@ def requirements(unit, preset):
     return {"requests": requests, "limits": limits}
 
 
+def same_limits(actual, required):
+    """Accept equivalent quantities, including 1000m/1 and 1024Mi/1Gi."""
+    if not isinstance(actual, dict) or actual.keys() != required.keys():
+        return False
+    try:
+        for field, bounds in required.items():
+            values = actual[field]
+            if not isinstance(values, dict) or values.keys() != bounds.keys():
+                return False
+            for key, expected in bounds.items():
+                if any(
+                    quantity(values[key], key, upper=up) != quantity(expected, key, upper=up)
+                    for up in (True, False)
+                ):
+                    return False
+        return True
+    except AdmissionError:
+        return False
+
+
 def check_budget(preset, quotas, nodes, metrics, *, claims=(), secret=False):
     # Quotas are admission snapshots. The apiserver and scheduler make the final decision.
     require(len(nodes) == 1, "single_node_required")
@@ -135,7 +166,9 @@ def check_budget(preset, quotas, nodes, metrics, *, claims=(), secret=False):
         "node_unavailable",
     )
     need = {
-        "pods": sum(u.get("replicas", 1) for u in preset["components"].values()),
+        "pods": 1
+        if preset.get("steps")
+        else sum(u.get("replicas", 1) for u in preset["components"].values()),
         "persistentvolumeclaims": len(claims),
         "requests.storage": sum(claims),
         "services": sum(
@@ -161,9 +194,9 @@ def check_budget(preset, quotas, nodes, metrics, *, claims=(), secret=False):
     require(-1 <= time.time() - measured <= 75, "node_metrics_stale")
     for name in (*KEYS.values(), "pods", "nvidia.com/gpu"):
         used = quantity(metrics[0]["usage"][name], name) if name in ("cpu", "memory") else 0
-        require(
-            used + need[name] <= quantity(capacity.get(name, 0), name, upper=False), "node_capacity"
-        )
+        limit = quantity(capacity.get(name, 0), name, upper=False)
+        require(need[name] <= limit, "node_capacity_exceeded")
+        require(used + need[name] <= limit, "node_capacity")
     require(
         any(
             {"requests.cpu", "requests.memory", "limits.cpu", "limits.memory", "pods"}
@@ -185,6 +218,10 @@ def check_budget(preset, quotas, nodes, metrics, *, claims=(), secret=False):
                 continue
             resource = name.split(".", 1)[1] if name.startswith(("requests.", "limits.")) else name
             require(name in status["used"], "quota_unknown")
+            require(
+                need[name] <= quantity(status["hard"][name], resource, upper=False),
+                "namespace_quota_exceeded",
+            )
             free = quantity(status["hard"][name], resource, upper=False) - quantity(
                 status["used"][name], resource
             )

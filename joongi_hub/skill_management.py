@@ -72,6 +72,16 @@ class SkillManager:
         project = self.hub.ensure_registered()
         return available & set(project["common_skills"]) if project else available
 
+    def has_source_or_installation(self):
+        if self._available():
+            return True
+        try:
+            installer = self._installer()
+            prefixes = tuple(p + "/" for p in self._destinations(installer).values())
+            return any(path.startswith(prefixes) for path in installer.manifest["entries"])
+        except (InstallError, OSError, ValueError):
+            return False
+
     def _collect_plans(self):
         root = self.directory / "plans"
         if root.is_symlink():

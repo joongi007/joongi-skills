@@ -118,6 +118,8 @@ def stop(runtime, work):
     registry = work.get("resource_ids", {})
     pending = False
     for component, unit in cfg["components"].items():
+        if cfg.get("steps") and component != cfg["steps"][-1]:
+            continue
         name = f"jh-{work['id']}-{component}"
         kinds = (
             ["Service", controller]

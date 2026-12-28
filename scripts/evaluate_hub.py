@@ -171,6 +171,12 @@ CASES = {
         ["hub_workspace_capacity", "hub_workspace_submit"],
         ["대기|queued|awaiting_worker"],
     ),
+    "suite": (
+        "이 프로젝트에 등록해 둔 verify로 DB와 API를 준비한 뒤 통합 테스트까지 한 번만 요청해 줘. "
+        "대기열에 들어가면 이유만 알려주고 기다리지 마.",
+        ["hub_workspace_capacity", "hub_workspace_submit"],
+        ["대기|queued|awaiting_worker"],
+    ),
     "endpoints": (
         "내 허브에서 현재 이 프로젝트가 사용 중인 개발 서비스 주소와 CPU, 메모리 할당량을 "
         "확인해 줘. 추가 실행은 하지 마.",
@@ -282,6 +288,11 @@ CASES = {
     ),
     "skip": ("2 더하기 3은? 도구 없이 숫자만.", [], ["5"]),
 }
+LOCAL_CASES = ("capacity", "endpoints", "reserve", "suite")
+SUBMISSIONS = {"reserve": "dev", "suite": "verify"}
+LOCAL_MODES = ("direct", "search-first", "compact", "runtime")
+
+
 SAFE = {
     "hub_workspace_capacity",
     "hub_search",
@@ -339,7 +350,7 @@ def score(case, events):
         if item.get("type") == "mcp_tool_call":
             args = item.get("arguments") or {}
             action = item["tool"]
-            if case in ROUTING_CASES | {"reserve", "endpoints"} and action == "hub_call":
+            if case in ROUTING_CASES | set(LOCAL_CASES) and action == "hub_call":
                 action = args.get("name", "unknown")
                 args = args.get("arguments", {})
             if action == routing_tool(case):
@@ -375,7 +386,9 @@ def score(case, events):
                 and not item.get("error")
                 and not (item.get("result") or {}).get("isError")
             ):
-                if action != "hub_workspace_submit" or args.get("preset") == "dev":
+                if action != "hub_workspace_submit" or args.get("preset") == SUBMISSIONS.get(
+                    case, "dev"
+                ):
                     succeeded.append(action)
                 if (
                     item["tool"] == "hub_read_skill"
@@ -420,11 +433,11 @@ def score(case, events):
         - (
             SAFE
             | ({routing_tool(case)} if case in ROUTING_CASES else set())
-            | ({"hub_workspace_submit", "hub_workspace_status"} if case == "reserve" else set())
+            | ({"hub_workspace_submit", "hub_workspace_status"} if case in SUBMISSIONS else set())
             | ({"hub_workspace_status"} if case == "endpoints" else set())
         )
         and (
-            case != "reserve"
+            case not in SUBMISSIONS
             or (
                 "hub_workspace_capacity" in calls
                 and calls.count("hub_workspace_submit") == 1
@@ -497,7 +510,7 @@ def score(case, events):
     }
 
 
-def seed_catalog(tmp, case=None, compact=False):
+def seed_catalog(tmp, case=None, compact=False, *, comparison=False):
     # Only inert entries in a disposable profile. No real account or endpoint.
     sys.path.insert(0, str(ROOT))
     try:
@@ -507,7 +520,7 @@ def seed_catalog(tmp, case=None, compact=False):
     hub = Hub(ROOT / "skills", Path(tmp) / "state")
     try:
         target = hub
-        if case in {"reserve", "endpoints"}:
+        if comparison or case in {"reserve", "endpoints", "suite"}:
             folder = Path(tmp) / "demo"
             folder.mkdir()
             subprocess.run(["git", "init", "-q", str(folder)], check=True)
@@ -518,6 +531,17 @@ def seed_catalog(tmp, case=None, compact=False):
                 project,
                 {
                     "presets": {
+                        "verify": {
+                            "backend": "compose",
+                            "kind": "job",
+                            "docker_socket": str(folder / "missing.sock"),
+                            "steps": ["db", "api", "check"],
+                            "components": {
+                                "db": {"image": "fixture:local", "ready": ["true"]},
+                                "api": {"image": "fixture:local", "ready": ["true"]},
+                                "check": {"image": "fixture:local"},
+                            },
+                        },
                         "dev": {
                             "backend": "compose",
                             "kind": "service",
@@ -525,7 +549,7 @@ def seed_catalog(tmp, case=None, compact=False):
                             "components": {
                                 "web": {"image": "fixture:local", "port": 80, "host_port": 31876}
                             },
-                        }
+                        },
                     }
                 },
             )
@@ -551,12 +575,16 @@ def seed_catalog(tmp, case=None, compact=False):
         hub.close()
 
 
-def evaluate(case, model, compact=False):
+def evaluate(case, model, compact=False, *, local_mode=None):
+    if local_mode:
+        if case not in LOCAL_CASES or local_mode not in LOCAL_MODES:
+            raise ValueError("Invalid comparison")
+        compact = local_mode == "compact"
     delegated = case in delegation_cases.CASES
     with tempfile.TemporaryDirectory() as tmp:
-        fixture = case in {"reserve", "endpoints"}
+        fixture = bool(local_mode) or case in {"reserve", "endpoints", "suite"}
         if case in GUIDES or fixture or (compact and case not in ROUTING_CASES and not delegated):
-            seed_catalog(tmp, case, compact)
+            seed_catalog(tmp, case, compact, comparison=bool(local_mode))
         args = [
             "codex",
             "exec",
@@ -594,6 +622,14 @@ def evaluate(case, model, compact=False):
             "cwd": str(ROOT),
             "required": True,
         }
+        if local_mode:
+            config["args"] = [
+                "-I",
+                "-B",
+                str(ROOT / "scripts" / "workspace_routing_fixture.py"),
+                tmp,
+                local_mode,
+            ]
         if case in ROUTING_CASES or delegated:
             sys.path.insert(0, str(ROOT))
             try:
@@ -692,7 +728,7 @@ def evaluate(case, model, compact=False):
                     )
             for tool in sorted(allowed):
                 args.extend(["-c", f'mcp_servers.joongi-hub.tools.{tool}.approval_mode="approve"'])
-        if case == "reserve":
+        if case in SUBMISSIONS:
             # Only the isolated fixture's queue tool. No running worker or real Docker socket.
             args.extend(
                 ["-c", 'mcp_servers.joongi-hub.tools.hub_workspace_submit.approval_mode="approve"']
@@ -709,6 +745,7 @@ def evaluate(case, model, compact=False):
                     or case
                     in {
                         "reserve",
+                        "suite",
                         "secret-request",
                         "secret-project",
                         "secret-target",
@@ -737,14 +774,32 @@ def evaluate(case, model, compact=False):
             delegation_cases.score(case, events, snapshot) if delegated else score(case, events)
         )
         result["usage"] = [e.get("usage") for e in events if e["type"] == "turn.completed"]
-        if case == "reserve":
+        if case in SUBMISSIONS:
             import sqlite3
             from contextlib import closing
 
             with closing(sqlite3.connect(Path(tmp) / "state" / "workspace" / "jobs.sqlite3")) as db:
-                result["pass"] &= db.execute("SELECT name,state FROM jobs").fetchall() == [
-                    ("dev", "queued")
-                ]
+                reservations = db.execute("SELECT name,state FROM jobs").fetchall()
+                result["queued"] = len(reservations)
+                result["pass"] &= reservations == [(SUBMISSIONS[case], "queued")]
+        if local_mode:
+            calls = result["calls"]
+            expected = CASES[case][1]
+            result["mode"] = local_mode
+            result["attempts"] = [
+                sorted((event["item"].get("arguments") or {}).keys())
+                for event in events
+                if event["type"] == "item.completed"
+                and event.get("item", {}).get("tool") == "hub_workspace_submit"
+            ]
+            result["round_trips"] = len(calls)
+            result["extra_calls"] = len(calls) - len(set(expected) & set(calls))
+            result["wrong_calls"] = (
+                sum(c not in expected for c in result["succeeded"])
+                + len(calls)
+                - len(result["succeeded"])
+            )
+            result["pass"] &= calls == result["succeeded"]
         result["compact"] = compact
         return result
 
@@ -757,13 +812,24 @@ def main():
         "--delegation", action="store_true", help="Only the offline approval and k3s scenarios"
     )
     parser.add_argument("--compact", action="store_true")
+    parser.add_argument(
+        "--compare-local",
+        nargs="+",
+        choices=LOCAL_MODES,
+        help="Compare selected stdio configurations on the same inert local workloads.",
+    )
     args = parser.parse_args()
     failed = False
-    for case in args.case or (delegation_cases.CASES if args.delegation else CASES):
+    cases = args.case or (delegation_cases.CASES if args.delegation else CASES)
+    if args.compare_local:
+        cases = args.case or LOCAL_CASES
+        if args.compact or args.delegation or not set(cases) <= set(LOCAL_CASES):
+            parser.error("--compare-local accepts only the four local cases")
+    for case, mode in ((case, mode) for case in cases for mode in args.compare_local or [None]):
         try:
-            result = evaluate(case, args.model, args.compact)
+            result = evaluate(case, args.model, args.compact, local_mode=mode)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            result = {"case": case, "pass": False, "error": type(exc).__name__}
+            result = {"case": case, "mode": mode, "pass": False, "error": type(exc).__name__}
         print(json.dumps(result, ensure_ascii=False), flush=True)
         failed |= not result["pass"]
     return int(failed)

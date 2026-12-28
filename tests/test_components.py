@@ -1,0 +1,360 @@
+"""Exercise the public installer and the actual installed stdio endpoint."""
+
+from __future__ import annotations
+
+import io
+import itertools
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest.mock import patch
+
+from joongi_hub.errors import RpcError
+from joongi_hub.service import Hub
+from scripts.install_manager import COMPONENTS, Installer, InstallError, main
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def request(index, method, **params):
+    return {"jsonrpc": "2.0", "id": index, "method": method, "params": params}
+
+
+class SelectionTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.home = Path(temporary.name).resolve()
+        (self.home / ".codex").mkdir()
+        self.config = self.home / ".codex/config.toml"
+        self.config.write_text('# existing\n[mcp_servers.other]\ncommand = "other"\n')
+        self.state = self.home / ".local/share/joongi-hub"
+        self.state.mkdir(parents=True)
+        self.owner = self.state / "user-data"
+        self.owner.write_text("retained")
+        self.manager = lambda: Installer(self.home, ROOT)
+
+    def manage(self, action, *args):
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(
+                main([action, "--home", str(self.home), "--source", str(ROOT), *args]), 0
+            )
+
+    def stdio(self, manager, *calls):
+        messages = [
+            request(1, "initialize"),
+            {"jsonrpc": "2.0", "method": "notifications/initialized"},
+            request(2, "tools/list"),
+            *calls,
+        ]
+        p = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(manager.runtime / "scripts/hub_launcher.py"),
+                "stdio",
+                "--state-dir",
+                str(self.state),
+            ],
+            cwd=self.home,
+            input="".join(json.dumps(x) + "\n" for x in messages),
+            text=True,
+            encoding="utf-8",
+            capture_output=True,
+            check=True,
+            timeout=25,
+            env={k: v for k, v in os.environ.items() if not k.startswith("JOONGI_")}
+            | {"HOME": str(self.home), "USERPROFILE": str(self.home), "PYTHONUTF8": "1"},
+        )
+        return {row["id"]: row for row in map(json.loads, p.stdout.splitlines())}
+
+    def test_all_combinations_switch_update_uninstall_and_preserve_user_data(self):
+        options = [
+            option for size in (1, 2, 3) for option in itertools.combinations(COMPONENTS, size)
+        ]
+        for components in options + [("skills",)]:
+            with self.subTest(components=components):
+                args = ["--components", ",".join(components)]
+                if "skills" in components:
+                    args += ["--skill", "usual-korean"]
+                self.manage("install", *args)
+                self.manage("update")
+                manager = self.manager()
+                status = manager.status()
+                self.assertEqual(status["components"], list(components))
+                self.assertEqual(self.owner.read_text(), "retained")
+                config = self.config.read_text()
+                self.assertIn("[mcp_servers.other]", config)
+                self.assertEqual("joongi-hub" in config, components != ("skills",))
+                self.assertEqual(
+                    status["native_copies"].get("codex", []),
+                    ["usual-korean"] if "skills" in components else [],
+                )
+                self.assertEqual(
+                    status["bundled_source"],
+                    ["usual-korean"] if {"skills", "hub"} <= set(components) else [],
+                )
+                if "skills" not in components:
+                    self.assertFalse(list((manager.runtime / "skills").rglob("SKILL.md")))
+                if components == ("skills",):
+                    self.assertFalse(manager.hub_installed())
+                    continue
+                replies = self.stdio(
+                    manager,
+                    request(3, "tools/call", name="hub_workspace_capacity", arguments={}),
+                    request(4, "tools/call", name="hub_list_servers", arguments={}),
+                    request(
+                        5,
+                        "tools/call",
+                        name="hub_call",
+                        arguments={"name": "hub_workspace_capacity", "arguments": {}},
+                    ),
+                    request(6, "resources/list"),
+                )
+                tools = replies[2]["result"]["tools"]
+                names = {tool["name"] for tool in tools}
+                self.assertEqual("hub_workspace_capacity" in names, "runtime" in components)
+                self.assertEqual("hub_search" in names, "hub" in components)
+                self.assertEqual("result" in replies[3], "runtime" in components)
+                self.assertEqual("result" in replies[4], "hub" in components)
+                self.assertEqual("result" in replies[5], {"hub", "runtime"} <= set(components))
+                self.assertEqual("result" in replies[6], "hub" in components)
+                info = json.dumps([tools, replies[1]["result"]], ensure_ascii=False)
+                self.assertNotIn("engineering-playbook", info)
+                self.assertNotIn("building-procedural-3d", info)
+                if "hub" not in components:
+                    self.assertNotIn("hub_environment", info)
+                    self.assertNotIn("hub_secret", info)
+                    self.assertEqual(replies[1]["result"]["capabilities"], {"tools": {}})
+                if "runtime" not in components:
+                    self.assertNotIn("hub_workspace_", info)
+        self.manage("uninstall")
+        self.assertFalse(self.manager().runtime.exists())
+        self.assertEqual(self.owner.read_text(), "retained")
+        self.assertIn("[mcp_servers.other]", self.config.read_text())
+
+    def test_native_only_copy_does_not_change_an_empty_source_on_update(self):
+        for option in ("--hub-only", "--runtime-only"):
+            self.manage("install", option)
+            before = self.manager().status()
+            self.manage("install", "--skills-only", "--skill", "usual-korean")
+            self.manage("update")
+            after = self.manager().status()
+            self.assertEqual(after["components"], before["components"])
+            self.assertEqual(after["native_copies"]["codex"], ["usual-korean"])
+            self.assertEqual(after["bundled_source"], [])
+            self.manage("uninstall")
+
+    def test_skill_bootstrap_expands_from_full_checkout_and_supports_explicit_reset(self):
+        self.manage("install", "--skills-only", "--skill", "usual-korean")
+        subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(self.manager().runtime / "scripts/install_manager.py"),
+                "install",
+                "--components",
+                "skills,hub",
+                "--home",
+                str(self.home),
+                "--source",
+                str(ROOT),
+            ],
+            check=True,
+            capture_output=True,
+        )
+        self.assertEqual(self.manager().status()["bundled_source"], ["usual-korean"])
+        self.manage("install", "--reset-skill-selection", "--skill", "applying-design-systems")
+        status = self.manager().status()
+        self.assertEqual(status["native_copies"]["codex"], ["applying-design-systems"])
+        self.assertEqual(status["bundled_source"], ["applying-design-systems"])
+        self.assertFalse((self.home / ".agents/skills/usual-korean").exists())
+        local = self.home / ".agents/skills/applying-design-systems/SKILL.md"
+        local.write_text("locally edited")
+        self.manage("uninstall")
+        self.assertEqual(local.read_text(), "locally edited")
+        self.assertFalse(self.manager().status()["components"])
+
+    def test_dry_run_and_removed_registration(self):
+        dry = Installer(self.home, ROOT, dry_run=True)
+        dry.install(["codex"], components=["hub", "skills"], skill_names=["usual-korean"])
+        self.assertTrue(
+            any("Hub bundled search source: usual-korean" in line for line in dry.messages)
+        )
+        self.assertFalse(dry.runtime.exists())
+        self.manage("install", "--runtime-only")
+        manager = self.manager()
+        text = self.config.read_text()
+        self.config.write_text(text.replace(manager.manifest["configs"]["codex"]["block"], ""))
+        with self.assertRaisesRegex(InstallError, "registration"):
+            manager.install(["codex"], components=["hub"])
+        self.assertNotIn("joongi-hub", self.config.read_text())
+
+    def test_runtime_discovery_distinguishes_local_session_and_stateless_http(self):
+        with patch("joongi_hub.components.installed", return_value=("runtime",)):
+            hub = Hub(ROOT / "skills", self.state)
+            self.addCleanup(hub.close)
+            hub.projects.put({"id": "example", "root": str(self.home)})
+            scope = hub.scoped("example")
+            scope.workspace.configure(
+                scope.project,
+                {
+                    "presets": {
+                        "lint": {
+                            "kind": "job",
+                            "backend": "compose",
+                            "components": {"check": {"image": "test:v1"}},
+                        }
+                    }
+                },
+            )
+            local = scope.session_instructions()
+            self.assertIn("hub_open_settings", local)
+            self.assertIn("hub_workspace_submit", local)
+            context = {"http": True, "owner": "http-local", "version": "2026-07-28"}
+            for index, method in enumerate(("server/discover", "tools/list")):
+                result = scope.rpc(request(index, method), context)["result"]
+                self.assertNotIn(
+                    "skills", result["_meta"]["io.modelcontextprotocol/serverInfo"]["description"]
+                )
+                self.assertNotIn("hub_open_settings", str(result))
+                self.assertNotIn("hub_workspace_submit", str(result))
+            status = scope.workspace.status(scope.project)
+            status["presets"][0]["credential_delivery"] = True
+            with patch.object(scope.workspace, "status", return_value=status):
+                self.assertNotIn("hub_workspace_submit", scope.session_instructions())
+                for name in ("hub_workspace_configure", "hub_workspace_capacity"):
+                    result = json.loads(scope.invoke(name, {})["content"][0]["text"])
+                    self.assertEqual(result["requires_hub"], ["lint"])
+                    self.assertEqual(result["presets"], [])
+
+    def test_incomplete_or_obsolete_source_cannot_claim_a_focused_install(self):
+        self.manage("install", "--runtime-only")
+        old = self.home / "older"
+        (old / "skills").mkdir(parents=True)
+        with self.assertRaisesRegex(InstallError, "full checkout"):
+            Installer(self.home, old).install(components=["runtime"])
+        (old / "joongi_hub").mkdir()
+        (old / "joongi_hub/__main__.py").write_text("print('old')")
+        for components in (["hub"], ["runtime"], ["hub", "runtime"]):
+            with self.assertRaisesRegex(InstallError, "cannot select components"):
+                Installer(self.home, old).install(components=components)
+        self.assertEqual(self.manager().status()["components"], ["runtime"])
+
+    def test_native_overlay_uses_the_saved_verified_release(self):
+        self.manage("install", "--runtime-only")
+        cur = self.manager()
+        manifest = cur.manifest
+        manifest.update(download_base="https://example.invalid/trial", source=str(cur.runtime))
+        cur.manifest_path.write_text(json.dumps(manifest))
+        with (
+            patch(
+                "scripts.install_manager.__file__", str(cur.runtime / "scripts/install_manager.py")
+            ),
+            patch("scripts.install_manager.download_bundle", return_value=ROOT) as download,
+            redirect_stdout(io.StringIO()),
+        ):
+            self.assertEqual(
+                main(
+                    [
+                        "install",
+                        "--home",
+                        str(self.home),
+                        "--skills-only",
+                        "--skill",
+                        "usual-korean",
+                    ]
+                ),
+                0,
+            )
+        download.assert_called_once()
+        self.assertTrue((self.home / ".agents/skills/usual-korean/SKILL.md").exists())
+        self.assertEqual(self.manager().status()["components"], ["runtime"])
+
+    def test_custom_state_managed_registration_also_protects_active_runs(self):
+        from joongi_hub.workspace import Workspace
+
+        folder = self.home / "custom state"
+        manager = self.manager()
+        manager.connection = {"command": "example", "args": ["stdio", "--state-dir", str(folder)]}
+        manager.install(["codex"], components=["runtime"])
+        with Workspace(folder).db() as db:
+            db.execute(
+                "INSERT INTO jobs(id,profile,root,name,config,state,note,created) "
+                "VALUES ('a','p','/p','tests','{}','cleaning','cleanup',1)"
+            )
+        with self.assertRaisesRegex(InstallError, "cleanup"):
+            self.manager().install(components=["hub"])
+        with self.assertRaisesRegex(InstallError, "cleanup"):
+            self.manager().uninstall()
+
+    def test_edited_registration_blocks_switch_without_partial_removal(self):
+        self.manage("install", "--runtime-only")
+        original = self.config.read_text().replace("stdio", "modified-stdio")
+        self.config.write_text(original)
+        with self.assertRaises(InstallError):
+            self.manager().install(components=["skills"])
+        self.assertEqual(self.config.read_text(), original)
+        self.assertEqual(self.manager().status()["components"], ["runtime"])
+        self.assertFalse((self.home / ".agents/skills").exists())
+
+    def test_runtime_removal_waits_for_cleanup(self):
+        self.manage("install", "--runtime-only")
+        from joongi_hub.workspace import Workspace
+
+        workspace = Workspace(self.state)
+        with workspace.db() as db:
+            db.execute(
+                "INSERT INTO jobs(id,profile,root,name,config,state,note,created) "
+                "VALUES ('a','p','/p','tests','{}','cleaning','cleanup',1)"
+            )
+        for change in (["skills"], ["hub"]):
+            with self.assertRaisesRegex(InstallError, "cleanup"):
+                self.manager().install(components=change)
+        with self.assertRaisesRegex(InstallError, "cleanup"):
+            self.manager().uninstall()
+        self.assertEqual(self.manager().status()["components"], ["runtime"])
+
+    def test_empty_custom_and_disabled_guides_do_not_route_to_missing_skills(self):
+        personal = self.home / "guide"
+        (personal / "team").mkdir(parents=True)
+        (personal / "team/SKILL.md").write_text(
+            "---\nname: team\ndescription: team notes\n---\nLocal notes only.\n"
+        )
+        with patch("joongi_hub.components.installed", return_value=("hub",)):
+            hub = Hub(self.home / "empty", self.state)
+            self.addCleanup(hub.close)
+            self.assertFalse(hub.search("notes", kind="local_skill"))
+            self.assertNotIn("engineering-playbook", hub.session_instructions())
+            hub.configure_catalog({"sources": [{"id": "local", "path": str(personal)}]})
+            self.assertEqual(len(hub.search("notes", kind="local_skill")), 1)
+            self.assertNotIn("development-workflows", hub.session_instructions())
+            with self.assertRaises(RpcError):
+                hub.invoke("hub_workspace_capacity", {})
+        default = Hub(ROOT / "skills", self.home / "default")
+        self.addCleanup(default.close)
+        self.assertIn("engineering-playbook", default.session_instructions())
+        default.configure_catalog(
+            {
+                "disabled": {
+                    "skill": [
+                        "engineering-playbook",
+                        "development-workflows",
+                        "building-procedural-3d",
+                    ]
+                }
+            }
+        )
+        info = default.session_instructions() + str(default.tools())
+        for name in ("engineering-playbook", "development-workflows", "building-procedural-3d"):
+            self.assertNotIn(name, info)
+            self.assertNotIn(
+                name, [item["name"] for item in default.search(name, kind="local_skill")]
+            )

@@ -69,10 +69,22 @@ def stop(directory):
     raise RpcError(-32000, "Hub가 아직 종료 중입니다. 잠시 후 상태를 확인하세요.")
 
 
+def existing(directory, source_root=None):
+    from joongi_hub.components import installed
+
+    record = running(directory)
+    if record and tuple(record.get("components", ("skills", "hub", "runtime"))) != installed(
+        source_root
+    ):
+        raise RpcError(
+            -32000, "기존 HTTP Hub의 설치 구성이 다릅니다. joongi-hub restart로 다시 시작하세요."
+        )
+    return record
+
+
 def start(directory, skills_dir, port=None, source_root=None):
     directory = Path(directory)
-    record = running(directory)
-    if record:
+    if existing(directory, source_root):
         return status(directory)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     with CredentialLock(directory / "start.lock", timeout=10):
@@ -82,7 +94,7 @@ def start(directory, skills_dir, port=None, source_root=None):
 def _start(directory, skills_dir, port, source_root):
     child = None
     try:
-        if running(directory):
+        if existing(directory, source_root):
             return status(directory)
         port = (
             port if port is not None else urlsplit(ConnectionSettings(directory).get()["url"]).port

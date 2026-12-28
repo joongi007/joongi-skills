@@ -1,0 +1,519 @@
+"""Admission, recovery and scope contracts shared by Compose and single-node k3s."""
+
+import copy
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from joongi_hub import (
+    compose_objects,
+    kube_guard,
+    kube_resources,
+    workspace_imports,
+    workspace_settings,
+    worktrees,
+)
+from joongi_hub.errors import RpcError
+from joongi_hub.kube_objects import UnconfirmedOwnership
+from joongi_hub.service import Hub
+from joongi_hub.workspace import Workspace, entry, get_preset, tick
+from joongi_hub.workspace_runtime import checked_steps, compose_model, kubernetes_model
+from tests.test_workspace import Backend, sample
+
+
+def unit():
+    return {"image": "check@sha256:" + "a" * 64, "cpu_millicores": 250, "memory_mib": 256}
+
+
+def suite(backend=None):
+    return {
+        **(backend or {"backend": "compose"}),
+        "kind": "job",
+        "steps": ["db", "api", "test"],
+        "disk_mib": 128,
+        "components": {
+            "api": {**unit(), "port": 8080, "ready": ["ready-api"]},
+            "test": unit(),
+            "db": {**unit(), "port": 5432, "ready": ["ready-db"]},
+        },
+    }
+
+
+def new_worktrees(parent):
+    a = parent / "primary"
+    b = parent / "branch"
+    subprocess.run(["git", "init", "-q", str(a)], check=True)
+    (a / ".gitignore").write_text(".local/\n")
+    subprocess.run(["git", "-C", str(a), "add", ".gitignore"], check=True)
+    subprocess.run(
+        [
+            "git",
+            "-C",
+            str(a),
+            "-c",
+            "user.email=fixture@example.org",
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            "fixture",
+        ],
+        check=True,
+    )
+    subprocess.run(["git", "-C", str(a), "worktree", "add", "-q", "--detach", str(b)], check=True)
+    return a, b
+
+
+class WorkloadTests(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.root = Path(root.name).resolve()
+        self.hub = Hub(self.root / "skills", self.root / "state")
+        self.addCleanup(self.hub.close)
+        self.ws = self.hub.workspace
+        self.backend = Backend()
+
+    def project(self, name, folder=None):
+        folder = folder or self.root / name
+        folder.mkdir(exist_ok=True)
+        project = self.hub.projects.put({"id": name, "root": str(folder)})
+        service = {"backend": "compose", "kind": "service", "components": {"app": unit()}}
+        self.ws.configure(
+            project,
+            {
+                "presets": {
+                    "api": service,
+                    "db": service,
+                    "check": {**service, "kind": "job"},
+                    "suite": suite(),
+                }
+            },
+        )
+        return project
+
+    def submit(self, project, request="test-1"):
+        preset = next(p for p in self.ws.status(project)["presets"] if p["name"] == "suite")
+        return self.ws.submit(project, "suite", revision=preset["revision"], request_id=request)
+
+    def run_ticks(self, count=3):
+        for _ in range(count):
+            tick(self.ws, self.backend, sample())
+
+    def test_api_db_leave_room_for_small_quick_test(self):
+        p = self.project("one")
+        for name in ("api", "db"):
+            self.ws.submit(p, name)
+        self.run_ticks()
+        first = self.ws.submit(p, "check")
+        second = self.ws.submit(p, "check")
+        self.run_ticks()
+        self.assertTrue(self.ws.status(p, first["id"])["quick_slot"])
+        self.assertEqual(self.ws.status(p, second["id"])["note"], "concurrency_limit")
+        self.backend.states[first["id"]] = "succeeded"
+        self.run_ticks(5)
+        self.assertEqual(self.ws.status(p, second["id"])["state"], "running")
+        self.assertEqual(len(self.backend.states), 3)
+
+    def test_four_live_services_and_four_checks_share_one_extra_slot(self):
+        projects = [self.project("p" + str(i)) for i in range(4)]
+        services = [self.ws.submit(p, "api") for p in projects]
+        self.run_ticks(4)
+        checks = [self.ws.submit(p, "check") for p in projects]
+        for _ in range(20):
+            self.run_ticks(1)
+            active = [j["id"] for j in checks if j["id"] in self.backend.states]
+            self.assertLessEqual(len(active), 1)
+            for identity in active:
+                self.backend.states[identity] = "succeeded"
+        self.assertEqual(set(self.backend.states), {j["id"] for j in services})
+        self.assertEqual(len(self.backend.started), 8)
+        self.assertEqual({self.ws.status(None, j["id"])["state"] for j in checks}, {"succeeded"})
+
+    def test_no_extra_slot_when_owner_sets_hard_limits_or_cpu_is_full(self):
+        p = self.project("one")
+        self.ws.apply_policy({"parallel": 1, "per_project": 1})
+        self.ws.submit(p, "api")
+        self.run_ticks()
+        job = self.ws.submit(p, "check")
+        self.run_ticks()
+        self.assertEqual(self.ws.status(p, job["id"])["note"], "concurrency_limit")
+        self.ws.apply_policy({"parallel": 1, "quick_slot": True, "cpu_millicores": 300})
+        self.run_ticks()
+        self.assertEqual(self.ws.status(p, job["id"])["note"], "cpu_millicores_budget")
+        with self.assertRaisesRegex(RpcError, "cpu_millicores 750 > 300"):
+            self.submit(p)
+
+    def test_two_checkouts_retries_and_cleanup_use_one_host_budget(self):
+        roots = new_worktrees(self.root)
+        a, b = (self.project(name, path) for name, path in zip(("a", "b"), roots, strict=True))
+        self.ws.apply_policy({"memory_mib": 1024})
+        first = self.submit(a)
+        self.assertEqual(first["id"], self.submit(a)["id"])
+        second = self.submit(b)
+        self.assertNotEqual(first["id"], second["id"])
+        self.assertEqual(first["allocation"]["memory_mib"], 768)
+        self.run_ticks()
+        self.assertEqual(self.ws.status(b, second["id"])["note"], "memory_mib_budget")
+        self.backend.states[first["id"]] = "succeeded"
+        self.backend.unavailable = True
+        self.ws = Workspace(self.hub.state_dir)
+        self.run_ticks()
+        blocked = self.ws.status(a, first["id"])
+        self.assertEqual((blocked["state"], blocked["note"]), ("cleaning", "cleanup_retry"))
+        self.assertEqual(self.backend.started, [first["id"]])
+        self.backend.unavailable = False
+        self.run_ticks()
+        self.assertEqual(self.ws.status(a, first["id"])["state"], "succeeded")
+        self.assertEqual(self.submit(a)["id"], first["id"])
+        self.assertEqual(self.backend.started, [first["id"], second["id"]])
+        self.ws.stop(b, second["id"])
+        self.run_ticks()
+        self.assertFalse(self.backend.states)
+
+    def test_wrong_checkout_does_not_reuse_a_service_or_project_identity(self):
+        a, b = new_worktrees(self.root)
+        project = self.project("app", a)
+        with self.assertRaisesRegex(RpcError, "worktree"):
+            self.ws.submit(project, "api", worktree=str(b))
+        with self.assertRaisesRegex(RpcError, "worktree"):
+            worktrees.ensure_scope(project, cwd=b)
+        args = [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            "import sys;sys.path.insert(0,sys.argv.pop(1));from joongi_hub.__main__ "
+            "import main;raise SystemExit(main())",
+            str(Path(__file__).resolve().parents[1]),
+            "stdio",
+            "--state-dir",
+            str(self.hub.state_dir),
+            "--profile",
+            "app",
+        ]
+        result = subprocess.run(
+            args,
+            cwd=b,
+            capture_output=True,
+            env=os.environ | {"PYTHONUTF8": "1"},
+            input=b"",
+            timeout=15,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(b"worktree", result.stderr)
+        self.assertEqual(self.ws.status(project)["jobs"], [])
+        job = self.ws.submit(project, "check")
+        prefix = args[: args.index("stdio")] + ["workspace", "--state-dir", str(self.hub.state_dir)]
+        for command in (["stop", job["id"]], ["configure", "app", str(self.root / "ignored.json")]):
+            result = subprocess.run(
+                [*prefix, *command],
+                cwd=b,
+                capture_output=True,
+                env=os.environ | {"PYTHONUTF8": "1"},
+                timeout=15,
+            )
+            self.assertIn(b"worktree", result.stderr, result.stderr)
+        self.assertEqual(self.ws.status(project, job["id"])["state"], "queued")
+        a.rename(self.root / "old")
+        a.mkdir()
+        with self.assertRaisesRegex(RpcError, "worktree"):
+            self.ws.submit(project, "api")
+
+    def test_compose_and_k3s_compete_in_same_queue(self):
+        a, b = self.project("a"), self.project("b")
+        self.ws.apply_policy({"memory_mib": 1024})
+        kube = {
+            "backend": "k3s",
+            "namespace": "joongi-test",
+            "context": "test",
+            "kubeconfig": str(self.root / "config"),
+        }
+        with patch("joongi_hub.workspace.kube_credentials", return_value=("digest", {})):
+            self.ws.configure(b, {"presets": {"suite": suite(kube)}})
+        first, other = self.submit(a), self.submit(b)
+        self.run_ticks()
+        self.assertEqual(self.ws.status(b, other["id"])["note"], "memory_mib_budget")
+        self.ws.stop(a, first["id"])
+        self.run_ticks(4)
+        self.assertEqual(self.ws.status(b, other["id"])["state"], "running")
+
+    def test_step_contract_and_rendered_models(self):
+        spec = suite()
+        for diff in (
+            {"steps": ["api", "test", "test"]},
+            {"steps": []},
+            {"network": "default"},
+            {"kind": "service"},
+            {"gpu": True},
+            {"keep_running": True},
+        ):
+            with self.subTest(diff=diff), self.assertRaises(RpcError):
+                get_preset({**spec, **diff}, self.root)
+        for change in ({"ready": []}, {"ready": "bad"}, {"data": "/data"}, {"host_port": "auto"}):
+            bad = copy.deepcopy(spec)
+            bad["components"]["db"].update(change)
+            with self.assertRaises(RpcError):
+                get_preset(bad, self.root)
+        project = self.project("one")
+        job = self.submit(project)
+        with self.ws.db(write=False) as db:
+            work = entry(self.ws.find(db, project, job["id"]))
+        model = compose_model(work)
+        self.assertTrue(model["networks"]["default"]["internal"])
+        self.assertEqual(model["services"]["db"]["healthcheck"]["test"], ["CMD", "ready-db"])
+        self.assertFalse(model["volumes"])
+        work["preset"].update(backend="k3s", namespace="joongi-run")
+        objects = kubernetes_model(work)["items"]
+        self.assertEqual([obj["kind"] for obj in objects], ["Job"])
+        pod = objects[0]["spec"]["template"]["spec"]
+        self.assertEqual([c["name"] for c in pod["initContainers"]], ["db", "api"])
+        self.assertEqual(pod["containers"][0]["name"], "test")
+        self.assertTrue(all("emptyDir" in v for v in pod["volumes"]))
+        self.assertTrue(checked_steps(work, objects[0]))
+        for group in ("containers", "initContainers"):
+            unit0 = pod[group][0]
+            for key in ("requests", "limits"):
+                values = unit0["resources"][key]
+                with patch.dict(values, {"cpu": "0.25", "memory": "262144Ki"}):
+                    self.assertTrue(checked_steps(work, objects[0]))
+                with patch.dict(values, {"cpu": "4"}):
+                    self.assertFalse(checked_steps(work, objects[0]))
+                with patch.dict(values, {"memory": "2Gi"}):
+                    self.assertFalse(checked_steps(work, objects[0]))
+            with patch.dict(unit0, {"imagePullPolicy": "Always"}):
+                self.assertFalse(checked_steps(work, objects[0]))
+        pod["initContainers"][0]["image"] = "other"
+        self.assertFalse(checked_steps(work, objects[0]))
+        guard = kube_guard.resources("joongi-run", "a" * 24, steps=True)
+        self.assertIn("startupProbe", json.dumps(guard))
+        self.assertEqual(
+            kube_guard.approved(guard["items"][0]["metadata"], "joongi-run", "a" * 24),
+            guard["items"],
+        )
+
+    def test_preview_shows_omitted_fields_without_values(self):
+        project = self.project("one")
+        file = Path(project["root"]) / "compose.yaml"
+        excluded = ["depends_on", "healthcheck", "networks", "ports"]
+        file.write_text(
+            json.dumps(
+                {
+                    "services": {
+                        "app": {"image": "demo:v1", **dict.fromkeys(excluded, "private-value")}
+                    }
+                }
+            )
+        )
+        result = workspace_imports.preview(project, {"format": "compose", "path": "compose.yaml"})
+        self.assertEqual(result["excluded_by_service"], {"review-1": {"app": excluded}})
+        self.assertNotIn("private-value", str(result))
+        self.assertFalse(result["saved"])
+
+    def test_recovered_objects_are_pinned_before_cleanup_attempt(self):
+        from joongi_hub.workspace_runtime import Runtime
+
+        p = self.project("one")
+        j = self.ws.submit(p, "api")
+        self.run_ticks()
+        self.ws.stop(p, j["id"])
+        with self.ws.db() as db:
+            self.ws.save(db, "kuids:" + j["id"], {"intent": "X"})
+        touched = []
+
+        def command(args, payload):
+            if "ls" in args:
+                return (
+                    ("f" * 64 + "|default|" if "network" in args else seen * 64 + "|app|")
+                    + j["id"]
+                    + "|X"
+                )
+            touched.append(args)
+            raise OSError("interrupted")
+
+        seen = "a"
+        tick(self.ws, Runtime(command), sample())
+        with self.ws.db() as db:
+            pinned = self.ws.setting(db, "kuids:" + j["id"])
+            self.assertEqual(pinned["container/app"], "a" * 64)
+            self.assertEqual(pinned["network/default"], "f" * 64)
+        seen = "b"
+        tick(self.ws, Runtime(command), sample())
+        self.assertEqual(len(touched), 1)
+        self.assertEqual(self.ws.status(p, j["id"])["note"], "resource_ownership_unconfirmed")
+        with self.ws.db(write=False) as db:
+            work = entry(self.ws.find(db, p, j["id"]))
+        work["resource_ids"] = pinned
+        with self.assertRaises(UnconfirmedOwnership):
+            Runtime(command).state(work)
+
+    def test_owner_patch_sets_hard_limits_and_duplicate_reservations_do_not_restart(self):
+        p = self.project("one")
+        revision = workspace_settings.owner(self.ws, None)["revision"]
+        workspace_settings.owner(
+            self.ws,
+            None,
+            {
+                "revision": revision,
+                "decision": "save",
+                "change": {"policy": {"parallel": 1, "per_project": 1}},
+            },
+        )
+        first = self.ws.submit(p, "api", request_id="A")
+        self.run_ticks()
+        reused = self.ws.submit(p, "api", "keep existing", request_id="B")
+        self.assertEqual(first["id"], reused["id"])
+        check = self.ws.submit(p, "check")
+        self.run_ticks()
+        self.assertEqual(self.ws.status(p, check["id"])["note"], "concurrency_limit")
+        self.assertEqual(self.ws.stop(p, check["id"])["note"], "")
+        self.ws.stop(p, first["id"])
+        self.run_ticks()
+        replay = self.ws.submit(p, "api", "keep existing", request_id="B")
+        self.assertEqual((replay["id"], replay["state"]), (first["id"], "stopped"))
+        with self.assertRaises(RpcError):
+            self.ws.submit(p, "api", request_id="B")
+        with self.assertRaises(RpcError):
+            self.ws.submit(p, "db", "keep existing", request_id="B")
+
+    def test_temporary_cluster_pressure_allows_other_work_while_waiting(self):
+        p = self.project("one")
+        kube = {
+            "backend": "k3s",
+            "namespace": "joongi-test",
+            "context": "test",
+            "kubeconfig": str(self.root / "config"),
+        }
+        with patch("joongi_hub.workspace.kube_credentials", return_value=("digest", {})):
+            self.ws.configure(p, {"presets": {"suite": suite(kube)}})
+        j = self.submit(p)
+        with patch.object(
+            self.backend, "start", side_effect=kube_resources.AdmissionError("namespace_quota")
+        ) as start:
+            self.run_ticks(2)
+            self.assertEqual(start.call_count, 1)
+        self.assertEqual(self.ws.status(p, j["id"])["state"], "queued")
+        other = self.project("two")
+        second = self.ws.submit(other, "api")
+        self.run_ticks()
+        self.assertEqual(self.ws.status(other, second["id"])["state"], "running")
+        with self.ws.db() as db:
+            self.ws.save(db, "retry:" + j["id"], 0)
+        self.run_ticks()
+        self.assertEqual(self.ws.status(p, j["id"])["state"], "running")
+
+    def test_shared_services_follow_the_original_checkout(self):
+        a, b = new_worktrees(self.root)
+        source, consumer = self.project("src", a), self.project("dst", b)
+        self.ws.apply_policy({"infrastructure": True, "routing": True})
+        self.ws.configure(
+            source,
+            {
+                "presets": {
+                    "app": {
+                        "backend": "compose",
+                        "kind": "service",
+                        "share_with": ["dst"],
+                        "components": {"web": {**unit(), "port": 8080, "host_port": 19080}},
+                    }
+                }
+            },
+        )
+        self.ws.lease(consumer, "src/app", "acquire")
+        self.run_ticks()
+        self.assertTrue(self.ws.shared(consumer)[0]["endpoints"])
+        b.rename(self.root / "former")
+        b.mkdir()
+        self.assertEqual(self.ws.shared(consumer), [])
+        with self.assertRaises(RpcError):
+            self.ws.lease(consumer, "src/app", "acquire")
+        self.assertEqual(self.ws.lease(consumer, "src/app", "release")["state"], "released")
+        self.run_ticks()
+        self.assertFalse(self.backend.states)
+
+    def test_deferred_script_survives_admission_retry(self):
+        from tests.test_workspace_live import PY
+
+        project = self.project("api")
+        spec = {
+            "backend": "k3s",
+            "namespace": "joongi-test",
+            "context": "test",
+            "kubeconfig": str(self.root / "config"),
+            "script_language": "python",
+            "kind": "job",
+            "components": {"check": {"image": PY}},
+        }
+        with patch("joongi_hub.workspace.kube_credentials", return_value=("digest", {})):
+            self.ws.configure(project, {"presets": {"script": spec}})
+        revision = self.ws.status(project)["presets"][0]["revision"]
+        job = self.ws.submit(
+            project, "script", script="assert 5 > 4", request_id="S", revision=revision, actor="cli"
+        )
+        with patch.object(
+            self.backend, "start", side_effect=kube_resources.AdmissionError("node_capacity")
+        ):
+            self.run_ticks(1)
+        self.ws = Workspace(self.hub.state_dir)
+        with self.ws.db() as db:
+            self.ws.save(db, "retry:" + job["id"], 0)
+        taken = []
+
+        def launch(entry, secrets):
+            taken.append(secrets())
+            self.backend.states[entry["id"]] = "running"
+
+        with patch.object(self.backend, "start", side_effect=launch):
+            self.run_ticks(2)
+        self.assertEqual(len(taken), 1)
+        self.assertIn("assert 5 > 4", str(taken[0]))
+        self.assertEqual(
+            self.ws.submit(
+                project,
+                "script",
+                script="assert 5 > 4",
+                request_id="S",
+                revision=revision,
+                actor="cli",
+            )["id"],
+            job["id"],
+        )
+
+    def test_runtime_does_not_accept_null_receipts(self):
+        p = self.project("one")
+        self.ws.with_hub = False
+        revision = next(x["revision"] for x in self.ws.status(p)["presets"] if x["name"] == "check")
+        for rev, req in ((None, None), (None, "a"), (revision, None)):
+            with self.assertRaises(RpcError):
+                self.ws.invoke(
+                    p,
+                    "hub_workspace_submit",
+                    {"preset": "check", "request_id": req, "revision": rev},
+                )
+        self.assertEqual(self.ws.status(p)["jobs"], [])
+
+    def test_changed_docker_identity_never_removed(self):
+        p = self.project("one")
+        j = self.submit(p)
+        with self.ws.db(write=False) as db:
+            work = entry(self.ws.find(db, p, j["id"]))
+        work["resource_ids"] = {"intent": "X", "container/db": "a" * 64}
+        calls = []
+
+        def command(args, payload):
+            calls.append(args)
+            return "b" * 64 + "|db|" + j["id"] + "|X"
+
+        from joongi_hub.workspace_runtime import Runtime
+
+        with self.assertRaises(UnconfirmedOwnership):
+            compose_objects.stop(Runtime(command), work)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("ls", calls[0])

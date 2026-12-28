@@ -14,6 +14,7 @@ from pathlib import Path
 
 from joongi_hub import (
     __version__,
+    components,
     environment,
     execution,
     owner_reviews,
@@ -120,24 +121,38 @@ TOOL_SEARCH_ALIASES = {
     "hub_auth_poll": ("로그인 결과 확인",),
 }
 
+WORKSPACE_NAMES = frozenset((*WORKSPACE_TOOLS, *workspace_modules.TOOLS, workspace_settings.TOOL))
+RUNTIME_GUIDE = (
+    "Local Compose/k3s. For capacity, running apps, DBs, ports or monitoring call "
+    "hub_workspace_capacity({}) once. Never run shell commands or request keys. "
+    "Review settings via hub_workspace_configure. "
+    "A proposal is pending until accepted. Do not repeat it. "
+)
+RUNTIME_RUN = (
+    "Start one approved preset with hub_workspace_submit(preset,revision,request_id). "
+    "Use revision from capacity and a fresh ASCII request_id. "
+    "Reuse it only for an identical retry. "
+    "Use hub_workspace_status(id) to follow a queued job through cleanup. "
+    "To stop use hub_workspace_stop(id). Keep shared services and retained data."
+)
 ROUTES = (
     '저장된 키로 HTTPS·S3 접근 확인 → hub_secret(action="request",alias,kind) 한 번. '
     '프로젝트에서 공용 키를 쓰면 scope="global" 추가. Skip list, setup and bindings. '
     "Only when approved, pass returned use arguments unchanged. Stop on pending or denial.\n"
-    "격리 앱 반복 허용·승인 ID 없음 → hub_workspace_capacity({}) 다음 hub_workspace_submit. "
-    "Skip status and permit for a session grant.\n"
-    "실제 격리 앱 승인 ID가 주어진 경우만 → hub_environment(action=status,request_id)부터 호출. "
-    "Never quote the ID. No capacity check before approval status.\n"
-    "공유 DB 임대는 hub_workspace_capacity({}) → "
-    "hub_infra_lease(action=acquire,service,revision)만 직접 호출.\n"
-    "등록된 개발 환경·Compose/k3s 검사·포트는 로컬 실행 작업입니다. "
-    "For registered dev environments and jobs without receipts, skip search and server lists. "
-    "call hub_workspace_capacity({}) directly once. Only to start, then "
-    "hub_workspace_submit(preset,revision,request_id). Follow returned approval instructions.\n"
     "키 등록 여부·프로젝트 키 입력 (key inventory or registration): hub_secret only, "
     "even for a project variable. Skip environment inspection.\n"
     "승인한 호스트 실행 (host launch with approval ID): only hub_environment(action=run, "
     "preset,request_id) once. No capacity check. Use hub_environment for saved commands and .env.\n"
+)
+WORKSPACE_ROUTES = (
+    "실제 격리 앱 승인 ID가 주어진 경우만 → hub_environment(action=status,request_id)부터 호출. "
+    "Never quote the ID. No capacity check before approval status.\n"
+    "격리 앱 반복 허용·승인 ID 없음 → hub_workspace_capacity({}) 다음 hub_workspace_submit. "
+    "Skip status and permit for a session grant.\n"
+    "등록된 환경·DB·API 통합 테스트와 포트는 검색 없이 hub_workspace_capacity부터. "
+    "For registered dev environments and jobs without receipts, skip search and server lists. "
+    "call hub_workspace_capacity({}) directly once. Only to start, then "
+    "hub_workspace_submit(preset,revision,request_id). Follow returned approval instructions.\n"
 )
 SETUP_ROUTE = (
     "새 폴더 등록·첫 실행·첫 실행 비용 (new projects): use only hub_project_setup. "
@@ -147,6 +162,35 @@ COMPACT_ROUTE = (
     '새 폴더 등록·첫 실행·첫 실행 비용에만 use only hub_call(name="hub_project_setup", '
     "arguments={...}). Setup actions: propose, status or stop. No capacity check. "
     "Never call hub_project_setup directly or nest hub_call.\n"
+)
+SKILL_INSTALL_HINT = (
+    'Install in CURRENT scope: hub_skills_plan(agents=["codex"],names=[requested skill]) '
+    "then hub_skills_apply(plan_id) once. Only names and agents. No root, path or profile. "
+)
+COMPACT_GUIDE = (
+    'Setup: propose once with root and intent="run" for first launch (even with cost), '
+    '"register" for registration alone, "preview" for inspection. Never repeat propose. '
+    'If given, use bindings={VAR:"hub://global/alias/key"} and estimate={currency,per_call,calls}. '
+    "Use next_call once. Check status with the original request_id. Never quote approval IDs. "
+    "Use hub_update for Hub updates. No shell. "
+    "For key inventory: hub_secret(action=list) once without alias. For app input: "
+    "hub_secret(action=request,alias,kind,mode=project,env). "
+    "Do not ask for plaintext. For saved app commands or .env use hub_environment. "
+    "Unknown hidden action? hub_search(kind='tool', query=exact name, detail='full'), "
+    "then hub_call(name,arguments). "
+    "For guides, docs or notes search with kind=local_skill then hub_read_skill(name,path). "
+    "Notes does not imply Notion. Ask before editing agent instructions or contacting "
+    "an unspecified provider. For external tools use hub_connect, hub_search, "
+    "hub_get_item for schema, then hub_call. Never self-approve. "
+    "For pending tools check hub_approval_status. On denial stop. Never replay tasks. "
+)
+COMPACT_WORKSPACE = (
+    "For capacity, services, DBs and ports call hub_workspace_capacity({}) first. "
+    "Use active for URLs. For a single run including steps, use the preset revision and "
+    "a new ASCII request_id. Reuse both only for identical retries. "
+    "When given a specific approval ID use permit. Report pending, do not resubmit. "
+    "For monitoring distinguish total containers from JVM heap. "
+    "Propose only requested modules via hub_module_propose after consent. "
 )
 HUB_INSTRUCTIONS = (
     "Only for 프로젝트 등록·첫 실행·비용 확인: action=propose "
@@ -176,8 +220,6 @@ HUB_INSTRUCTIONS = (
     "Never add lifetime or auto-receive. No vault export. "
     "Named project credential registration: hub_secret only, mode=project, env maps "
     "variable to field. "
-    'Install in CURRENT scope: hub_skills_plan(agents=["codex"],names=[requested skill]) '
-    "then hub_skills_apply(plan_id) once. Only names and agents. No root, path or profile. "
     "For app ENV only use bindings {VAR:'hub://global/alias/key'}. "
     "Only if asked, ?fallback=dotenv uses .env when the alias was absent at approval. "
     "Reapprove key changes. dotenv-live rereads .env. Local code and children can read "
@@ -185,30 +227,35 @@ HUB_INSTRUCTIONS = (
     "hub_environment only: inspect once for names. For owner input prepare once, wait at "
     "pending. Approval status uses request_id. Host run uses preset plus request_id. "
     "Only run on explicit launch. "
-    "Host launches always need approval. For unattended work use an approved workspace "
-    "or a scoped check. Never hand plaintext to the agent for app use. "
+    "Host launches always need approval. Never hand plaintext to the agent for app use. "
     "After run use preset for process status/stop, plus control if returned. "
     "For MCP provider login use hub_auth_start. "
     "For 'check my Hub', docs or notes, search local skills first (kind=local_skill). "
-    "For docs vs notes, use hub_read_skill(name='engineering-playbook', "
-    "path='references/documentation-testing.md') when available. "
     "Notes does not imply Notion. Docs, issues, schedules, mail, files, design, "
     "graphs and tabs are topics, not permission to use any provider. "
     "Use hub_list_servers only for MCP server registration. "
     "For external data use the source specified by the user or clear context. "
     "If the source is ambiguous, ask before connecting, "
     "requesting approval or sending project terms to external services. "
-    "When asked what Hub can measure or enable, call hub_workspace_capacity before answering. "
     "For tool recommendations, guides, and project workflows, start "
-    "with hub_search. For CPU or memory limits call hub_workspace_capacity with {}. "
+    "with hub_search. "
     "Before recommending a tool or citing a source, read the relevant reference "
     "with hub_read_skill(name, path) and use its original URL. "
     "Use hub_connect(server,url,auth) only to register a new HTTPS MCP. "
     "Use hub_connect(server) when a server is needed, "
     "hub_get_item for its tool schema, and hub_call to run the tool. "
-    "For video or subtitles search media and read "
-    "development-workflows/references/toolkits-media.md. For session "
-    "handoff and design decisions search development-workflows. "
+    "Ask before changing project instructions. Open hub_open_settings "
+    "on local stdio only, when requested. "
+    "Hub handles approvals in the client or local UI. Never self-approve or request raw keys. "
+    "On denial stop. On hold finish independent work. For skills and registrations, "
+    "check hub_approval_status without resubmitting. "
+    "For external tools with approval_id, check hub_approval_status. Retry a synchronous "
+    "call only once approved. Poll tasks/get with the original taskId. Never resubmit it. "
+    "If tasks/update requires consent, retry only that same update after approval. "
+    "Wait for upstream results before making dependent calls."
+)
+WORKSPACE_GUIDE = (
+    "For CPU or memory limits or what Hub can measure, call hub_workspace_capacity with {}. "
     "For local ports, shared databases or resource monitoring, check hub_workspace_capacity first. "
     "Compose telemetry measures aggregate containers, not JVM heap or "
     "individual processes. Disabled modules are available by opt-in. "
@@ -218,14 +265,6 @@ HUB_INSTRUCTIONS = (
     "Only after consent use hub_module_propose and wait for owner review. "
     "Do not infer Hub permissions from a client auto mode. "
     "Propose workspace setup with hub_workspace_configure. Only the user can apply it. "
-    "Ask before changing project instructions. Open hub_open_settings when requested. "
-    "Hub handles approvals in the client or local UI. Never self-approve or request raw keys. "
-    "On denial stop. On hold finish independent work. For skills and registrations, "
-    "check hub_approval_status without resubmitting. "
-    "For external tools with approval_id, check hub_approval_status. Retry a synchronous "
-    "call only once approved. Poll tasks/get with the original taskId. Never resubmit it. "
-    "If tasks/update requires consent, retry only that same update after approval. "
-    "Wait for upstream results before making dependent calls."
 )
 WORKSPACE_INSTRUCTIONS = (
     "격리 앱(Compose/k3s) 실행 순서 · Isolated jobs:\n"
@@ -373,6 +412,9 @@ class Hub:
         state_dir = Path(state_dir).expanduser().resolve()
         self.state_dir = state_dir
         self.root_hub = root_hub or self
+        self.components = root_hub.components if root_hub else components.installed()
+        self.has_hub = "hub" in self.components
+        self.has_runtime = "runtime" in self.components
         self.project = project
         self.registration = registration
         self.profile_id = project["id"] if project else "global"
@@ -461,6 +503,8 @@ class Hub:
             self.health.pop(server_id, None)
 
     def registered(self):
+        if not self.has_hub:
+            return []
         configs = self.registry.list()
         active = {item["id"]: item for item in configs if item.get("enabled", True)}
         with self.lock:
@@ -842,13 +886,14 @@ class Hub:
         return {
             "version": __version__,
             "storage": describe(self.state_dir, len(servers)),
-            "auth_cleanup_pending": self.auth.cleanup(),
+            "components": list(self.components),
+            "auth_cleanup_pending": self.auth.cleanup() if self.has_hub else [],
             "profile": self.profile_id,
             "project": self.project,
-            "skills": self.skills.list(),
+            "skills": self.skills.list() if self.has_hub else [],
             "servers": servers,
-            "tasks": self.management_tasks(),
-            "workspace_runs": self.workspace.status(self.project),
+            "tasks": self.management_tasks() if self.has_hub else [],
+            "workspace_runs": self.workspace.status(self.project) if self.has_runtime else None,
             "compatibility": self.compatibility(),
         }
 
@@ -921,55 +966,134 @@ class Hub:
                 return
 
     def scoped_tools(self):
+        if self.has_hub:
+            yield from self.hub_tools()
+            if self.context_shares.received(self.project):
+                aliases = (
+                    "shared project wiki context search 프로젝트 연동 공유 위키 문맥 검색",
+                    "shared project wiki context read 공유 위키 문서 읽기",
+                )
+                yield from zip(context_tools(), aliases, strict=True)
+        if self.has_runtime:
+            yield from self.runtime_tools()
+
+    def hub_tools(self):
         yield (
-            project_setup.descriptor(),
+            project_setup.descriptor(with_runtime=self.has_runtime),
             "프로젝트 등록 첫 실행 개발 서버 실행 명령 비용 승인 project setup",
         )
         yield updates.descriptor(), "자체 버전 최신 upgrade release"
         yield (
-            environment.descriptor(),
+            environment.descriptor(with_runtime=self.has_runtime),
             "dotenv .env local environment variables 환경변수 개발 환경 준비",
         )
         yield (
             secret_manager.descriptor(),
             "secret manager api key access key password 액세스 키 비밀번호 공용 키 HTTPS 접근 확인",
         )
-        yield from workspace_modules.catalog(self.workspace, self.project)
+
+    def runtime_tools(self):
+        yield from workspace_modules.catalog(self.workspace, self.project, with_hub=self.has_hub)
         yield (
             workspace_settings.descriptor(self.project),
             "workspace configure 실행 구성 등록 자원 한도 정책 일시 중지",
         )
 
         if self.workspace.enabled(self.project):
+            can_submit = self.has_hub or bool(
+                workspace_settings.request(self.workspace, self.project, {})["presets"]
+            )
             aliases = (
                 "workspace capacity 자원 예산 작업 상태",
                 "workspace start development test 환경 시작 테스트 실행",
                 "workspace stop cancel 환경 중지 작업 취소",
                 "workspace volume storage disk 프로젝트 볼륨 디스크 용량",
             )
-            yield from zip(descriptors(), aliases, strict=True)
+            for index, pair in enumerate(
+                zip(descriptors(with_hub=self.has_hub), aliases, strict=True)
+            ):
+                if index != 1 or can_submit:
+                    yield pair
         elif self.workspace.has_volume_directory(self.project):
             yield list(descriptors())[3], "workspace volume storage disk 프로젝트 볼륨 디스크 용량"
-        if self.context_shares.received(self.project):
-            aliases = (
-                "shared project wiki context search 프로젝트 연동 공유 위키 문맥 검색",
-                "shared project wiki context read 공유 위키 문서 읽기",
-            )
-            yield from zip(context_tools(), aliases, strict=True)
 
-    def session_instructions(self):
+    def supports_skill_install(self):
+        return self.has_hub and (
+            "skills" in self.components or self.skill_manager.has_source_or_installation()
+        )
+
+    def guide_routes(self):
+        files = {item["name"]: item["files"] for item in self.skills.list()}
+        routes = ""
+        if "references/documentation-testing.md" in files.get("engineering-playbook", ()):
+            routes += (
+                "For docs vs notes read engineering-playbook with "
+                "hub_read_skill(path='references/documentation-testing.md'). "
+            )
+        if "references/toolkits-media.md" in files.get("development-workflows", ()):
+            routes += (
+                "For video or subtitles search media and read "
+                "development-workflows/references/toolkits-media.md. "
+            )
+        if "development-workflows" in files:
+            routes += "For design decisions or session handoff search development-workflows. "
+        return routes
+
+    def server_info(self):
+        if self.has_hub and self.has_runtime:
+            return INFO
+        return {
+            **INFO,
+            "description": (
+                "Local skill catalog and MCP connections."
+                if self.has_hub
+                else "Local development jobs, services and resource scheduling."
+            ),
+        }
+
+    def session_instructions(self, context=None):
+        context = context or {}
+        remote = context.get("http")
+        readonly = context.get("owner") == "http-local"
+        actions = {tool["name"] for tool, _ in self.runtime_tools()} if self.has_runtime else set()
+        can_start = not readonly and WORKSPACE_TOOLS[1] in actions
+        lease = (
+            "공유 DB 임대는 hub_workspace_capacity({}) → "
+            "hub_infra_lease(action=acquire,service,revision)만 직접 호출.\n"
+            if not readonly and workspace_modules.LEASE in actions
+            else ""
+        )
+        connection = (
+            execution.connection_required()["instructions"]
+            if readonly and self.has_runtime and self.project
+            else ""
+        )
+        if not self.has_hub:
+            panel = (
+                "New folder? Ask the owner to register it in the "
+                "local dashboard and reconnect in its profile. "
+                if remote
+                else "New folder? Use hub_open_settings(view='projects') "
+                "then reconnect in its profile. "
+            )
+            return RUNTIME_GUIDE + panel + lease + (RUNTIME_RUN if can_start else connection)
         compact = self.catalog_preferences.get()["exposure"] == "compact"
         instructions = (
             (COMPACT_ROUTE if compact else SETUP_ROUTE)
+            + (WORKSPACE_ROUTES if can_start else connection)
             + ROUTES
+            + lease
             + (
                 "Use listed tools directly. For hidden tools such as hub_secret "
                 "and hub_environment call hub_call(name,arguments) with known inputs. "
                 if compact
                 else ""
             )
-            + (WORKSPACE_INSTRUCTIONS if self.workspace.enabled(self.project) else "")
-            + HUB_INSTRUCTIONS
+            + (WORKSPACE_INSTRUCTIONS if can_start and not compact else "")
+            + (COMPACT_GUIDE if compact else HUB_INSTRUCTIONS)
+            + (SKILL_INSTALL_HINT if self.supports_skill_install() else "")
+            + ((COMPACT_WORKSPACE if compact else WORKSPACE_GUIDE) if self.has_runtime else "")
+            + self.guide_routes()
         )
         try:
             info = self.updates.read()
@@ -979,11 +1103,6 @@ class Hub:
                 )
         except (OSError, ValueError, RpcError):
             pass
-        if compact:
-            instructions += (
-                ' For other hidden actions use hub_search(kind="tool", '
-                'query=exact name, detail="full") then hub_call(name, arguments).'
-            )
         if self.context_shares.received(self.project):
             instructions += CONTEXT_INSTRUCTIONS
         return instructions
@@ -1324,16 +1443,13 @@ class Hub:
                     "For guidance start with kind=local_skill, including docs and notes. "
                     "Results are summaries. Before answering from a guide, call hub_read_skill "
                     "with its reference path to verify guidance and original links. "
-                    "Ask before inferring an external source. For docs vs notes read "
-                    "engineering-playbook references/documentation-testing.md. "
+                    "Ask before inferring an external source. "
                     "Find guides and recommended tools (video, subtitles, 3D, design "
                     "decisions, session handoff) or search this profile's skill, "
                     "server, and connected tool catalog by short "
                     "keywords or identifiers. Search never starts servers. Use hub_connect for "
                     "disconnected servers. "
                     "Inspect tool schemas with hub_get_item, then use hub_call. "
-                    "Use media for video and subtitles, development-workflows for "
-                    "design decisions, session handoff or LLM Wiki guidance. "
                     "Try another term or its English equivalent if needed. "
                     "mode=literal uses fixed strings; mode=regex requires ripgrep (rg)."
                 ),
@@ -1374,10 +1490,7 @@ class Hub:
                 "annotations": {"readOnlyHint": True},
                 "description": (
                     "Read a guide or reference by exact name and path. Only use server__skill "
-                    "for a requested remote source. For video "
-                    "subtitles and timestamps read development-workflows path "
-                    "references/toolkits-media.md. For design decisions and session "
-                    "handoff start with development-workflows SKILL.md."
+                    "for a requested remote source. Use actual paths from the skill index."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -1401,8 +1514,12 @@ class Hub:
                 "annotations": {"readOnlyHint": True},
                 "description": (
                     "MCP servers only. Check whether a service such as Notion is registered "
-                    "or connected. No login or connection is started. For local services and "
-                    "Compose/k3s presets use hub_workspace_capacity."
+                    "or connected. No login or connection is started."
+                    + (
+                        " For local services and Compose/k3s presets use hub_workspace_capacity."
+                        if self.has_runtime
+                        else ""
+                    )
                 ),
                 "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
             },
@@ -1637,7 +1754,8 @@ class Hub:
                         },
                         "view": {
                             "type": "string",
-                            "enum": ["settings", "secrets", "projects"],
+                            "enum": ["settings", "secrets", "projects"]
+                            + (["workspace"] if self.has_runtime else []),
                             "default": "settings",
                         },
                     },
@@ -1758,13 +1876,32 @@ class Hub:
                 },
             ]
         )
-        tools.append(copy.deepcopy(SCULPT_TOOL))
+        if self.has_hub and any(
+            skill["name"] == "building-procedural-3d" for skill in self.skills.list()
+        ):
+            tools.append(copy.deepcopy(SCULPT_TOOL))
+        if not self.has_hub:
+            panel = next(tool for tool in tools if tool["name"] == "hub_open_settings")
+            panel["description"] = (
+                "Open local workspace settings, or view=projects to register a folder. "
+                "Local stdio only. Use persistent only when asked."
+            )
+            panel["inputSchema"]["properties"]["view"]["enum"] = [
+                "settings",
+                "projects",
+                "workspace",
+            ]
+            return [panel]
+        if not self.supports_skill_install():
+            tools = [t for t in tools if t["name"] not in {"hub_skills_plan", "hub_skills_apply"}]
         # Forwarded reads, login polling and plans can have side effects.
         for tool in tools:
             tool.setdefault("annotations", {"readOnlyHint": tool["name"] == "hub_3d_review"})
         return tools
 
     def tools(self):
+        if not self.has_hub:
+            return self.builtin_tools() + [tool for tool, _ in self.scoped_tools()]
         self.registered()
         mode = self.catalog_preferences.get()["exposure"]
         compact = mode == "compact"
@@ -1863,6 +2000,19 @@ class Hub:
                 raise RpcError(-32040, "서버가 다시 연결됐습니다. 이전 작업을 다시 시작하세요.")
             return client.request(method, params)
 
+    def require_component(self, name, arguments):
+        target = arguments.get("name") if name == "hub_call" else name
+        if not isinstance(target, str):
+            raise RpcError(-32602, "Invalid target tool")
+        runtime = target in WORKSPACE_NAMES
+        if (
+            runtime
+            and not self.has_runtime
+            or not self.has_hub
+            and (name == "hub_call" or not runtime and name != "hub_open_settings")
+        ):
+            raise RpcError(-32601, "This tool is not part of the installed components.")
+
     def invoke(
         self,
         name,
@@ -1925,6 +2075,7 @@ class Hub:
     ):
         if not isinstance(name, str) or not isinstance(arguments, dict):
             raise RpcError(-32602, "Tool name and arguments must be a string and object")
+        self.require_component(name, arguments)
         if actor == "http-local" and name in (
             workspace_modules.LEASE,
             WORKSPACE_TOOLS[1],
@@ -2025,6 +2176,14 @@ class Hub:
                 raise RpcError(-32043, "설정 창은 로컬 stdio 연결에서만 열 수 있습니다.")
             if set(arguments) - {"mode", "view"}:
                 raise RpcError(-32602, "설정 화면에는 mode와 view만 지정하세요.")
+            view = arguments.get("view")
+            if (
+                view == "secrets"
+                and not self.has_hub
+                or view == "workspace"
+                and not self.has_runtime
+            ):
+                raise RpcError(-32602, "This view is unavailable.")
             return text_result(self.agent_panels.open(self.profile_id, **arguments))
         if name in {"hub_approval_request", "hub_approval_status"}:
             allowed = (
@@ -2053,6 +2212,8 @@ class Hub:
             return text_result(self.agent_approvals.wait_status(**arguments))
         if name == "hub_skills_status":
             return text_result(self.skill_manager.status(include_paths=False))
+        if name in {"hub_skills_plan", "hub_skills_apply"} and not self.supports_skill_install():
+            raise RpcError(-32602, "설치할 공용 스킬 출처를 먼저 연결하세요.")
         if name == "hub_skills_plan":
             if set(arguments) - {"operation", "names", "agents", "refresh"} or not all(
                 isinstance(arguments.get(k), list) and arguments[k] for k in ("names", "agents")
@@ -2094,6 +2255,8 @@ class Hub:
                     raise RpcError(-32602, "등록되지 않은 서버입니다.")
             return text_result([{"server": c["id"], **self.auth.status(c)} for c in configs])
         if name == "hub_3d_review":
+            if not any(item["name"] == "building-procedural-3d" for item in self.skills.list()):
+                raise RpcError(-32601, "Enable the matching 3D skill first.")
             if set(arguments) != {"target_stage", "report"}:
                 raise RpcError(-32602, "target_stage와 report만 지정하세요.")
             return text_result(validate_sculpt(**arguments))
@@ -2126,6 +2289,7 @@ class Hub:
             return text_result(
                 {
                     **describe(self.state_dir, len(self.registry.list()), include_paths=False),
+                    "components": list(self.components),
                     "profile": self.profile_id,
                 }
             )
@@ -3045,9 +3209,9 @@ class Hub:
                 )
                 result = {
                     "protocolVersion": version,
-                    "serverInfo": INFO,
-                    "capabilities": self.capabilities(False),
-                    "instructions": self.session_instructions(),
+                    "serverInfo": self.server_info(),
+                    "capabilities": self.capabilities(False, with_hub=self.has_hub),
+                    "instructions": self.session_instructions(context),
                 }
             else:
                 modern = version == MODERN
@@ -3076,11 +3240,18 @@ class Hub:
                 task_owner = context.get("task_owner", owner)
                 if session := self.actor_sessions.get(owner):
                     session.touch()
+                if not self.has_hub and method not in {
+                    "server/discover",
+                    "ping",
+                    "tools/list",
+                    "tools/call",
+                }:
+                    raise RpcError(-32601, "This method is not part of the runtime.")
                 if method == "server/discover":
                     result = {
                         "supportedVersions": VERSIONS,
-                        "capabilities": self.capabilities(True),
-                        "instructions": self.session_instructions(),
+                        "capabilities": self.capabilities(True, with_hub=self.has_hub),
+                        "instructions": self.session_instructions(context),
                         "ttlMs": 0,
                         "cacheScope": "private",
                     }
@@ -3088,11 +3259,20 @@ class Hub:
                     result = {}
                 elif method == "tools/list":
                     result = {"tools": self.tools()}
+                    if context.get("http") and not self.has_hub:
+                        omitted = {"hub_open_settings"}
+                        if owner == "http-local":
+                            omitted.update(
+                                {WORKSPACE_TOOLS[1], WORKSPACE_TOOLS[2], workspace_modules.LEASE}
+                            )
+                        result["tools"] = [
+                            item for item in result["tools"] if item["name"] not in omitted
+                        ]
                     for tool in result["tools"]:
                         if modern:
                             tool.pop("execution", None)
                         else:
-                            direct = tool["name"] in (
+                            direct = not self.has_hub or tool["name"] in (
                                 secret_manager.TOOL,
                                 environment.TOOL,
                                 project_setup.TOOL,
@@ -3161,6 +3341,11 @@ class Hub:
                     name, arguments = params.get("name"), params.get("arguments", {})
                     if not isinstance(name, str) or not isinstance(arguments, dict):
                         raise RpcError(-32602, "Invalid tool name or arguments")
+                    self.require_component(name, arguments)
+                    if not self.has_hub and {"task", "inputResponses", "requestState"}.intersection(
+                        params
+                    ):
+                        raise RpcError(-32602, "Use workspace job IDs in runtime-only mode.")
                     expected_approval = meta.get("joongi-hub/retryApproval")
                     if expected_approval is not None:
                         ticket = self.tool_policy.get(expected_approval)
@@ -3385,7 +3570,9 @@ class Hub:
                     }:
                         result.update(ttlMs=0, cacheScope="private")
                     result.setdefault("resultType", "complete")
-                    result.setdefault("_meta", {})["io.modelcontextprotocol/serverInfo"] = INFO
+                    result.setdefault("_meta", {})["io.modelcontextprotocol/serverInfo"] = (
+                        self.server_info()
+                    )
                 else:
                     result.pop("resultType", None)
             return {"jsonrpc": "2.0", "id": request_id, "result": result}
@@ -3420,7 +3607,9 @@ class Hub:
             }
 
     @staticmethod
-    def capabilities(modern):
+    def capabilities(modern, *, with_hub=True):
+        if not with_hub:
+            return {"tools": {}}
         result = {"tools": {}, "resources": {}, "prompts": {}}
         if modern:
             result["extensions"] = {

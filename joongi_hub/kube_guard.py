@@ -30,7 +30,7 @@ def rule(group, names, verbs, only=None):
     return result
 
 
-def resources(namespace, owner, volumes=(), connections=()):
+def resources(namespace, owner, volumes=(), connections=(), *, steps=False):
     """Render for a separate administrator. The Hub never applies its own RBAC."""
     require(
         re.fullmatch("joongi-[a-z][a-z0-9-]{0,39}", namespace)
@@ -63,7 +63,12 @@ def resources(namespace, owner, volumes=(), connections=()):
     ns["metadata"]["labels"] = {OWNER: owner, "pod-security.kubernetes.io/enforce": "restricted"}
     ns["metadata"]["annotations"] = {
         BOUNDARY: json.dumps(
-            {"pvs": sorted(volumes), "links": sorted(connections)}, separators=(",", ":")
+            {
+                "pvs": sorted(volumes),
+                "links": sorted(connections),
+                **({"steps": True} if steps else {}),
+            },
+            separators=(",", ":"),
         )
     }
     for account in (ROLE, RUNNER):
@@ -152,6 +157,22 @@ def resources(namespace, owner, volumes=(), connections=()):
         + var
         + ".containers[0].image.matches('^.+@sha256:[a-f0-9]{64}$')",
     ]
+    if steps:
+        # Only isolated, digest-pinned Jobs may use native sidecars. No secrets or PVCs.
+        guards[3] = (
+            "size(variables.pod.containers) == 1 && !has(variables.pod.imagePullSecrets) && "
+            "(!has(variables.pod.initContainers) || (request.resource.resource == 'jobs' && "
+            "variables.pod.restartPolicy == 'Never' && size(variables.pod.initContainers) <= 7 && "
+            "variables.pod.volumes.all(v, has(v.emptyDir)) && "
+            "variables.pod.containers[0].image.matches('^.+@sha256:[a-f0-9]{64}$') && "
+            "variables.pod.initContainers.all(c, c.restartPolicy == 'Always' && "
+            "c.imagePullPolicy == 'Never' && c.image.matches('^.+@sha256:[a-f0-9]{64}$') && "
+            "c.securityContext.readOnlyRootFilesystem == true && "
+            "c.securityContext.allowPrivilegeEscalation == false && "
+            "c.securityContext.runAsNonRoot == true && !has(c.lifecycle) && "
+            "has(c.startupProbe) && has(c.startupProbe.exec) && "
+            "!has(c.envFrom) && (!has(c.env) || c.env.all(e, !has(e.valueFrom))))))"
+        )
     policy = add(
         "ValidatingAdmissionPolicy",
         name,
@@ -225,8 +246,18 @@ def network(peer, selector, port, direction):
 def approved(metadata, namespace, owner):
     # The cluster administrator declares the exact scope. The Hub cannot update namespaces.
     bounds = json.loads(metadata.get("annotations", {}).get(BOUNDARY, "null"))
-    require(isinstance(bounds, dict) and set(bounds) == {"pvs", "links"}, "missing_namespace_scope")
-    return resources(namespace, owner, bounds["pvs"], bounds["links"])["items"]
+    require(
+        isinstance(bounds, dict)
+        and (
+            set(bounds) == {"pvs", "links"}
+            or set(bounds) == {"pvs", "links", "steps"}
+            and bounds["steps"] is True
+        ),
+        "missing_namespace_scope",
+    )
+    return resources(
+        namespace, owner, bounds["pvs"], bounds["links"], steps=bounds.get("steps", False)
+    )["items"]
 
 
 def check_network(policies, expected=None):
@@ -371,6 +402,10 @@ def preflight(runtime, job, claims=(), secret=False):
         stage = "namespace"
         metadata = get("ns", ns)["metadata"]
         expected = check_namespace(metadata, ns, owner)
+        if cfg.get("steps"):
+            require(
+                json.loads(metadata["annotations"][BOUNDARY]).get("steps"), "steps_guard_required"
+            )
         if metadata.get("uid") and account.get("uid"):
             job["cleanup_identity"] = {"namespace": metadata["uid"], "account": account["uid"]}
         stage = "workload_account"
@@ -405,6 +440,11 @@ def preflight(runtime, job, claims=(), secret=False):
         quotas = get("resourcequota")["items"]
         stage = "node"
         nodes = get("nodes")["items"]
+        if cfg.get("steps"):
+            version = re.match(r"v(\d+)\.(\d+)", nodes[0]["status"]["nodeInfo"]["kubeletVersion"])
+            require(
+                version and tuple(map(int, version.groups())) >= (1, 33), "steps_version_required"
+            )
         stage = "budget"
         return check_budget(
             cfg,
@@ -426,6 +466,9 @@ def main():
     )
     parser.add_argument("--namespace", required=True)
     parser.add_argument("--owner", required=True)
+    parser.add_argument(
+        "--steps", action="store_true", help="Allow digest-pinned, temporary Job sidecars"
+    )
     parser.add_argument("--pv", action="append", default=[])
     parser.add_argument(
         "--connect", action="append", default=[], metavar="PEER:NICKNAME:PORT:Ingress|Egress"
@@ -452,7 +495,11 @@ def main():
     for raw in args.connect:
         peer, selector, port, direction = raw.split(":")
         connections.append((peer, selector, int(port), direction))
-    print(json.dumps(resources(args.namespace, args.owner, args.pv, connections), indent=2))
+    print(
+        json.dumps(
+            resources(args.namespace, args.owner, args.pv, connections, steps=args.steps), indent=2
+        )
+    )
 
 
 if __name__ == "__main__":

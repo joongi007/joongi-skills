@@ -45,11 +45,11 @@ def descriptor(name, text, keywords, read, props=None, required=()):
     )
 
 
-def catalog(workspace, project):
+def catalog(workspace, project, *, with_hub=True):
     yield descriptor(
         CAPACITY,
         (
-            "등록된 개발 환경 요청·시작은 이 도구부터 호출. "
+            "등록된 개발 환경이나 DB·API·통합 테스트는 검색 없이 이 도구부터 호출. "
             "프로젝트 등록·첫 실행 비용·호스트 명령·키 등록에는 사용하지 마세요. "
             "승인 ID를 확인할 때는 hub_environment status가 먼저입니다. "
             "Check capacity once per turn for registered "
@@ -63,6 +63,12 @@ def catalog(workspace, project):
             "GPU and disk limits, measured "
             "availability and optional modules. Null capacity means no live "
             "measurement. Read only."
+        )
+        if with_hub
+        else (
+            "First call for local jobs, services, shared DBs, ports and resource limits. "
+            "Read presets, revision, active endpoints, auto_enable and session_cleanup. "
+            "Global scope only manages policy. Null availability means unknown."
         ),
         (
             "공용 자원 상한 모니터링 모듈 활성화 PostgreSQL Valkey Redis port "
@@ -196,6 +202,13 @@ def invoke(workspace, project, name, args, *, actor=None):
                     "note",
                     "endpoints",
                     "allocation",
+                    "guidance",
+                    "queued_before",
+                    "steps",
+                    "usage",
+                    "cleanup",
+                    "retains_data",
+                    "quick_slot",
                     "keep_running",
                     "session_cleanup",
                 )
@@ -205,17 +218,32 @@ def invoke(workspace, project, name, args, *, actor=None):
             if j["finished"] is None
         ]
         if any(
-            p.get("credential_delivery") or p.get("script_language") or p.get("database_client")
+            not workspace.with_hub
+            or p.get("steps")
+            or p.get("credential_delivery")
+            or p.get("script_language")
+            or p.get("database_client")
             for p in status["presets"]
         ):
             status["submit_required"] = (
-                "For scripts, DB clients and credential_delivery always include preset, "
-                "revision and a fresh ASCII request_id you generate. Reuse on retry. "
-                "Session grant: submit now without permit. Specific approval: add permit."
+                "Submit ONCE using preset=name, revision from that preset and a fresh ASCII "
+                "request_id you generate. A steps preset includes DB and API setup. "
+                "Retry only with identical arguments. "
+                + (
+                    "Session grant: submit now without permit. Specific approval: add permit."
+                    if workspace.with_hub
+                    and any(p.get("credential_delivery") for p in status["presets"])
+                    else ""
+                )
             )
-        status["next_tool"] = (
-            "hub_workspace_submit" if status["presets"] else "hub_workspace_configure"
-        )
+        if actor == "http-local":
+            from joongi_hub.execution import connection_required
+
+            status["connection"] = connection_required()
+        else:
+            status["next_tool"] = (
+                "hub_workspace_submit" if status["presets"] else "hub_workspace_configure"
+            )
     else:
         status["next_step"] = (
             "Select a project profile for execution. Global scope only manages policy."
@@ -226,7 +254,7 @@ def invoke(workspace, project, name, args, *, actor=None):
     )
     if project and policy.get("infrastructure"):
         status["shared_services"] = workspace.shared(project)
-        if status["shared_services"]:
+        if status["shared_services"] and actor != "http-local":
             status["lease_fields"] = LEASE_FIELDS
     if (
         policy.get("auto_modules")

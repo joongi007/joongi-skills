@@ -882,7 +882,10 @@ class WorkspaceTests(unittest.TestCase):
             self.assertFalse(info.get("endpoints"))
             self.assertEqual(calls, [])
         second = self.workspace.submit(self.a, "dev")
-        tick(self.workspace, runtime, sample())
+        with patch(
+            "joongi_hub.compose_objects.objects", side_effect=[{}, {}, {"web": "a" * 64}, {}]
+        ):
+            tick(self.workspace, runtime, sample())
         self.assertNotEqual(second["id"], first["id"])
         self.assertEqual(len(calls), 1)
         self.assertIn("up", calls[0])

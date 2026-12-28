@@ -1,0 +1,96 @@
+"""Admission for a single queue of service and check reservations."""
+
+import json
+from collections import Counter
+
+from joongi_hub.kube_resources import RETRYABLE
+
+
+def short_check(preset, needs):
+    return (
+        preset["kind"] == "job"
+        and preset["level"] == "quick"
+        and preset["seconds"] <= 600
+        and len(preset["components"]) == 1
+        and not needs["gpu_slots"]
+        and needs["cpu_millicores"] <= 1000
+        and needs["memory_mib"] <= 1024
+        and needs["disk_mib"] <= 1024
+    )
+
+
+def choose(policy, profile, preset, needs, active, configs):
+    """An optional, host-wide slot keeps a small check moving beside live services."""
+    regular = [row for row, cfg in zip(active, configs, strict=True) if not cfg.get("_quick_slot")]
+    if (
+        len(regular) < policy["parallel"]
+        and sum(row["profile"] == profile for row in regular) < policy["per_project"]
+    ):
+        return "regular"
+    if (
+        policy.get("quick_slot")
+        and len(regular) == len(active)
+        and short_check(preset, needs)
+        and any(
+            row["profile"] == profile
+            and cfg["kind"] == "service"
+            and row["state"] == "running"
+            and not row["note"]
+            and not row["target"]
+            for row, cfg in zip(active, configs, strict=True)
+        )
+    ):
+        return "quick"
+    return None
+
+
+def within_limit(policy, rows):
+    used = Counter()
+    extra = 0
+    for row in rows:
+        if json.loads(row["config"]).get("_quick_slot"):
+            extra += 1
+        else:
+            used[row["profile"]] += 1
+    return (
+        extra <= int(policy.get("quick_slot", False))
+        and sum(used.values()) <= policy["parallel"]
+        and max(used.values(), default=0) <= policy["per_project"]
+    )
+
+
+def guidance(note):
+    if note in RETRYABLE:
+        return "k3s의 가용량이나 측정값을 기다리는 중입니다. 대기 기한까지 다시 확인합니다."
+    if note in {"namespace_quota_exceeded", "node_capacity_exceeded"}:
+        return (
+            "요청이 k3s의 전체 한도를 넘습니다. 실행 구성을 "
+            "줄이거나 클러스터 관리자가 한도를 조정해야 합니다."
+        )
+    if note == "resource_ownership_unconfirmed":
+        return (
+            "작업 생성 시 기록한 ID와 일치하지 않아 회수를 중단했습니다. "
+            "실행 관리자에서 원래 컨테이너와 네트워크를 확인하세요."
+        )
+    if note == "concurrency_limit":
+        return (
+            "다른 작업이 끝날 때까지 기다리세요. 서비스가 자리를 모두 차지하면 "
+            "API·DB와 테스트를 steps 구성 하나로 요청하세요."
+        )
+    if note.endswith("_budget"):
+        return (
+            "다른 예약이 끝나면 다시 계산합니다. 계속 부족하면 구성의 CPU·메모리·저장 "
+            "용량을 줄이거나 소유자에게 예산 조정을 요청하세요."
+        )
+    if note == "host_port_reserved":
+        return (
+            "포트를 사용 중입니다. 자동 포트 할당을 사용하거나 기존 예약이 끝날 때까지 기다리세요."
+        )
+    if note in {"awaiting_worker", "worker_sample_stale"}:
+        return (
+            "실행 관리자가 상태를 갱신하면 다시 판단합니다. 갱신되지 "
+            "않으면 worker 실행 상태를 확인하세요."
+        )
+    if note == "cleanup_retry":
+        return "회수 확인 전까지 예약이 유지됩니다. Docker 또는 클러스터 연결을 확인하세요."
+    return None

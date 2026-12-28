@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from joongi_hub import (
+    compose_objects,
     kube_forward,
     kube_guard,
     kube_objects,
@@ -325,7 +326,7 @@ def compose_model(entry, check_source=True):
             "volumes": [],
             "tmpfs": ["/tmp:size=64m"],
             "logging": {"driver": "json-file", "options": {"max-size": "2m", "max-file": "2"}},
-            "labels": {LABEL: entry["id"]},
+            "labels": compose_objects.labels(entry),
         }
         if preset.get("script_language"):
             service.update(
@@ -339,6 +340,15 @@ def compose_model(entry, check_source=True):
         elif unit.get("command"):
             service["entrypoint"] = [value.replace("$", "$$") for value in unit["command"]]
             service["command"] = []
+        if preset.get("steps"):
+            service["user"] = "1000:1000"
+            if "ready" in unit:
+                service["healthcheck"] = {
+                    "test": ["CMD", *[arg.replace("$", "$$") for arg in unit["ready"]]],
+                    "interval": "1s",
+                    "timeout": "2s",
+                    "retries": 30,
+                }
         if unit.get("environment"):
             service["environment"] = {
                 key: value.replace("$", "$$") for key, value in unit["environment"].items()
@@ -398,6 +408,14 @@ def compose_model(entry, check_source=True):
         model["networks"] = {
             "default": {"external": True, "name": "jh-" + preset["_provider"] + "_clients"}
         }
+    if preset.get("steps"):
+        model["networks"] = {"default": {"internal": True}}
+    if entry.get("resource_ids", {}).get("intent"):
+        if any("network_mode" not in service for service in services.values()):
+            model.setdefault("networks", {"default": {}})
+        for network in model.get("networks", {}).values():
+            if not network.get("external"):
+                network["labels"] = compose_objects.labels(entry)
     return model
 
 
@@ -520,7 +538,69 @@ def kubernetes_model(entry, secrets=None):
                     },
                 }
             )
+    if steps := preset.get("steps"):
+        # Native sidecars share only localhost. Each gets a separate scratch volume.
+        jobs = {obj["spec"]["template"]["spec"]["containers"][0]["name"]: obj for obj in objects}
+        main_job = jobs[steps[-1]]
+        pod = main_job["spec"]["template"]["spec"]
+        pod["initContainers"] = []
+        for name in steps[:-1]:
+            container = jobs[name]["spec"]["template"]["spec"]["containers"][0]
+            scratch = "tmp-" + name
+            pod["volumes"].append({"name": scratch, "emptyDir": {"sizeLimit": "64Mi"}})
+            container["volumeMounts"][0]["name"] = scratch
+            container["restartPolicy"] = "Always"
+            container["startupProbe"] = {
+                "exec": {"command": preset["components"][name]["ready"]},
+                "periodSeconds": 1,
+                "timeoutSeconds": 2,
+                "failureThreshold": 30,
+            }
+            pod["initContainers"].append(container)
+        objects = [main_job]
     return {"apiVersion": "v1", "kind": "List", "items": objects}
+
+
+def checked_steps(entry, actual):
+    expected = kubernetes_model(entry)["items"][0]["spec"]["template"]["spec"]
+    pod = actual["spec"]["template"]["spec"]
+    if (
+        pod.get("serviceAccountName") != expected["serviceAccountName"]
+        or pod.get("automountServiceAccountToken") is not False
+        or pod.get("restartPolicy") != "Never"
+        or pod.get("volumes") != expected["volumes"]
+    ):
+        return False
+    for role in ("initContainers", "containers"):
+        if len(pod.get(role, ())) != len(expected[role]):
+            return False
+        for got, want in zip(pod[role], expected[role], strict=True):
+            if (
+                any(
+                    got.get(k) != want.get(k)
+                    for k in (
+                        "name",
+                        "image",
+                        "imagePullPolicy",
+                        "command",
+                        "env",
+                        "restartPolicy",
+                        "volumeMounts",
+                        "securityContext",
+                    )
+                )
+                or got.get("args")
+                or got.get("envFrom")
+            ):
+                return False
+            if not kube_resources.same_limits(got.get("resources"), want["resources"]):
+                return False
+            if (
+                role == "initContainers"
+                and got.get("startupProbe", {}).get("exec") != want["startupProbe"]["exec"]
+            ):
+                return False
+    return True
 
 
 def matching_controller(entry, obj):
@@ -580,7 +660,7 @@ class Runtime:
         kube_forward.stop(self)
 
     def docker(self, entry, *args, secrets=None):
-        model = compose_model(entry, check_source=args[0] == "up")
+        model = compose_model(entry, check_source=args[0] in ("up", "create"))
         if secrets:
             # Read-only services need file-backed secrets. Keep sources in tmpfs until up returns.
             if not Path("/dev/shm").is_dir():
@@ -699,7 +779,7 @@ class Runtime:
         if verify and secrets:
             verify()
         if preset["backend"] == "compose":
-            self.docker(entry, "up", "--detach", "--no-build", "--pull", "never", secrets=secrets)
+            compose_objects.create(self, entry, secrets, verify)
         else:
             payload = kubernetes_model(entry, secrets)
             kube_objects.create(self, entry, payload["items"], verify)
@@ -742,11 +822,14 @@ class Runtime:
         if entry["preset"]["backend"] == "k3s":
             return kube_forward.service(self, entry)
         ports = {}
+        owned = None
         for name, unit in entry["preset"]["components"].items():
             if unit.get("host_port") == "auto":
+                if owned is None:
+                    owned = compose_objects.objects(self, entry)
                 match = re.fullmatch(
                     r"127\.0\.0\.1:([0-9]{1,5})",
-                    self.docker(entry, "port", name, str(unit["port"])),
+                    compose_objects.docker(self, entry, "port", owned[name], str(unit["port"])),
                 )
                 if not match or not 1 <= int(match[1]) <= 65535:
                     raise ValueError("invalid port mapping")
@@ -756,33 +839,7 @@ class Runtime:
     def state(self, entry):
         preset = entry["preset"]
         if preset["backend"] == "compose":
-            output = self.docker(entry, "ps", "--all", "--format", "json")
-            if not output:
-                return "missing"
-            items = (
-                json.loads(output)
-                if output.startswith("[")
-                else [json.loads(line) for line in output.splitlines()]
-            )
-            if not items:
-                return "missing"
-            if not isinstance(items, list) or any(
-                not isinstance(i, dict) or not isinstance(i.get("State"), str) for i in items
-            ):
-                raise ValueError("Invalid Compose state")
-            if preset["kind"] == "job" and items[0]["State"] in {"exited", "dead"}:
-                return "succeeded" if items[0].get("ExitCode") == 0 else "failed"
-            if any(
-                i.get("State") in {"dead", "exited"} or i.get("Health") == "unhealthy"
-                for i in items
-            ):
-                return "failed"
-            if len(items) == len(preset["components"]) and all(
-                i.get("State") == "running" and i.get("Health") in {None, "", "healthy"}
-                for i in items
-            ):
-                return "running"
-            return "starting"
+            return compose_objects.phase(self, entry)
         try:
             state = self.cluster_state(entry)
         except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
@@ -807,6 +864,7 @@ class Runtime:
         expected = {
             "jh-" + entry["id"] + "-" + key: unit.get("replicas", 1)
             for key, unit in preset["components"].items()
+            if not preset.get("steps") or key == preset["steps"][-1]
         }
         if (
             len(found) != len(expected)
@@ -831,6 +889,8 @@ class Runtime:
         except (ValueError, TypeError, KeyError):
             return "failed"
         if kind == "job":
+            if preset.get("steps") and not checked_steps(entry, found[0]):
+                return "failed"
             for condition in found[0].get("status", {}).get("conditions", []):
                 if condition["status"] == "True" and condition["type"] in {"Complete", "Failed"}:
                     return "succeeded" if condition["type"] == "Complete" else "failed"
@@ -841,6 +901,13 @@ class Runtime:
             )["items"]
             running = any(
                 pod.get("status", {}).get("phase") == "Running"
+                and (
+                    not preset.get("steps")
+                    or any(
+                        s.get("name") == preset["steps"][-1] and "running" in s.get("state", {})
+                        for s in pod["status"].get("containerStatuses", ())
+                    )
+                )
                 and not pod["metadata"].get("deletionTimestamp")
                 and any(
                     r.get("uid") == found[0]["metadata"]["uid"] and r.get("controller")
@@ -864,7 +931,7 @@ class Runtime:
 
     def stop(self, entry):
         if entry["preset"]["backend"] == "compose":
-            self.docker(entry, "down", "--timeout", "5")
+            compose_objects.stop(self, entry)
             return
         kube_forward.stop(self, entry["id"])
         try:
@@ -891,9 +958,16 @@ class Runtime:
 
     def logs(self, entry):
         if entry["preset"]["backend"] == "compose":
-            return self.docker(entry, "logs", "--no-color", "--tail", "80")
+            runner = entry["preset"].get("steps", [])[-1:]
+            return self.docker(entry, "logs", "--no-color", "--tail", "80", *runner)
         return self.kube(
-            entry, "logs", "-l", f"{LABEL}={entry['id']}", "--tail=40", "--limit-bytes=4096"
+            entry,
+            "logs",
+            "-l",
+            f"{LABEL}={entry['id']}",
+            "--tail=40",
+            "--limit-bytes=4096",
+            *(["-c", entry["preset"]["steps"][-1]] if entry["preset"].get("steps") else []),
         )
 
     def clean(self, config, protected):

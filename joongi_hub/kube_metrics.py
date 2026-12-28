@@ -72,31 +72,36 @@ def collect(runtime, job):
         )
         live = data[name]
         measured = datetime.fromisoformat(live["timestamp"].replace("Z", "+00:00")).timestamp()
+        statuses = status["containerStatuses"] + status.get("initContainerStatuses", [])
+        names = {v["name"]: v for v in statuses}
+        count = len(config["components"]) if config.get("steps") else 1
         require(
             -1 <= now - measured <= 75
-            and len(live["containers"]) == len(status["containerStatuses"]) == 1
+            and len(live["containers"]) == len(statuses) == len(names) == count
         )
-        sample = live["containers"][0]
-        info = status["containerStatuses"][0]
-        key = sample["name"]
-        require(key in expected and key == info["name"] and "running" in info["state"])
-        started = info["state"]["running"]["startedAt"]
-        require(measured >= datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp())
-        expected[key] -= 1
-        ident = info["containerID"]
-        kills = info.get("lastState", {}).get("terminated", {}).get("reason") == "OOMKilled"
-        items[name] = {
-            "time": measured,
-            "component": key,
-            "group": hashlib.sha256((uid + ident).encode()).hexdigest()[:16],
-            "cpu_millicores": quantity(sample["usage"]["cpu"], "cpu"),
-            "memory_mib": quantity(sample["usage"]["memory"], "memory"),
-            "restarts": int(info["restartCount"]),
-            "oom": int(kills),
-        }
-        counter = throttle(uid, ident, status.get("qosClass"))
-        if counter is not None:
-            items[name]["throttled"] = counter
+        for sample in live["containers"]:
+            key = sample["name"]
+            info = names[key]
+            label = name + "/" + key if count > 1 else name
+            require(label not in items)
+            require(key in expected and key == info["name"] and "running" in info["state"])
+            started = info["state"]["running"]["startedAt"]
+            require(measured >= datetime.fromisoformat(started.replace("Z", "+00:00")).timestamp())
+            expected[key] -= 1
+            ident = info["containerID"]
+            kills = info.get("lastState", {}).get("terminated", {}).get("reason") == "OOMKilled"
+            items[label] = {
+                "time": measured,
+                "component": key,
+                "group": hashlib.sha256((uid + ident).encode()).hexdigest()[:16],
+                "cpu_millicores": quantity(sample["usage"]["cpu"], "cpu"),
+                "memory_mib": quantity(sample["usage"]["memory"], "memory"),
+                "restarts": int(info["restartCount"]),
+                "oom": int(kills),
+            }
+            counter = throttle(uid, ident, status.get("qosClass"))
+            if counter is not None:
+                items[label]["throttled"] = counter
     require(items and not any(expected.values()))
     points = list(items.values())
     keys = ("memory_mib", "cpu_millicores", "restarts", "oom", "throttled")
