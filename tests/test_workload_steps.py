@@ -859,6 +859,9 @@ class WorkloadTests(unittest.TestCase):
             ("replaced", "failed"),
             ("deadline", "failed"),
             ("backoff", "starting"),
+            ("ready-api", "starting"),
+            ("expired-api", "failed"),
+            ("scheduled", "starting"),
         ]:
             job = self.submit(p, request=mode)
             self.run_ticks(1)
@@ -896,6 +899,17 @@ class WorkloadTests(unittest.TestCase):
                             "state": {"waiting": {"reason": "CrashLoopBackOff"}},
                         }
                     ],
+                }
+            elif mode == "scheduled":
+                controller["status"] = {"active": 1}
+                status = {"conditions": [{"type": "PodScheduled", "status": "False"}]}
+            elif mode in ("ready-api", "expired-api"):
+                controller["status"] = {"active": 1}
+                status = {
+                    "initContainerStatuses": [
+                        {"name": "db", "started": True},
+                        {"name": "api", "started": False},
+                    ]
                 }
             elif mode.endswith("image"):
                 if mode != "deadline-image":
@@ -952,12 +966,119 @@ class WorkloadTests(unittest.TestCase):
             elif mode in {"expired-image", "deadline-image", "deadline-last-known"}:
                 self.assertEqual(result["note"], "step_image_unavailable")
                 self.assertEqual(result["failed_step"], "test")
+            elif mode == "expired-api":
+                self.assertEqual(result["note"], "job_deadline_exceeded")
+                self.assertEqual(result["failed_step"], "api")
+            elif mode in {"scheduled", "ready-api"}:
+                if mode == "scheduled":
+                    self.assertEqual(result["note"], "waiting_for_scheduler")
+                else:
+                    self.assertEqual(result["waiting_step"], "api")
+                    self.assertEqual(result["note"], "waiting_for_readiness")
+                self.ws.stop(p, job["id"])
+                self.run_ticks()
             elif expected == "starting":
                 self.assertEqual(result["waiting_step"], "db" if mode == "backoff" else "test")
                 if mode == "image":
                     self.assertEqual(result["note"], "step_image_unavailable")
                 self.ws.stop(p, job["id"])
                 self.run_ticks()
+
+    def test_cluster_exit_survives_next_poll_only_for_the_same_job_and_pod(self):
+        p = self.project("delayed")
+        engine = Runtime()
+        for mode, expected in (
+            ("empty", "succeeded"),
+            ("unavailable", "succeeded"),
+            ("complete", "succeeded"),
+            ("failed", "failed"),
+            ("target", "failed"),
+            ("newjob", "failed"),
+            ("newpod", "failed"),
+            ("late", "failed"),
+            ("test-error", "failed"),
+        ):
+            with self.subTest(mode=mode):
+                identity = self.submit(p, request=mode)["id"]
+                self.run_ticks(1)
+                with self.ws.db() as db:
+                    work = entry(self.ws.find(db, p, identity))
+                    work["preset"].update(backend="k3s", namespace="joongi-run")
+                    db.execute(
+                        "UPDATE jobs SET config=? WHERE id=?",
+                        (json.dumps(work["preset"]), identity),
+                    )
+                controller = kubernetes_model(work)["items"][0]
+                controller["metadata"]["uid"] = "job-1"
+                controller["status"] = {"active": 1}
+                end = work["started"] + work["preset"]["seconds"]
+
+                def stamp(delta, end=end):
+                    return datetime.fromtimestamp(end + delta, timezone.utc).strftime(
+                        "%Y-%m-%dT%H:%M:%S.%fZ"
+                    )
+
+                pod = {
+                    "metadata": {
+                        "uid": "pod-1",
+                        "ownerReferences": [{"controller": True, "uid": "job-1"}],
+                    },
+                    "status": {
+                        "containerStatuses": [
+                            {
+                                "name": "test",
+                                "state": {
+                                    "terminated": {
+                                        "exitCode": int(mode == "test-error"),
+                                        "finishedAt": stamp(2 if mode == "late" else -3),
+                                    }
+                                },
+                            }
+                        ]
+                    },
+                }
+
+                def reply(*items):
+                    return json.dumps({"items": items})
+
+                with (
+                    patch.object(self.backend, "state", side_effect=engine.cluster_state),
+                    patch.object(engine, "kube", side_effect=[reply(controller), reply(pod)]),
+                    patch("time.time", return_value=end - 1),
+                ):
+                    self.run_ticks(1)
+                    self.assertEqual(self.ws.status(p, identity)["note"], "checking_completion")
+                last = reply()
+                if mode in ("failed", "target", "complete"):
+                    condition = {
+                        "failed": "Failed",
+                        "target": "FailureTarget",
+                        "complete": "Complete",
+                    }[mode]
+                    controller["status"] = {
+                        "conditions": [
+                            {"type": condition, "status": "True", "lastTransitionTime": stamp(1)}
+                        ]
+                    }
+                elif mode == "newjob":
+                    controller["metadata"]["uid"] = "job-2"
+                elif mode == "newpod":
+                    pod["metadata"]["uid"] = "pod-2"
+                    last = reply(pod)
+                elif mode == "unavailable":
+                    last = OSError("pod read")
+                with (
+                    patch.object(self.backend, "state", side_effect=engine.cluster_state),
+                    patch.object(engine, "kube", side_effect=[reply(controller), last]),
+                    patch("time.time", return_value=end + 3),
+                ):
+                    self.run_ticks(2)
+                    result = self.ws.status(p, identity)
+                self.assertEqual(result["state"], expected)
+                if mode in ("newjob", "newpod"):
+                    self.assertEqual(result["note"], "kubernetes_resource_changed")
+                if mode == "test-error":
+                    self.assertEqual(result["failed_step"], "test")
 
     def test_preserved_replacement_does_not_erase_original_failure(self):
         p = self.project("preserve")

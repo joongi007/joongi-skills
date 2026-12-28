@@ -9,6 +9,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import patch
 
 from joongi_hub.workspace import tick
 from joongi_hub.workspace_runtime import Runtime
@@ -161,6 +162,62 @@ def measure(case, profiles, count, backend):
     print("WORKLOAD_RESULT", json.dumps(stats, sort_keys=True), flush=True)
 
 
+class KubeTrace:
+    """Record stage times on this synthetic workload without extra kubectl calls."""
+
+    def __init__(self, kube):
+        self.kube = kube
+        self.by_job = {}
+        self.lock = threading.Lock()
+
+    def __call__(self, entry, *args, **kwargs):
+        if args[:2] not in (("get", "job"), ("get", "pods")):
+            return self.kube(entry, *args, **kwargs)
+        start = time.monotonic()
+        try:
+            data = self.kube(entry, *args, **kwargs)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.record(entry, start, {"read_error": type(error).__name__})
+            raise
+        for item in json.loads(data)["items"]:
+            status = item.get("status", {})
+            fields = {
+                "created": item["metadata"].get("creationTimestamp"),
+                "started": status.get("startTime"),
+            }
+            fields.update(
+                {
+                    condition["type"]: condition.get("lastTransitionTime")
+                    for condition in status.get("conditions", [])
+                    if condition.get("status") == "True"
+                    and condition["type"] in {"PodScheduled", "Failed", "Complete"}
+                }
+            )
+            for container in [
+                *status.get("initContainerStatuses", []),
+                *status.get("containerStatuses", []),
+            ]:
+                if container["name"] not in READY and container["name"] != "test":
+                    continue
+                phase, times = next(iter(container.get("state", {}).items()), ("unknown", {}))
+                fields[container["name"]] = [
+                    phase,
+                    container.get("started"),
+                    container.get("restartCount"),
+                    times.get("reason"),
+                    times.get("startedAt"),
+                    times.get("finishedAt"),
+                ]
+            self.record(entry, start, {args[1]: fields})
+        return data
+
+    def record(self, entry, start, fields):
+        with self.lock:
+            row = self.by_job.setdefault(entry["id"], {})
+            row.update(fields)
+            row["max_read_s"] = max(row.get("max_read_s", 0), round(time.monotonic() - start, 2))
+
+
 def run_batch(case, profiles, count, backend):
     key = "run-" + secrets.token_hex(5)
     scopes = [case.hub.scoped(k) for k in profiles[:count]]
@@ -183,12 +240,18 @@ def run_batch(case, profiles, count, backend):
     transitions = {identity: [] for identity in ids}
     # Each pair has its own 120s execution limit. Queueing consumes batch time only.
     timeout = 60 + 120 * ((count + 1) // 2)
+    trace_kube = KubeTrace(case.runtime.kube)
     while time.monotonic() - start < timeout:
-        tick(case.ws, case.runtime, sample())
+        with patch.object(case.runtime, "kube", trace_kube):
+            tick(case.ws, case.runtime, sample())
         rows = [case.ws.status(None, identity) for identity in ids]
         for row in rows:
             trace = transitions[row["id"]]
-            point = [row["state"], row.get("note") or ""]
+            point = [
+                row["state"],
+                row.get("note") or "",
+                row.get("waiting_step") or row.get("failed_step") or "",
+            ]
             if len(trace) < 16 and (not trace or trace[-1][1:] != point):
                 trace.append([round(time.monotonic() - start, 2), *point])
         active = [r for r in rows if r["started"] and not r["finished"]]
@@ -197,14 +260,32 @@ def run_batch(case, profiles, count, backend):
         finished = [r for r in rows if r["finished"]]
         if len(finished) == count:
             break
-        time.sleep(0.3)
+        # Use the worker's normal observation cadence on single-node k3s.
+        time.sleep(5 if backend == "k3s" else 0.3)
+    if len(finished) != count or any(r["state"] != "succeeded" for r in finished):
+        print(
+            "WORKLOAD_FAILURE",
+            json.dumps(
+                {
+                    "backend": backend,
+                    "projects": count,
+                    "transitions_s": list(transitions.values()),
+                    "elapsed_s": round(time.monotonic() - start, 2),
+                    "cleanup": [r.get("cleanup") for r in rows],
+                    "k3s": [trace_kube.by_job.get(identity) for identity in ids]
+                    if backend == "k3s"
+                    else [],
+                }
+            ),
+            flush=True,
+        )
     case.assertEqual(len(finished), count, [(r["state"], r["note"]) for r in rows])
     elapsed = time.monotonic() - start
     memory = []
     for hub, identity in zip(scopes, ids, strict=True):
         status = invoke(hub, "hub_workspace_status", id=identity)
         evidence = {k: status.get(k) for k in ("note", "failed_step", "started", "finished")}
-        evidence["log"] = (status.get("log") or "")[-600:]
+        evidence["transitions_s"] = transitions[identity]
         case.assertEqual(status["state"], "succeeded", evidence)
         values = re.findall(r"JH_METRIC (\d+) (\d+) (\d+)", status["log"] or "")
         case.assertEqual(len(values), 1)

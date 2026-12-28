@@ -42,6 +42,7 @@ from joongi_hub.workspace_runtime import (
     failed_start,
     finished_in_time,
     host_sample,
+    job_timeout,
     kube_credentials,
 )
 from joongi_hub.workspace_volumes import (
@@ -1161,7 +1162,9 @@ class Workspace:
             item["retains_data"] = True
             if any(u.get("pvc_policy") == "temporary" for u in volumes):
                 item["retained_pv"] = True
-        if item["note"].startswith(("step_retry:", "step_image_unavailable:")):
+        if item["note"].startswith(
+            ("step_retry:", "step_image_unavailable:", "waiting_for_readiness:")
+        ):
             field = (
                 "failed_step"
                 if row["target"] == "failed" or row["state"] == "failed"
@@ -1169,7 +1172,13 @@ class Workspace:
             )
             item["note"], item[field] = item["note"].split(":", 1)
         if item["note"].startswith(
-            ("readiness_failed:", "step_exited:", "step_failed:", "step_start_failed:")
+            (
+                "readiness_failed:",
+                "step_exited:",
+                "step_failed:",
+                "step_start_failed:",
+                "job_deadline_exceeded:",
+            )
         ):
             item["note"], item["failed_step"] = item["note"].split(":", 1)
         if row["state"] == "running" and Workspace.setting(db, "policy", {}).get("observability"):
@@ -2252,6 +2261,8 @@ def reconcile(workspace, runtime, row):
             job["resource_ids"] = workspace.setting(db, "kuids:" + identity, {})
             if config["backend"] == "k3s":
                 job["claim_ids"] = workspace.setting(db, "claim:" + identity, {})
+                if config.get("steps"):
+                    job["exit_record"] = workspace.setting(db, "ended:" + identity)
         job["pin_uid"] = lambda *args: persist_recovered_uid(workspace, identity, *args)
         if config["backend"] == "compose" and config.get("steps"):
             job["before_step"] = lambda name: before_step(workspace, job, name)
@@ -2337,6 +2348,13 @@ def reconcile(workspace, runtime, row):
                 if failure := failed_start(job):
                     current = "failed"
                     job["failure"] = failure
+                elif (
+                    current != "missing"
+                    and job["preset"]["backend"] == "k3s"
+                    and config.get("steps")
+                ):
+                    current = "failed"
+                    job["failure"] = job_timeout(job)
                 else:
                     current = "missing"
         if current == "running":
@@ -2379,6 +2397,8 @@ def reconcile(workspace, runtime, row):
         else:
             with workspace.db() as db:
                 workspace.save(db, "check:" + identity, time.time())
+                if job.get("exit_record"):
+                    workspace.save(db, "ended:" + identity, job["exit_record"])
                 db.execute(
                     "UPDATE jobs SET state=?,note=? WHERE id=? AND target IS NULL",
                     (
@@ -2422,7 +2442,8 @@ def prune_history(db):
         "DELETE FROM setting WHERE (key LIKE 'stats:%' OR key LIKE "
         "'lease:%' OR key LIKE 'agent:%' OR key LIKE 'check:%' "
         "OR key LIKE 'owner:%' OR key LIKE 'start:%' OR key LIKE 'claim:%' OR key LIKE 'kuids:%' "
-        "OR key LIKE 'retry:%' OR key LIKE 'clean:%' OR key LIKE 'cause:%' OR key LIKE 'phase:%') "
+        "OR key LIKE 'retry:%' OR key LIKE 'clean:%' OR key LIKE 'cause:%' OR key LIKE 'phase:%' "
+        "OR key LIKE 'ended:%') "
         "AND substr(key,7) NOT IN (SELECT id FROM jobs)"
     )
 

@@ -74,8 +74,14 @@ def guidance(note, *, grouped=False):
         return "k3s 리소스의 UID가 바뀌었습니다. 같은 이름으로 다시 만든 리소스는 남겨 둡니다."
     if note == "workload_spec_changed":
         return "클러스터의 작업 구성이 바뀌어 실행을 중단했습니다."
+    if note == "waiting_for_pod":
+        return "k3s가 작업 Pod를 준비 중입니다."
+    if note == "waiting_for_scheduler":
+        return "k3s에서 Pod를 실행할 노드를 기다립니다. 노드 여유와 요청량을 확인하세요."
+    if note == "waiting_for_readiness" and grouped:
+        return "실행 단계가 준비될 때까지 기다립니다."
     if note == "job_deadline_exceeded":
-        return "k3s의 작업 기한이 지났습니다. 단계별 준비 시간과 실행 기한을 확인하세요."
+        return "k3s 작업 기한이 지났습니다. 마지막 단계와 실행 시간을 확인하세요."
     if note == "step_start_failed":
         return "컨테이너를 시작하지 못했습니다. 이미지와 시작 명령을 확인하세요."
     if note == "step_image_unavailable":
@@ -85,7 +91,7 @@ def guidance(note, *, grouped=False):
     if note == "step_start_blocked":
         return "다음 단계를 시작할 수 없습니다. 실행 권한과 남은 시간을 확인하세요."
     if note == "checking_completion":
-        return "실행 기한이 지나 마지막 검사의 종료 시각을 확인합니다."
+        return "마지막 검사의 종료 시각과 실행 결과를 확인합니다."
     if note in ("readiness_failed", "step_exited", "step_failed"):
         return {
             "readiness_failed": "준비 검사에 실패했습니다. 시작 명령과 검사 설정을 확인하세요.",

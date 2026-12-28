@@ -111,6 +111,8 @@ joongi-hub workspace status --project demo --id "$JOB"
 3. 접수 응답을 잃었을 때만 같은 인자로 다시 요청합니다. 응답을 받았다면 `hub_workspace_status`에서 작업 ID로 확인합니다. `queued_before`는 같은 프로젝트에서 먼저 대기한 건수입니다. 전체 실행 순서나 시작 시각은 자원 상황에 따라 달라집니다.
 4. `failed_step`과 `note`로 실패한 단계를 확인하고, `cleanup`까지 확인합니다. 아직 준비 중이면 `waiting_step`이 표시될 수 있습니다. 수정 후 새 검사를 요청할 때는 최신 `revision`과 새 `request_id`를 사용합니다.
 
+k3s에서 `waiting_for_scheduler`는 노드 배정을 기다리는 상태입니다. `checking_completion`은 마지막 검사의 종료 결과를 확인하는 중입니다. 같은 Job에서 확인한 검사 결과와 종료 시각은 Pod가 먼저 사라져도 보관합니다. Job이나 Pod가 교체됐거나 Job 실패가 확인되면 이전 결과로 성공 처리하지 않습니다. `job_deadline_exceeded`와 함께 표시되는 단계는 마지막으로 준비를 기다리던 단계입니다. 그 단계가 지연의 원인인지는 Pod 이벤트와 로그를 대조해 확인하세요.
+
 작업 관리자는 정리할 때마다 7일이 지난 완료 기록을 지우고 나머지 중 최근 512건만 남깁니다. 관리자가 꺼져 있으면 다음 정리까지 기록이 더 오래 남을 수 있습니다. 같은 요청 ID는 해당 기록이 남아 있는 동안만 중복 실행을 막습니다. [Kubernetes Job](https://kubernetes.io/docs/concepts/workloads/controllers/job/#handling-pod-and-container-failures)은 Pod를 다시 만들 수 있습니다. 외부 결제처럼 중복 실행의 영향이 큰 일은 서비스에서도 중복을 방지해야 합니다.
 
 | 표시 | 확인할 일 |
