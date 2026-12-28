@@ -1636,6 +1636,32 @@ td small {
   padding: 16px;
   margin-block: 10px;
 }
+#workspace-live [data-state='queued'],
+#workspace-live [data-state='cleaning'] {
+  border-left-color: var(--muted);
+}
+.job-limit,
+.job-wait {
+  font-size: 0.9rem;
+  color: var(--muted);
+  line-height: 1.65;
+}
+.job-steps,
+.job-meter,
+.job-reclaimed {
+  color: var(--success);
+  font-weight: 550;
+  font-size: 0.95rem;
+  font-variant-numeric: tabular-nums;
+}
+.job-reason {
+  font-weight: 550;
+  line-height: 1.6;
+}
+.workspace-history > h3 {
+  color: var(--muted);
+  font-size: 0.95rem;
+}
 #workspace-live .workspace-history [data-job] {
   border-left-color: var(--border);
   background: var(--surface);

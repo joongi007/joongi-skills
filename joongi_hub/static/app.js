@@ -17,6 +17,22 @@ let remoteSkill = null;
 let searchQuery = '';
 let csrfToken = '';
 let panelMode = 'persistent';
+let hasHub = true;
+let hasRuntime = true;
+function applyComponents(components) {
+  if (!Array.isArray(components)) return;
+  hasHub = components.includes('hub');
+  hasRuntime = components.includes('runtime');
+  document.body.classList.toggle('runtime-only', !hasHub);
+  if (!hasHub) document.title = '로컬 실행 관리 · Joongi Hub';
+  $('#search-toggle').hidden = !hasHub;
+  for (const node of document.querySelectorAll('.nav [data-view]')) {
+    node.hidden = !hasHub && !['tasks', 'projects', 'settings'].includes(node.dataset.view);
+  }
+  const firstGroup = $('.nav .menu-group');
+  if (firstGroup) firstGroup.hidden = !hasHub;
+  if (!hasHub && !['tasks', 'projects', 'settings'].includes(currentView)) navigate('tasks', true);
+}
 let panelSetup = null;
 let setupRequest = '';
 let panelPage = crypto.randomUUID();
@@ -30,6 +46,7 @@ try {
     if (params.get('view') === 'secrets') currentView = 'secrets';
     if (params.get('view') === 'connections') currentView = 'connections';
     if (params.get('view') === 'settings') currentView = 'settings';
+    if (params.get('view') === 'workspace') currentView = 'tasks';
     if (params.get('view') === 'projects') {
       currentView = 'projects';
       setupRequest = params.get('setup_request') || '';
@@ -50,13 +67,13 @@ let searchTimer;
 let catalogSearch = null;
 let searchOpen = false;
 function syncSearch() {
-  const ready = workspaceStatus === 'ready';
+  const ready = workspaceStatus === 'ready' && hasHub;
   catalogSearch.hidden = !ready || !searchOpen;
   $('#search-toggle').disabled = !ready;
   $('#search-toggle').setAttribute('aria-expanded', String(!catalogSearch.hidden));
 }
 function showSearch(open) {
-  if (!catalogSearch || workspaceStatus !== 'ready') return;
+  if (!hasHub || !catalogSearch || workspaceStatus !== 'ready') return;
   searchOpen = open;
   syncSearch();
   if (open) {
@@ -245,6 +262,7 @@ async function run(action, pendingButton) {
   }
 }
 function navigate(view, fromHistory = false) {
+  if (!hasHub && !['tasks', 'projects', 'settings'].includes(view)) view = 'tasks';
   if (view !== currentView) showNotice('');
   if (appView) {
     appView.close().catch(() => {});
@@ -279,8 +297,8 @@ async function load({ quiet = false, poll = false } = {}) {
   try {
     const [incoming, approvals, permissions] = await Promise.all([
       api('/api/v1/state'),
-      api('/api/v1/approvals'),
-      api('/api/v1/permissions'),
+      hasHub ? api('/api/v1/approvals') : [],
+      hasHub ? api('/api/v1/permissions') : [],
     ]);
     if (id !== loadCounter) return;
     workspaceStatus = 'ready';
@@ -421,7 +439,9 @@ function render() {
         workspaceStatus === 'error' ? '작업 공간을 불러올 수 없습니다' : '작업 공간을 불러오는 중',
         workspaceStatus === 'error'
           ? workspaceError
-          : '선택한 범위의 연결과 스킬을 확인하고 있습니다.',
+          : hasHub
+            ? '선택한 범위의 연결과 스킬을 확인하고 있습니다.'
+            : '실행 상태와 할당량을 확인하고 있습니다.',
       ),
       workspaceStatus === 'error'
         ? button('다시 연결', refreshWorkspace, 'primary')
@@ -3102,6 +3122,7 @@ const { workspaceRuns, workspaceLaunch, refreshWorkspaceLive, renderProjectConte
     title,
     replacePage,
     getProfile: () => activeProfile,
+    hasHub: () => hasHub,
     getProjects: () => projects.map((p) => ({ ...p, name: projectLabel(p) })),
   });
 
@@ -3109,20 +3130,30 @@ function renderTasks() {
   replacePage(
     title(
       '실행 작업',
-      activeProfile === 'global'
-        ? '프로젝트별 자원과 대기열을 확인하세요.'
-        : '실행할 구성을 고르면 Hub가 자원과 포트를 확인합니다.',
+      !hasRuntime
+        ? '연결한 MCP 서버에서 실행한 작업입니다.'
+        : activeProfile === 'global'
+          ? '프로젝트별 자원과 대기열을 확인하세요.'
+          : '실행할 구성을 고르면 Hub가 자원과 포트를 확인합니다.',
     ),
-    activeProfile === 'global'
+    hasRuntime && activeProfile === 'global'
       ? el(
           'div',
           { class: 'scope-prompt' },
-          el('span', {}, '새 작업은 프로젝트를 선택한 뒤 실행할 수 있습니다.'),
-          button('작업 범위 선택', () => $('#profile-select').focus(), 'small'),
+          el(
+            'span',
+            {},
+            projects.length
+              ? '새 작업은 프로젝트를 선택한 뒤 실행할 수 있습니다.'
+              : '테스트를 실행할 프로젝트 폴더를 먼저 등록하세요.',
+          ),
+          projects.length
+            ? button('작업 범위 선택', () => $('#profile-select').focus(), 'small')
+            : button('프로젝트 등록', () => navigate('projects'), 'primary'),
         )
       : null,
-    workspaceRuns(state.workspace_runs),
-    el('section', { class: 'section', id: 'mcp-task-list' }, mcpTaskList()),
+    hasRuntime ? workspaceRuns(state.workspace_runs) : null,
+    hasHub ? el('section', { class: 'section', id: 'mcp-task-list' }, mcpTaskList()) : null,
   );
 }
 
@@ -3413,14 +3444,16 @@ function renderProjects() {
   replacePage(
     title(
       '프로젝트 범위',
-      '에이전트가 보낸 요청을 확인하고, 폴더별로 사용할 공용 스킬과 MCP를 선택하세요.',
+      hasHub
+        ? '에이전트가 보낸 요청을 확인하고, 폴더별로 사용할 공용 스킬과 MCP를 선택하세요.'
+        : '폴더별로 실행 구성을 관리합니다. 같은 저장소의 다른 worktree는 별도 프로젝트로 등록하세요.',
       button('+ 프로젝트', () => run(() => editProject($('#project-form')))),
     ),
     requests,
     target,
     el('div', { id: 'registered-projects' }, registeredProjects()),
   );
-  projectSetup.mount(requests);
+  if (hasHub) projectSetup.mount(requests);
 }
 function registeredProjects() {
   return [
@@ -3469,7 +3502,19 @@ function registeredProjects() {
         el(
           'p',
           {},
-          `공용 스킬 ${project.common_skills.length}개 · 공용 MCP ${project.common_servers.length}개`,
+          hasHub
+            ? `공용 스킬 ${project.common_skills.length}개 · 공용 MCP ${project.common_servers.length}개`
+            : button(
+                '실행 작업 보기',
+                () =>
+                  run(async () => {
+                    resetProfile(project.id);
+                    $('#profile-select').value = project.id;
+                    navigate('tasks');
+                    await load();
+                  }),
+                'small',
+              ),
         ),
         el(
           'details',
@@ -3488,14 +3533,18 @@ function registeredProjects() {
       ? null
       : empty(
           '등록한 프로젝트가 없습니다',
-          '프로젝트 파일을 옮기지 않고, 선택한 공용 도구와 함께 사용할 수 있습니다.',
+          hasHub
+            ? '프로젝트 파일을 옮기지 않고, 선택한 공용 도구와 함께 사용할 수 있습니다.'
+            : '위의 + 프로젝트를 눌러 실행할 폴더를 등록하세요.',
         ),
   ];
 }
 async function editProject(target, project = {}) {
-  const global = await api('/api/v1/project-setup/catalog', {
-    headers: { 'X-Hub-Profile': 'global' },
-  });
+  const global = hasHub
+    ? await api('/api/v1/project-setup/catalog', {
+        headers: { 'X-Hub-Profile': 'global' },
+      })
+    : null;
   const id = el('input', {
     required: true,
     pattern: '[a-z0-9][a-z0-9\\-]*',
@@ -3509,7 +3558,10 @@ async function editProject(target, project = {}) {
     value: project.root || '',
     placeholder: '/mnt/d/Project/my-project',
   });
-  const sources = projectSetup.scope(global.skills, global.servers, project, true);
+  if (!hasHub && project.id) root.readOnly = true;
+  const sources = hasHub
+    ? projectSetup.scope(global.skills, global.servers, project, true)
+    : { node: null, values: () => ({}) };
   if (!project.id) {
     let customName = false,
       customId = false;
@@ -3558,7 +3610,7 @@ async function editProject(target, project = {}) {
               )
             )
               return;
-            if (project.skill_paths) payload.skill_paths = project.skill_paths;
+            if (hasHub && project.skill_paths) payload.skill_paths = project.skill_paths;
             await api('/api/v1/projects', {
               method: 'POST',
               headers: {
@@ -3586,7 +3638,9 @@ async function editProject(target, project = {}) {
       el(
         'p',
         { class: 'muted' },
-        '프로젝트의 .agents/skills 등에서 같은 이름의 스킬을 찾으면 프로젝트 스킬을 우선합니다. 에이전트가 직접 읽는 전역 스킬의 우선순위는 각 에이전트 설정을 따릅니다.',
+        hasHub
+          ? '프로젝트의 .agents/skills 등에서 같은 이름의 스킬을 찾으면 프로젝트 스킬을 우선합니다. 에이전트가 직접 읽는 전역 스킬의 우선순위는 각 에이전트 설정을 따릅니다.'
+          : '다른 폴더를 사용하려면 새 프로젝트를 등록하세요. 기존 프로젝트의 키와 실행 구성을 복사하지 않습니다.',
       ),
       el(
         'div',
@@ -4599,6 +4653,7 @@ function setupPanelLifetime() {
 async function configurePanelLifetime() {
   const info = await api('/api/v1/panel', { headers: { 'X-Hub-Profile': 'global' } });
   panelMode = info.mode;
+  applyComponents(info.components);
   if (panelMode !== 'temporary') return;
   let ended = false;
   const body = () => JSON.stringify({ page: panelPage });
