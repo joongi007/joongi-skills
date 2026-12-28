@@ -25,7 +25,7 @@ async function check(browser, mode) {
       });
       child.once('error', reject);
     });
-    page = await browser.newPage({ viewport: { width: 1360, height: 1060 } });
+    page = await browser.newPage({ viewport: { width: 1360, height: 1130 } });
     page.setDefaultTimeout(8500);
     const errors = [];
     page.on('pageerror', (e) => errors.push(e.message));
@@ -56,7 +56,29 @@ async function check(browser, mode) {
       await capture('runtime');
       await page.setViewportSize({ width: 390, height: 844 });
       await capture('runtime-small');
-      await page.setViewportSize({ width: 1360, height: 1060 });
+      for (const width of [320, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+        for (const [jump, action] of [
+          ['주소 보기', '주소 복사'],
+          ['실행 중인 작업 보기', '환경 중지'],
+          ['대기 작업 보기', '작업 취소'],
+        ]) {
+          const shortcut = page.getByRole('button', { name: new RegExp(jump) });
+          await shortcut.click();
+          const control = page.locator('[data-job]:focus').getByRole('button', { name: action });
+          await control.waitFor();
+          await page.waitForFunction(
+            (label) =>
+              Array.from(document.querySelectorAll('[data-job]:focus button')).some((node) => {
+                const box = node.getBoundingClientRect();
+                return node.innerText === label && box.top >= 0 && box.bottom <= innerHeight;
+              }),
+            action,
+          );
+        }
+      }
+      await page.setViewportSize({ width: 1360, height: 1130 });
       const current = '**/api/v1/state*';
       const updated = async (route) => {
         const response = await route.fetch();

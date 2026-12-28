@@ -151,6 +151,61 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(after["bundled_source"], [])
             self.manage("uninstall")
 
+    def test_web_native_choices_use_same_inventory_and_defaults_as_cli(self):
+        (self.home / ".claude").mkdir()
+        self.manage("install", "--components", "skills,hub", "--agent", "claude")
+        hub = Hub(ROOT / "skills", self.state)
+        self.addCleanup(hub.close)
+        manager = hub.skill_manager
+        manager.home = self.home
+        manager.apply(manager.plan("install", ["usual-korean"], ["codex", "cursor"])["id"])
+        for command in ([], ["update"]):
+            if command:
+                self.manage(*command)
+            state = self.manager().status()
+            for agent in ["codex", "cursor"]:
+                self.assertEqual(state["native_copies"].get(agent), ["usual-korean"])
+                self.assertIn(agent, state["native_only_agents"])
+                self.assertNotIn(agent, self.manager().manifest.get("configs", {}))
+        self.manage("install", "--runtime-only")
+        self.assertFalse((self.home / ".agents/skills/usual-korean").exists())
+        self.assertFalse((self.home / ".cursor/skills/usual-korean").exists())
+
+    def test_named_copy_does_not_opt_into_future_bundle_additions(self):
+        import shutil
+
+        from tests.test_projects import skill
+
+        (self.home / ".claude").mkdir()
+        self.manage("install", "--components", "skills,hub", "--agent", "claude")
+        self.manage("install", "--skills-only", "--agent", "cursor", "--skill", "usual-korean")
+        changed = self.home / "next"
+        shutil.copytree(self.manager().runtime, changed)
+        skill(changed / "skills", "upcoming-skill", "new release")
+        updater = Installer(self.home, changed)
+        updater.updating = True
+        updater.install()
+        state = self.manager().status()
+        self.assertIn("upcoming-skill", state["native_copies"]["claude"])
+        self.assertEqual(state["native_copies"]["cursor"], ["usual-korean"])
+
+    def test_agent_exclusions_work_even_when_no_default_skills_are_enabled(self):
+        for flag in ("--hub-only", "--runtime-only"):
+            self.manage("install", flag, "--agent", "claude")
+            self.manage(
+                "install", "--skills-only", "--agent", "codex", "--exclude-category", "design"
+            )
+            for command in ([], ["update"]):
+                if command:
+                    self.manage(*command)
+                native = self.manager().status()["native_copies"]
+                self.assertEqual(
+                    native["codex"],
+                    ["development-workflows", "engineering-playbook", "usual-korean"],
+                )
+                self.assertEqual(native["claude"], [])
+            self.manage("uninstall")
+
     def test_new_skill_only_agent_is_not_an_mcp_target_on_update(self):
         for initial in ([], ["--hub-only"], ["--runtime-only"], ["--components", "hub,runtime"]):
             with tempfile.TemporaryDirectory() as tmp:

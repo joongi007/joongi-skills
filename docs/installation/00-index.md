@@ -126,7 +126,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 install --
 & "$HOME/.local/bin/joongi-skills.cmd" status
 ```
 
-- 최초 설치에서 `--skill`을 생략하면 전체를 선택한다. 처음으로 `--skill`을 쓰면 지정한 이름만 기본 업데이트 대상이 된다. 이후 공통 설치에서 `--skill`을 반복하면 이름이 누적되며 새 에이전트에도 적용된다. 기존 Hub에서 `install --skills-only --agent codex --skill usual-korean`으로 추가한 사본은 Codex에만 반영한다. 다른 에이전트의 업데이트 대상과 Hub 검색 원본은 유지한다.
+- 최초 설치에서 `--skill`을 생략하면 전체를 선택한다. 처음으로 `--skill`을 쓰면 지정한 이름만 기본 업데이트 대상이 된다. 이후 공통 설치에서 `--skill`을 반복하면 이름이 누적되며 새 에이전트에도 적용된다. 기존 Hub에서 `install --skills-only --agent codex --skill usual-korean`으로 추가한 사본은 Codex에만 반영한다. 다른 에이전트의 업데이트 대상과 Hub 검색 원본은 유지한다. 웹 설치 관리나 CLI로 처음 스킬만 따로 설치한 에이전트는 `native_only_agents`에 표시한다. 새 에이전트에 이름을 골라 설치했다면 다음 버전의 새 스킬도 자동으로 추가하지 않는다.
 - `--reset-skill-selection`으로 이름·제외 목록과 에이전트별 선택을 비운다. 같은 명령에 `--skill`을 붙여 새 목록을 정하거나 생략해 전체를 선택한다. 선택을 초기화하면서 이름을 줄이면 기존에 관리하던 미선택 사본이 제거될 수 있다. 카테고리 제외에 따른 제거 대상은 `--dry-run`으로 확인한다.
 - Hub가 이미 설치된 환경에서 스킬만 갱신하거나 제거하려면 `update --skills-only`, `uninstall --skills-only`를 사용한다. 기존 Hub 실행 파일·MCP 등록은 계속 사용하며 설치 계약상 수정된 사본과 타 도구 소유 파일은 보호한다.
 - 스킬만 설치한 뒤 Hub를 추가하려면 클론 또는 다운로드 설치의 `install` 명령에 `--with-hub`를 붙인다.

@@ -46,7 +46,11 @@ async function main() {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('console', (message) => {
-    if (message.type() === 'error') errors.push(message.text());
+    if (message.type() === 'error') {
+      const source = message.location().url;
+      const path = source?.startsWith('http') ? new URL(source).pathname : '';
+      errors.push([path, message.text()].filter(Boolean).join(' '));
+    }
   });
   await page.goto(
     address +
@@ -256,7 +260,7 @@ async function main() {
         'install.js': 'application/javascript',
         'screens/search.png': 'image/png',
         'screens/project-setup.png': 'image/png',
-        'screens/budget.png': 'image/png',
+        'screens/runtime.png': 'image/png',
       };
       if (!Object.hasOwn(allowed, name)) return route.fulfill({ status: 404, body: '' });
       return route.fulfill({
@@ -266,6 +270,9 @@ async function main() {
     });
   }
   await page.goto('https://pages.example/joongi-skills/');
+  const preview = page.locator('img[src="screens/runtime.png"]');
+  await preview.scrollIntoViewIfNeeded();
+  await preview.evaluate((image) => image.decode());
   await page.getByRole('tab', { name: 'macOS · Linux · WSL', exact: true }).waitFor();
   if (
     !(await page.locator('#shell-command').textContent()).includes(

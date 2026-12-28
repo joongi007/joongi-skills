@@ -403,6 +403,8 @@ class SkillManager:
                         raise RpcError(-32602, "출처 스냅샷이 계획 이후 변경되었습니다.")
                     key = action["key"]
                     if not self.hub.project and plan["operation"] in {"install", "remove"}:
+                        if plan["operation"] == "install":
+                            installer.record_native_agent(action["agent"])
                         installer.manifest.setdefault("skill_overrides", {})[key] = (
                             plan["operation"] == "install"
                         )

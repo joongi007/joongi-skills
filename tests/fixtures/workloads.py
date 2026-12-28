@@ -180,9 +180,17 @@ def run_batch(case, profiles, count, backend):
     case.assertEqual(len(set(ids)), count)
     peak = 0
     finished = []
-    while time.monotonic() - start < 180:
+    transitions = {identity: [] for identity in ids}
+    # Each pair has its own 120s execution limit. Queueing consumes batch time only.
+    timeout = 60 + 120 * ((count + 1) // 2)
+    while time.monotonic() - start < timeout:
         tick(case.ws, case.runtime, sample())
         rows = [case.ws.status(None, identity) for identity in ids]
+        for row in rows:
+            trace = transitions[row["id"]]
+            point = [row["state"], row.get("note") or ""]
+            if len(trace) < 16 and (not trace or trace[-1][1:] != point):
+                trace.append([round(time.monotonic() - start, 2), *point])
         active = [r for r in rows if r["started"] and not r["finished"]]
         peak = max(peak, len(active))
         case.assertLessEqual(len(active), 2)
@@ -218,6 +226,8 @@ def run_batch(case, profiles, count, backend):
         "finished": len(finished),
         "peak_reservations": peak,
         "wall_s": round(elapsed, 2),
+        "transitions_s": list(transitions.values()),
+        "reserved_s": [round(r["finished"] - r["started"], 2) for r in finished],
         "wait_s": [round(r["started"] - r["created"], 2) for r in finished],
         "end_to_end_s": [round(r["finished"] - r["created"], 2) for r in finished],
         "max_process_peak_sum_mib": round(max(memory), 2),

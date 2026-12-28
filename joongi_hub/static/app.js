@@ -3129,31 +3129,34 @@ const { workspaceRuns, workspaceLaunch, refreshWorkspaceLive, renderProjectConte
   });
 
 function renderTasks() {
+  const globalRuns = hasRuntime && activeProfile === 'global';
+  const chooseProject = () => {
+    const select = $('#profile-select');
+    select.focus();
+    if (select.showPicker) {
+      try {
+        select.showPicker();
+      } catch {
+        // Keyboard focus still lets the user select a project.
+      }
+    }
+  };
   replacePage(
     title(
       '실행 작업',
       !hasRuntime
         ? '연결한 MCP 서버에서 실행한 작업입니다.'
-        : activeProfile === 'global'
-          ? '프로젝트별 자원과 대기열을 확인하세요.'
+        : globalRuns
+          ? projects.length
+            ? '공용에서는 모든 프로젝트가 보입니다. 새 작업은 프로젝트를 선택해 시작하세요.'
+            : '테스트를 실행할 프로젝트 폴더를 먼저 등록하세요.'
           : '실행할 구성을 고르면 Hub가 자원과 포트를 확인합니다.',
+      globalRuns
+        ? projects.length
+          ? button('프로젝트 선택', chooseProject, 'small run-project')
+          : button('프로젝트 등록', () => navigate('projects'), 'primary')
+        : null,
     ),
-    hasRuntime && activeProfile === 'global'
-      ? el(
-          'div',
-          { class: 'scope-prompt' },
-          el(
-            'span',
-            {},
-            projects.length
-              ? '공용 화면에서는 모든 프로젝트를 봅니다. 새 작업은 프로젝트를 고른 뒤 실행하세요.'
-              : '테스트를 실행할 프로젝트 폴더를 먼저 등록하세요.',
-          ),
-          projects.length
-            ? button('프로젝트 선택', () => $('#profile-select').focus(), 'small')
-            : button('프로젝트 등록', () => navigate('projects'), 'primary'),
-        )
-      : null,
     hasRuntime ? workspaceRuns(state.workspace_runs) : null,
     hasHub ? el('section', { class: 'section', id: 'mcp-task-list' }, mcpTaskList()) : null,
   );

@@ -772,6 +772,41 @@ class Installer:
             if (key in owned) != default:
                 overrides.setdefault(key, key in owned)
 
+    def record_native_agent(self, agent, *, named=True):
+        """A native skill install does not grant permission to configure MCP."""
+        manifest = self.manifest
+        if agent not in manifest.get("configs", {}):
+            native_only = set(manifest.get("native_only_agents", ()))
+            if named and agent not in manifest.get("agents", ()):
+                manifest.setdefault("agent_selection", {})[agent] = {"mode": "named"}
+            native_only.add(agent)
+            manifest["native_only_agents"] = sorted(native_only)
+        manifest["agents"] = sorted({*manifest.get("agents", ()), agent})
+
+    def _native_selection(self, agent, *, scoped, reset, names, categories, restore):
+        """Keep the default for future releases separate from per-name exceptions."""
+        rules = self.manifest.setdefault("agent_selection", {})
+        rule = rules.get(agent, {})
+        if scoped:
+            if reset:
+                rule = {"mode": "named" if names else "all"}
+                prefix = AGENTS[agent][1] + "/"
+                overrides = self.manifest.setdefault("skill_overrides", {})
+                for key in list(overrides):
+                    if key.startswith(prefix):
+                        del overrides[key]
+            elif (
+                not rule
+                and not names
+                and (restore or not self.updating)
+                and self.manifest.get("native_skills_disabled")
+            ):
+                rule = {"mode": "all"}
+            if categories:
+                rule["excluded"] = sorted({*rule.get("excluded", ()), *categories})
+            rules[agent] = rule
+        return rule
+
     def _check_runtime_idle(self):
         # An active reservation must keep its worker and cleanup path.
         if not self.hub_installed() or self.manifest.get("wsl_backend"):
@@ -958,6 +993,7 @@ class Installer:
             self.manifest["install_id"] = secrets.token_hex(16)
         if reset_skill_selection and not scoped:
             self.manifest.pop("skill_overrides", None)
+            self.manifest.pop("agent_selection", None)
         if not keep_hub and (
             not self.manifest["entries"]
             or reset_skill_selection
@@ -1121,6 +1157,7 @@ class Installer:
                     known = agent in self.manifest.get("configs", {})
                     native_only = set(self.manifest.get("native_only_agents", ()))
                     if keep_hub and not known:
+                        self.record_native_agent(agent, named=scoped and bool(skill_names))
                         native_only.add(agent)
                     elif (
                         not skills_only
@@ -1139,6 +1176,15 @@ class Installer:
                     target = self.home / AGENTS[agent][1]
                     current_skills = set()
                     overrides = self.manifest.setdefault("skill_overrides", {})
+                    rule = self._native_selection(
+                        agent,
+                        scoped=scoped,
+                        reset=reset_skill_selection,
+                        names=skill_names,
+                        categories=incoming,
+                        restore=restore_native,
+                    )
+                    omit = excluded.union(rule.get("excluded", ()))
                     for skill in sorted(native_source.iterdir()):
                         if skill.is_dir() and (skill / "SKILL.md").is_file():
                             key = AGENTS[agent][1] + "/" + skill.name
@@ -1149,22 +1195,10 @@ class Installer:
                                 continue
                             categories = builtin_categories(skill.name)
                             if scoped:
-                                if agent in native_only and skill_names:
-                                    overrides.setdefault(key, key in self.manifest["entries"])
                                 if set(incoming).intersection(categories):
                                     overrides[key] = False
-                                elif reset_skill_selection:
-                                    overrides[key] = not skill_names or skill.name in skill_names
-                                elif (
-                                    skill_names
-                                    and skill.name in skill_names
-                                    or not skill_names
-                                    and not incoming
-                                    and (not self.updating or restore_native)
-                                    and self.manifest.get("native_skills_disabled")
-                                    and (not chosen or skill.name in chosen)
-                                ):
-                                    overrides[key] = not excluded.intersection(categories)
+                                elif skill_names and skill.name in skill_names:
+                                    overrides[key] = True
                             elif set(incoming).intersection(categories) or (
                                 skill_names and skill.name in skill_names
                             ):
@@ -1172,9 +1206,11 @@ class Installer:
                             default = not self.manifest.get("native_skills_disabled") and (
                                 not chosen or skill.name in chosen
                             )
+                            if rule.get("mode") in {"named", "all"}:
+                                default = rule["mode"] == "all"
                             if not overrides.get(key, default):
                                 continue
-                            if not overrides.get(key) and excluded.intersection(categories):
+                            if not overrides.get(key) and omit.intersection(categories):
                                 self.messages.append(
                                     f"Skip excluded skill for {agent}: {skill.name}"
                                 )
@@ -1199,9 +1235,7 @@ class Installer:
                                 and chosen
                                 and key[len(prefix) :] in available
                                 and overrides.get(key, True)
-                                and not excluded.intersection(
-                                    builtin_categories(key[len(prefix) :])
-                                )
+                                and not omit.intersection(builtin_categories(key[len(prefix) :]))
                             ):
                                 continue
                             stale = self.home / key
@@ -1210,7 +1244,7 @@ class Installer:
                                 continue
                             reason = (
                                 "excluded"
-                                if excluded.intersection(builtin_categories(key[len(prefix) :]))
+                                if omit.intersection(builtin_categories(key[len(prefix) :]))
                                 else "retired"
                             )
                             if not stale.exists() or self._managed_matches(stale, entry):
@@ -1308,6 +1342,7 @@ class Installer:
         if keep_hub:
             self.manifest["native_skills_disabled"] = True
             self.manifest.pop("skill_overrides", None)
+            self.manifest.pop("agent_selection", None)
             self.manifest.pop("separate_native", None)
         for key, entry in list(self.manifest["entries"].items()):
             if keep_hub and not any(key.startswith(folder + "/") for _, folder in AGENTS.values()):
@@ -1343,6 +1378,7 @@ class Installer:
                 "install_id",
                 "skill_overrides",
                 "skill_selection_version",
+                "agent_selection",
                 "skipped_agents",
                 "native_skills_disabled",
                 "skill_pins",

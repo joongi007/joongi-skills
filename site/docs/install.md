@@ -17,7 +17,7 @@
 | 원하는 결과 | 옵션 | 설치 후 첫 확인 |
 |---|---|---|
 | 에이전트에서 스킬만 사용 | `--skills-only` | 새 세션에서 [스킬 요청](skills.md#요청-예시) |
-| 내 스킬 폴더나 외부 MCP만 연결 | `--hub-only` | 빈 목록에 [MCP 등록](mcp.md) |
+| 내 스킬 폴더나 외부 MCP만 연결 | `--hub-only` | 기본 스킬과 외부 서버 없이 시작합니다. 내장 도구에서 [외부 MCP를 등록](mcp.md)하세요. |
 | 개발 서버와 테스트만 관리 | `--runtime-only` | [실행 작업](workspace.md)에서 공용 예산 확인 |
 | 기본 스킬 없이 두 기능 사용 | `--components 'hub,runtime'` | 에이전트의 MCP 목록에 `joongi-hub` 한 개 등록 |
 
@@ -48,7 +48,12 @@ PowerShell에서 실행합니다. WSL에 설치하려면 WSL 터미널에서 Bas
 & ([scriptblock]::Create((Invoke-RestMethod 'https://joongi007.github.io/joongi-skills/install.ps1'))) install
 ```
 
-Windows 에이전트에서 WSL의 작업을 관리할 수 있습니다. WSL에서 먼저 설치하고, Windows에서도 같은 구성을 골라 PowerShell 명령 끝에 `--wsl-distribution 'Ubuntu'`를 추가하세요. `Ubuntu`는 `wsl.exe -l -q`에 표시된 배포판 이름으로 바꿉니다. Windows에서 `joongi-skills status`를 실행했을 때 `delegated_to_wsl`이 `true`인지 확인하세요.
+**Windows 에이전트에서 개발 서버와 테스트를 관리하려면** 다음 순서를 따르세요.
+
+1. PowerShell에서 `wsl.exe -l -q`로 설치한 배포판 이름을 확인하세요. WSL 터미널에서 Docker Compose와 단일 노드 k3s 중 하나를 준비하세요.
+2. WSL에서 Bash 명령으로 로컬 실행 관리를 포함해 설치하세요. 실행만 필요하면 `--runtime-only`를 붙입니다.
+3. Windows에서도 같은 구성을 고르고 PowerShell 설치 명령 끝에 `--wsl-distribution 'Ubuntu'`를 추가하세요. `Ubuntu`는 1단계에서 확인한 이름으로 바꾸세요.
+4. Windows에서 `joongi-skills status`를 실행해 `delegated_to_wsl`이 `true`인지 확인하세요. 작업 관리자와 실행 이미지는 WSL에서 관리합니다.
 
 `LocalApplicationData is unavailable`이 뜨면 Windows 사용자 프로필에서 `AppData\Local` 폴더에 접근할 수 있는지 확인한 뒤 다시 실행하세요.
 
@@ -74,8 +79,10 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 
 - 이름을 골라 설치했다면 `--skill engineering-playbook`으로 기존 목록에 하나를 더할 수 있습니다. 전체를 설치한 뒤 처음으로 `--skill`을 쓰면 그때 지정한 이름만 기본 업데이트 대상이 됩니다. 나머지 사본은 남습니다.
 - 디자인 묶음을 제외하려면 `--exclude-category design`을 붙이세요. 이 경우 설치기가 관리하는 미수정 사본은 제거 대상입니다.
-- `--reset-skill-selection`은 이름 선택, 제외 목록, 에이전트별 선택을 지웁니다. 다른 옵션을 주지 않으면 다시 전체를 선택합니다. `--reset-skill-selection --skill usual-korean`은 이후 갱신할 스킬을 하나로 줄이고 다른 사본은 남겨 둡니다. 먼저 `--dry-run`으로 파일 변경 계획을 확인하세요.
+- `--reset-skill-selection`은 이름 선택, 제외 목록, 에이전트별 선택을 지웁니다. 다른 옵션을 주지 않으면 다시 전체를 선택합니다. `--reset-skill-selection --skill usual-korean`은 `usual-korean`만 선택합니다. 나머지 스킬 중 설치기가 관리하는 사본은 수정하거나 버전을 고정하지 않았다면 제거될 수 있습니다. 먼저 `--dry-run`으로 파일 변경 계획을 확인하세요.
 - 나중에 Hub도 쓰려면 위의 운영체제별 설치 명령을 다시 실행하면서 `install --with-hub`를 사용하세요. 설치한 관리 명령도 기존의 전체 저장소나 서명된 배포본을 다시 사용할 수 있으면 `joongi-skills install --components 'skills,hub'`로 전환할 수 있습니다.
+
+기존 Hub에서 새 에이전트에 스킬 하나만 추가하려면 공용 설치 관리에서 대상과 이름을 고르거나 `joongi-skills install --skills-only --agent codex --skill usual-korean`을 실행하세요. 다음 업데이트에서 이 에이전트에 다른 스킬이나 MCP 연결을 자동으로 추가하지 않습니다. 나중에 MCP도 연결하려면 `joongi-skills install --agent codex`를 실행하세요.
 
 스킬만 설치한 환경에서도 아래의 `joongi-skills status`, `update`, `uninstall` 명령을 그대로 씁니다. 이미 Hub가 있다면 스킬만 갱신하거나 제거할 때 `update --skills-only` 또는 `uninstall --skills-only`를 사용하세요.
 

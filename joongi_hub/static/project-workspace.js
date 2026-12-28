@@ -99,15 +99,42 @@ window.createProjectViews = ({
     const sameProject = busy.filter((job) => job.profile === firstWaiter?.profile);
     const occupied = sameProject.length >= work.policy.per_project ? sameProject : busy;
     const occupiedNames = occupied.slice(0, 2).map((job) => job.profile + ' / ' + job.name);
+    const running = active.filter((job) => job.state === 'running');
+    const queued = active.filter((job) => ['starting', 'queued'].includes(job.state));
+    const accessible = active.filter((job) => job.endpoints?.length);
+    const stat = (label, value, destination, description) => {
+      const content = [el('small', {}, label), el('strong', {}, value)];
+      if (!destination) return el('div', {}, content);
+      const id = 'run-' + destination.id;
+      return el(
+        'button',
+        {
+          type: 'button',
+          class: 'job-jump',
+          'aria-controls': id,
+          'aria-label': label + ' ' + value + '개 · ' + description,
+          'data-jump': id + '-' + label,
+          onClick: () => {
+            const target = document.getElementById(id);
+            target?.focus({ preventScroll: true });
+            target?.scrollIntoView({ block: 'center' });
+          },
+        },
+        content,
+      );
+    };
     const summary = el(
       'div',
       { class: 'resource-overview', 'aria-label': '실행 현황' },
-      ...[
-        ['실행 중', active.filter((j) => j.state === 'running').length],
-        ['시작·대기', active.filter((j) => ['starting', 'queued'].includes(j.state)).length],
-        ['서비스 주소', active.reduce((n, j) => n + (j.endpoints?.length || 0), 0)],
-        ['연결 종료 시 회수', work.policy.agent_sessions ? '켜짐' : '꺼짐'],
-      ].map(([label, value]) => el('div', {}, el('small', {}, label), el('strong', {}, value))),
+      stat('실행 중', running.length, running[0], '실행 중인 작업 보기'),
+      stat('시작·대기', queued.length, firstWaiter || queued[0], '대기 작업 보기'),
+      stat(
+        '접속 주소',
+        accessible.reduce((n, j) => n + j.endpoints.length, 0),
+        accessible[0],
+        '주소 보기',
+      ),
+      stat('연결 종료 시 자동 중지', work.policy.agent_sessions ? '켜짐' : '꺼짐'),
     );
     const rank = { cleaning: 0, running: 1, starting: 2, queued: 3 };
     const rows = work.jobs
@@ -148,7 +175,13 @@ window.createProjectViews = ({
         stop.dataset.liveControl = 'stop:' + job.id;
         return el(
           'section',
-          { class: 'connection', 'data-job': job.id, 'data-state': job.state },
+          {
+            class: 'connection',
+            id: 'run-' + job.id,
+            tabindex: '-1',
+            'data-job': job.id,
+            'data-state': job.state,
+          },
           el(
             'div',
             { class: 'connection-head' },
@@ -345,7 +378,15 @@ window.createProjectViews = ({
     }
     const older = next.querySelector('.older-jobs');
     if (older) older.open = !!live.querySelector('.older-jobs[open]');
+    const jump = focused?.dataset.jump;
+    const row = focused?.dataset.job;
     live.replaceChildren(...next.children);
+    if (jump || row) {
+      const target = [...live.querySelectorAll('[data-jump], [data-job]')].find((node) =>
+        jump ? node.dataset.jump === jump : node.dataset.job === row,
+      );
+      target?.focus({ preventScroll: true });
+    }
     if (live.contains(focused) && focused !== document.activeElement)
       focused.focus({ preventScroll: true });
   }
