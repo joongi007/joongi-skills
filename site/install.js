@@ -1,12 +1,4 @@
 'use strict';
-const tour = document.querySelector('.tour-example');
-if (tour) {
-  const phone = window.matchMedia('(max-width: 720px)');
-  if (phone.matches) tour.open = false;
-  phone.addEventListener('change', (event) => {
-    if (!event.matches) tour.open = true;
-  });
-}
 const base = new URL('./', location.href);
 const shellUrl = new URL('install.sh', base).href;
 const windowsUrl = new URL('install.ps1', base).href;
@@ -32,7 +24,7 @@ if (location.protocol !== 'https:') {
   document.querySelector('#windows-command').textContent =
     'powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\\install.ps1 install';
   for (const hint of document.querySelectorAll('.install-panel .install-hint'))
-    hint.textContent = '설치 계획만 보려면 명령 끝에 --dry-run을 붙이세요.';
+    hint.textContent = '설치 계획만 보려면 변경 사항만 확인하는 옵션을 선택하세요 (--dry-run).';
   document.querySelector('#shell-verified-command').textContent =
     '로컬 미리보기에서는 원격 서명 검증 명령을 제공하지 않습니다. 공개 사이트 또는 보안 설치 문서를 사용하세요.';
   document.querySelector('#windows-verified-command').textContent =
@@ -53,14 +45,14 @@ const components = new Map([
     'default',
     [
       '',
-      '첫 설치에는 스킬·MCP Hub·로컬 실행 관리가 포함됩니다. 다시 설치하면 기존 구성을 유지합니다.',
+      '처음에는 스킬·MCP Hub·로컬 실행 관리를 모두 설치합니다. 다시 설치하면 기존 구성을 유지합니다.',
     ],
   ],
   [
     'skills',
     [
       ' --skills-only',
-      '에이전트에 스킬만 설치하고 기존 Hub는 유지합니다. Windows에서는 WSL 없이 PowerShell로 설치할 수 있습니다.',
+      '에이전트에 스킬을 복사합니다. 이미 설치한 Hub의 검색 범위와 MCP 등록은 그대로 둡니다.',
     ],
   ],
   [
@@ -71,12 +63,12 @@ const components = new Map([
     'runtime',
     [
       ' --runtime-only',
-      'Linux·WSL에서 Docker Compose와 k3s 중 하나를 준비하세요. 기본 스킬과 외부 MCP는 포함하지 않습니다.',
+      '개발 서버와 테스트를 관리합니다. 기본 스킬과 외부 MCP는 포함하지 않습니다.',
     ],
   ],
   [
     'skills,hub',
-    [" --components 'skills,hub'", '기본 스킬을 설치합니다. 외부 MCP는 직접 추가하세요.'],
+    [" --components 'skills,hub'", '스킬과 MCP Hub를 설치합니다. 외부 MCP는 직접 추가하세요.'],
   ],
   [
     'hub,runtime',
@@ -91,10 +83,7 @@ const components = new Map([
   ],
   [
     'skills,hub,runtime',
-    [
-      " --components 'skills,hub,runtime'",
-      '기본 스킬, MCP 연결, 로컬 실행 관리를 모두 설치합니다.',
-    ],
+    [" --components 'skills,hub,runtime'", '스킬, MCP 연결, 로컬 실행 관리를 모두 설치합니다.'],
   ],
 ]);
 const commands = [...document.querySelectorAll('.install-panel pre')].map((node) => ({
@@ -102,12 +91,45 @@ const commands = [...document.querySelectorAll('.install-panel pre')].map((node)
   original: node.textContent,
   verified: node.id.endsWith('-verified-command'),
 }));
+const dryRun = document.querySelector('#dry-run');
+const copyNotice = document.querySelector('#copy-notice');
+const copyButtons = [...document.querySelectorAll('[data-copy]')];
+const labels = new Map(copyButtons.map((button) => [button, button.textContent]));
+let copyTimer;
+let copyVersion = 0;
+let renderedFlags;
+function resetCopy() {
+  copyVersion++;
+  clearTimeout(copyTimer);
+  for (const button of copyButtons) button.textContent = labels.get(button);
+  copyNotice.textContent = '';
+  copyNotice.classList.add('sr-only');
+}
 function selectComponents() {
-  const [flags, explanation] = components.get(choice.value);
+  const [options, explanation] = components.get(choice.value);
+  const flags = options + (dryRun.checked ? ' --dry-run' : '');
+  if (flags === renderedFlags) return;
+  renderedFlags = flags;
+  document.querySelector('#preview-note').hidden = !dryRun.checked;
   overview.textContent = explanation;
-  document.querySelector('#windows-runtime').hidden =
-    choice.value !== 'default' && !choice.value.includes('runtime');
+
   warning.hidden = choice.value === 'default' || choice.value === 'skills';
+  choice.setAttribute(
+    'aria-describedby',
+    warning.hidden ? 'component-info' : 'component-info component-warning',
+  );
+  const defaultInstall = choice.value === 'default';
+  const selected = choice.value.split(',');
+  for (const hint of document.querySelectorAll('#runtime-prerequisites, #windows-runtime'))
+    hint.hidden = !defaultInstall && !selected.includes('runtime');
+  document.querySelector('#first-use-note').hidden = !defaultInstall;
+  document.querySelector('#session-help').textContent =
+    choice.value === 'skills'
+      ? '에이전트에서 새 세션을 열고 설치한 스킬을 이름으로 불러 보세요.'
+      : '에이전트에서 새 세션을 열거나 joongi-hub 연결을 다시 여세요.';
+  for (const item of document.querySelectorAll('[data-part]')) {
+    item.hidden = !defaultInstall && !selected.includes(item.dataset.part);
+  }
   for (const { node, original, verified } of commands) {
     if (!verified) node.textContent = original + flags;
     else if (location.protocol === 'https:') {
@@ -117,13 +139,18 @@ function selectComponents() {
       );
     }
   }
-  document.querySelector('#copy-notice').textContent = '';
+  resetCopy();
 }
 choice.addEventListener('change', selectComponents);
+dryRun.addEventListener('change', selectComponents);
+// History navigation can restore form values without firing change.
+window.addEventListener('pageshow', selectComponents);
+window.addEventListener('popstate', () => setTimeout(selectComponents, 0));
 document.querySelector('.install-choice').hidden = false;
 selectComponents();
 const tabs = [...document.querySelectorAll('[role=tab]')];
 function activate(tab) {
+  resetCopy();
   for (const item of tabs) {
     const selected = item === tab;
     item.setAttribute('aria-selected', String(selected));
@@ -152,25 +179,73 @@ for (const tab of tabs) {
     }
   });
 }
-for (const button of document.querySelectorAll('[data-copy]'))
+for (const button of copyButtons)
   button.addEventListener('click', async () => {
-    const text = document.getElementById(button.dataset.copy).textContent;
+    selectComponents();
+    resetCopy();
+    const version = copyVersion;
+    const command = document.getElementById(button.dataset.copy);
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(command.textContent);
+      if (version !== copyVersion) return;
       button.textContent = '복사됨 ✓';
-      document.querySelector('#copy-notice').textContent =
-        `${button.dataset.copy.includes('verified') ? '서명 확인 설치' : '설치'} 명령을 복사했습니다. 터미널에 붙여넣어 실행하세요.`;
-      setTimeout(() => {
-        button.textContent = button.dataset.copy.includes('verified') ? '복사' : '명령 복사';
-      }, 2200);
+      copyNotice.textContent = dryRun.checked
+        ? '변경 사항 확인 명령을 복사했습니다.'
+        : '설치 명령을 복사했습니다. 터미널에 붙여넣어 실행하세요.';
+      copyTimer = setTimeout(resetCopy, 2200);
     } catch {
+      if (version !== copyVersion) return;
       const range = document.createRange();
-      range.selectNodeContents(document.getElementById(button.dataset.copy));
+      range.selectNodeContents(command);
       const selection = window.getSelection();
       selection.removeAllRanges();
       selection.addRange(range);
       button.textContent = '선택됨';
-      document.querySelector('#copy-notice').textContent =
-        '명령이 선택되었습니다. 키보드로 복사하세요.';
+      copyNotice.textContent = '명령이 선택되었습니다. 키보드로 복사하거나 길게 눌러 복사하세요.';
+      copyNotice.classList.remove('sr-only');
     }
   });
+
+const showcase = document.querySelector('.showcase');
+showcase.classList.add('enhanced');
+for (const pick of showcase.querySelectorAll('[data-pick]')) {
+  pick.addEventListener('click', () => {
+    choice.value = pick.dataset.pick;
+    selectComponents();
+    location.hash = 'install';
+    document.querySelector('#install').scrollIntoView();
+    choice.focus({ preventScroll: true });
+  });
+}
+
+const nextStep = document.querySelector('#next-step');
+const jobs = [...document.querySelectorAll('.runtime .job')];
+const firstStep = jobs.map((job) => [
+  job.classList.contains('running') ? 'running' : 'waiting',
+  job.querySelector('.status').textContent,
+  job.querySelector('p').textContent,
+]);
+const steps = [
+  firstStep,
+  [
+    ['done', '완료', 'API 테스트가 끝나 자원을 반납했습니다.'],
+    ['running', '실행 중', '대기하던 통합 테스트가 시작됐습니다.'],
+  ],
+  [
+    ['done', '완료', '다음 작업에 자원을 쓸 수 있습니다.'],
+    ['done', '완료', '임시 컨테이너를 정리했습니다.'],
+  ],
+];
+let step = 0;
+nextStep.hidden = false;
+nextStep.addEventListener('click', () => {
+  step = (step + 1) % steps.length;
+  for (const [index, job] of jobs.entries()) {
+    const [state, label, message] = steps[step][index];
+    job.className = 'job ' + state;
+    job.querySelector('.status').textContent = label;
+    job.querySelector('p').textContent = message;
+  }
+  nextStep.firstElementChild.textContent = step === steps.length - 1 ? '처음부터 ' : '다음 단계 ';
+  nextStep.lastElementChild.textContent = step === steps.length - 1 ? '↻' : '→';
+});

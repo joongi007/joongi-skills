@@ -13,6 +13,7 @@
     <title>Joongi Hub 문서</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="tokens.css" />
+    <link rel="stylesheet" href="navigation.css" />
     <link rel="stylesheet" href="docs.css" />
     <link rel="stylesheet" href="guide.css" />
   </head>
@@ -25,108 +26,95 @@
         <section id="purpose" class="guide-intro" aria-labelledby="guide-title">
           <h1 id="guide-title">Joongi Hub 문서</h1>
           <p class="guide-lead"
-            >스킬로 작업 지침을 나누고, MCP Hub로 외부 도구를 연결하고, 로컬 실행 관리로 개발 서버와
-            테스트에 자원을 배정합니다. 필요한 기능부터 시작하세요.</p
+            >스킬만 써도 되고, MCP로 외부 서비스를 연결하거나 로컬에서 테스트를 관리할 수도
+            있습니다. 설치했다면 에이전트에 첫 요청을 보내 보세요.</p
           >
           <div class="guide-actions"
-            ><a class="guide-primary" href="docs/install.html">설치 방법</a
-            ><a href="docs/start.html">구성별 첫 사용</a></div
-          ></section
-        >
-        <section id="details" class="guide-section" aria-labelledby="details-title">
-          <h2 id="details-title">하려는 일로 찾기</h2>
+            ><a class="guide-primary" href="docs/start.html">구성별 첫 사용</a>
+            <a href="docs/install.html">설치 방법</a>
+            <a href="docs/start.html#section-관리-화면-열기">관리 화면 열기</a></div
+          >
+        </section>
+        <section id="details" class="guide-section" aria-labelledby="details-title"
+          ><h2 id="details-title">작업별 사용법</h2>
           <div class="routes"
-            ><section
-              ><h3>스킬과 도구 찾기</h3
+            ><section id="skills"
+              ><h3>스킬로 작업하기</h3
               ><ul
-                ><li id="skills"
-                  ><span
-                    ><a href="docs/skills.html#section-기본-스킬">스킬별 용도와 요청 예시</a></span
-                  ></li
-                ><li id="toolkits"
-                  ><span><a href="docs/toolkits.html">분야별 도구 검색</a></span> </li
-                ><li id="security-tools">
-                  <span
-                    ><a href="docs/toolkits.html#section-보안-도구-고르기"
-                      >보안 도구 고르기</a
-                    ></span
-                  > </li
-                ><li
-                  ><span
-                    ><a href="docs/mcp.html#section-에이전트에서-도구-찾기"
-                      >통합 검색 사용하기</a
-                    ></span
-                  ></li
+                ><li><a href="docs/skills.html#section-기본-스킬">스킬별 용도와 요청 예시</a></li>
+                <li id="toolkits"><a href="docs/toolkits.html">분야별 도구 검색</a></li>
+                <li id="security-tools"
+                  ><a href="docs/toolkits.html#section-보안-도구-고르기">보안 도구 고르기</a></li
+                >
+                <li
+                  ><a href="docs/install.html#section-스킬만-설치하기">스킬 하나만 설치하기</a></li
                 ></ul
               ></section
-            ><section
-              ><h3>외부 서비스 연결</h3
+            >
+            <section id="mcp"
+              ><h3>도구 연결하기</h3
               ><ul
-                ><li id="mcp"
-                  ><span><a href="docs/tools.html">MCP 목록 보기</a></span></li
-                ><li
-                  ><span
-                    ><a href="docs/mcp.html#section-추천-mcp에서-시작하기"
-                      >Notion·GitHub 연결하기</a
-                    ></span
+                ><li><a href="docs/tools.html">MCP 목록 보기</a></li>
+                <li
+                  ><a href="docs/mcp.html#section-추천-mcp에서-시작하기"
+                    >Notion·GitHub 연결하기</a
                   ></li
-                ><li
-                  ><span><a href="docs/browser.html">브라우저 연결하기</a></span></li
-                ><li
-                  ><span
-                    ><a href="docs/mcp.html#section-mcp-설정-옮기기"
-                      >다른 컴퓨터로 연결 옮기기</a
-                    ></span
-                  ></li
+                >
+                <li><a href="docs/browser.html">브라우저 연결하기</a></li>
+                <li
+                  ><a href="docs/mcp.html#section-에이전트에서-도구-찾기">통합 검색 사용하기</a></li
                 ></ul
               ></section
-            ><section
-              ><h3>개발 환경 관리</h3
+            >
+            <section
+              ><h3>로컬에서 개발하기</h3
               ><ul
                 ><li
-                  ><span
-                    ><a href="docs/start.html#section-프로젝트를-한-번에-등록하고-실행하기"
-                      >프로젝트 등록과 첫 실행</a
-                    ></span
+                  ><a href="docs/start.html#section-프로젝트를-한-번에-등록하고-실행하기"
+                    >프로젝트 등록과 첫 실행</a
                   ></li
-                ><li
-                  ><span><a href="docs/workspace.html">실행 작업과 자원 관리</a></span></li
-                ><li
-                  ><span><a href="docs/secrets.html">API 키와 비밀번호 관리</a></span></li
-                ><li
-                  ><span
-                    ><a href="docs/workspace.html#section-키-없이-테스트하기"
-                      >키 없이 테스트하기</a
-                    ></span
-                  ></li
-                ><li
-                  ><span
-                    ><a href="docs/secrets.html#section-자리를-비울-때"
-                      >자리 비움과 승인 범위</a
-                    ></span
-                  ></li
-                ><li
-                  ><span><a href="docs/modules.html">메모리 권장량 확인하기</a></span>
-                </li></ul
+                >
+                <li><a href="docs/workspace.html">실행 작업과 자원 관리</a></li>
+                <li><a href="docs/modules.html#section-포트-자동-배정">포트와 공용 DB 설정</a></li>
+                <li
+                  ><a href="docs/modules.html#section-측정-결과-읽기">메모리 권장량 확인하기</a></li
+                ></ul
               ></section
-            ><section
-              ><h3>유지 관리와 기여</h3
+            >
+            <section
+              ><h3>키와 승인 관리하기</h3
               ><ul
-                ><li
-                  ><span
-                    ><a href="docs/install.html#section-에이전트에게-업데이트-맡기기"
-                      >에이전트에게 업데이트 맡기기</a
-                    ></span
+                ><li><a href="docs/secrets.html">API 키와 비밀번호 관리</a></li>
+                <li
+                  ><a href="docs/workspace.html#section-키-없이-테스트하기"
+                    >키 없이 테스트하기</a
                   ></li
-                ><li
-                  ><span
-                    ><a href="docs/install.html#section-관리-명령">업데이트·제거하기</a></span
-                  ></li
-                ><li
-                  ><span><a href="docs/skills.html#section-스킬-기여하기">스킬 기여하기</a></span>
-                </li></ul
+                >
+                <li
+                  ><a href="docs/secrets.html#section-자리를-비울-때">자리 비움과 승인 범위</a></li
+                ></ul
               ></section
             ></div
+          ></section
+        >
+        <section class="guide-section help" id="help" aria-labelledby="help-title">
+          <h2 id="help-title">문제 해결</h2
+          ><ul
+            ><li
+              ><a href="docs/start.html#section-외부-mcp가-보이지-않을-때"
+                >설치했는데 Notion이 안 보여요</a
+              ></li
+            >
+            <li
+              ><a href="docs/workspace.html#section-계속-대기-중이라면"
+                >테스트가 계속 대기 중이에요</a
+              ></li
+            >
+            <li
+              ><a href="docs/mcp.html#section-승인은-어디에서-하나요"
+                >승인 요청이 어디에 뜨나요?</a
+              ></li
+            ></ul
           ></section
         >
         <fieldset class="examples"
@@ -141,44 +129,68 @@
             ><figcaption
               >“로봇 개발에 쓸 도구를 찾아 줘.”
               <a href="docs/toolkits.html">작업에 맞는 가이드 고르기 →</a></figcaption
-            ><a href="docs/toolkits.html"
+            ><a href="screens/search.png"
               ><img
+                loading="lazy"
                 src="screens/search.png"
                 width="1034"
                 height="425"
-                alt="검색 예시 화면 안내. 작업에 맞는 가이드 고르기" /></a></figure
+                alt="통합 검색에서 로봇 알고리즘 도구를 찾은 결과 확대" /></a></figure
           ><figure class="guide-example show-servers"
             ><figcaption
               >“Notion에 연결하려면 어떻게 해?”
               <a href="docs/mcp.html">추천 MCP에서 등록하기 →</a></figcaption
-            ><a href="docs/mcp.html"
+            ><a href="screens/servers.png"
               ><img
+                loading="lazy"
                 src="screens/servers.png"
                 width="1034"
                 height="305"
-                alt="연결 예시 화면 안내. 추천 MCP에서 등록하기" /></a></figure
+                alt="MCP 연결 화면의 서버 목록 확대" /></a></figure
           ><figure class="guide-example show-monitor"
             ><figcaption
               >“개발 서버에 메모리를 얼마나 줄까?”
               <a href="docs/modules.html">예시 데이터로 권장량 읽기 →</a></figcaption
-            ><a href="docs/modules.html"
+            ><a href="screens/monitor.png"
               ><img
+                loading="lazy"
                 src="screens/monitor.png"
                 width="1034"
                 height="393"
-                alt="측정 예시 화면 안내. 예시 데이터로 권장량 읽기" /></a></figure
+                alt="실행 작업의 메모리 측정 결과 확대" /></a></figure
         ></fieldset>
+
         <section id="prompts" class="guide-section" aria-labelledby="support-title">
-          <h2 id="support-title">연결 설정과 호환성</h2>
-          <p
-            ><a href="docs/reference.html">stdio·HTTP 설정</a> ·
-            <a href="docs/reference.html#section-appstasksprompts">Apps·Tasks·Prompts 지원 범위</a>
-            ·
-            <a href="docs/start.html#section-외부-mcp가-보이지-않을-때"
-              >외부 MCP가 보이지 않을 때</a
-            ></p
-          >
-        </section>
+          <h2 id="support-title">관리와 참고 자료</h2>
+          <div class="routes"
+            ><section
+              ><h3>설정과 지원 범위</h3
+              ><ul
+                ><li><a href="docs/reference.html">stdio·HTTP 설정</a></li>
+                <li
+                  ><a href="docs/reference.html#section-appstasksprompts"
+                    >Apps·Tasks·Prompts 지원 범위</a
+                  ></li
+                >
+                <li
+                  ><a href="docs/mcp.html#section-mcp-설정-옮기기">다른 컴퓨터로 연결 옮기기</a></li
+                ></ul
+              ></section
+            >
+            <section
+              ><h3>업데이트와 기여</h3
+              ><ul
+                ><li
+                  ><a href="docs/install.html#section-에이전트에게-업데이트-맡기기"
+                    >에이전트에게 업데이트 맡기기</a
+                  ></li
+                >
+                <li><a href="docs/install.html#section-관리-명령">업데이트·제거하기</a></li>
+                <li><a href="docs/skills.html#section-스킬-기여하기">스킬 기여하기</a></li></ul
+              ></section
+            ></div
+          ></section
+        >
         <footer><a href="https://github.com/joongi007/joongi-skills">GitHub 저장소 ↗</a></footer>
       </main>
     </div>

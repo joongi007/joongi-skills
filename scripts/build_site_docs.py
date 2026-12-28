@@ -222,6 +222,11 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
     sections["기타"] = tuple(sorted(s.stem for s in sources if s.stem not in known))
 
     def menus(current):
+        guide_state = ' aria-current="location"'
+        if current == "guide.html":
+            guide_state = ' aria-current="page"'
+        elif current == "docs/tools.html" or not has_guide:
+            guide_state = ""
         navigation = ""
         for group, names in sections.items():
             links = []
@@ -241,6 +246,8 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
             template.read_text(encoding="utf-8")
             .format(
                 navigation=navigation,
+                guide_state=guide_state,
+                tools_state=' aria-current="page"' if current == "docs/tools.html" else "",
                 home=home,
                 tools=relative("docs/tools.html", current),
                 doc_home=relative("guide.html", current) if has_guide else home,
@@ -313,6 +320,7 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
             title=title,
             tokens=relative("tokens.css", current),
             stylesheet=relative("docs.css", current),
+            navigation_css=relative("navigation.css", current),
             home=home,
             doc_home=doc_home,
             header=header,
@@ -321,6 +329,8 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
             intro=intro,
             body=body,
         )
+        # Fenced examples, indented code and Mermaid source can scroll on narrow screens.
+        rendered = rendered.replace("<pre>", '<pre tabindex="0">')
         target = output / current
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(rendered, encoding="utf-8")

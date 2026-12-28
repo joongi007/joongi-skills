@@ -1,0 +1,101 @@
+:root {
+  --accent: #5146d8;
+  --accent-hover: #3930b2;
+  --font-body:
+    'Pretendard Variable', Pretendard, 'Apple SD Gothic Neo', 'Noto Sans KR', 'Malgun Gothic',
+    system-ui, sans-serif;
+  --fg: #171c32;
+  --muted: #515e77;
+  --border: #d6dbe7;
+  --border-soft: #e6e8f0;
+  --surface: #f5f6fb;
+  --radius-sm: 9px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --app-tint: #efeeff;
+  --app-width: 70rem;
+  --app-gutter: clamp(16px, 4vw, 32px);
+}
+.site-header {
+  box-sizing: border-box;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: min(100% - var(--app-gutter) * 2, var(--app-width));
+  margin: auto;
+  min-height: 68px;
+  border-bottom: 1px solid var(--border-soft);
+}
+.site-header nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: clamp(16px, 3vw, 32px);
+}
+.site-header a {
+  display: inline-flex;
+  align-items: center;
+  position: relative;
+  color: var(--fg);
+  white-space: nowrap;
+  min-height: 44px;
+  font-size: 0.9375rem;
+  font-weight: 570;
+  text-decoration: none;
+  letter-spacing: -0.02em;
+}
+.site-header a:hover,
+.site-header nav a[aria-current] {
+  color: var(--accent);
+}
+.site-header nav a[aria-current]::after {
+  content: '';
+  bottom: 1px;
+  height: 2px;
+  background: currentColor;
+  position: absolute;
+  inset-inline: 0;
+}
+.site-header .brand {
+  display: flex;
+  gap: 11px;
+  font-size: 1.3125rem;
+  font-weight: 780;
+  letter-spacing: -0.045em;
+}
+.site-header .brand::before {
+  content: '';
+  height: 9px;
+  width: 9px;
+  margin: 0 11px 11px 0;
+  border-radius: 3px;
+  background: var(--accent);
+  box-shadow:
+    11px 0 color-mix(in srgb, var(--accent) 46%, var(--bg)),
+    0 11px var(--fg),
+    11px 11px var(--accent);
+}
+@media (max-width: 540px) {
+  .site-header {
+    min-height: 58px;
+  }
+  .site-header .brand {
+    font-size: 1.0625rem;
+    gap: 8px;
+  }
+  .site-header nav {
+    gap: clamp(10px, 3.6vw, 16px);
+  }
+  .site-header nav a {
+    font-size: 0.8125rem;
+  }
+}
+@media (max-width: 350px) {
+  .site-header .brand {
+    font-size: 1rem;
+  }
+  .site-header .brand::before {
+    display: none;
+  }
+}

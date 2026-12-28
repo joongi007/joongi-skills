@@ -85,6 +85,13 @@ class SiteDocsTests(unittest.TestCase):
                     if url.fragment:
                         self.assertIn(unquote(url.fragment), home.ids, href)
                     continue
+                if url.path.startswith("screens/"):
+                    image = (ROOT / "site" / unquote(url.path)).resolve()
+                    self.assertEqual(image.parent, (ROOT / "site/screens").resolve())
+                    self.assertTrue(image.is_file(), href)
+                    self.assertEqual(image.suffix, ".png")
+                    self.assertIn(f'src="{url.path}"', guide)
+                    continue
                 target = (output / unquote(url.path)).resolve()
                 self.assertIn(target, pages, href)
                 if url.fragment:

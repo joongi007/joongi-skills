@@ -23,7 +23,9 @@
 
 `--components`에는 `skills`, `hub`, `runtime` 중 원하는 이름을 쉼표로 연결해 적으세요. 전체 구성으로 돌아가려면 `--components 'skills,hub,runtime'`을 사용합니다. `skills,runtime` 조합에서 에이전트는 스킬을 직접 읽고, MCP로는 실행 작업을 관리합니다.
 
-**기존 설치를 변경할 때** `--components`, `--hub-only`, `--runtime-only`는 선택을 교체합니다. 먼저 설치 명령에 `--dry-run`을 추가해 제거 대상과 에이전트별 변경을 확인하세요. [보안 설치에서 옵션을 넣는 위치](#보안-설치)도 확인할 수 있습니다. 같은 실행 파일을 쓰는 에이전트 전체에 적용됩니다.
+**기존 설치를 변경할 때** `--components`, `--hub-only`, `--runtime-only`는 같은 실행 파일을 쓰는 모든 에이전트의 구성을 교체합니다.
+
+먼저 **설치 없이 변경 사항만 확인**을 체크하고 명령을 실행하세요. 선택란이 보이지 않으면 간편 설치 명령 끝에 `--dry-run`을 직접 붙이세요. 예를 들어 `install --hub-only --dry-run`으로 끝나면 제거 대상과 에이전트별 변경 사항만 표시합니다. 실제 설치할 때는 체크를 풀고 명령을 다시 복사하거나 `--dry-run`을 빼세요. [보안 설치에서 옵션을 넣는 위치](#보안-설치)도 확인할 수 있습니다.
 
 - **스킬만 추가**하려면 `--skills-only`를 쓰세요. 기존 MCP 등록과 Hub 검색 범위는 유지됩니다. **MCP 등록도 제거**하려면 `--components skills`를 사용하세요.
 - 실행 관리를 빼려면 대기 중인 작업과 상시 서비스를 포함해 모든 작업을 중지하고 회수가 끝날 때까지 기다리세요. 프로젝트 데이터와 인증정보는 그대로 남습니다.
@@ -70,7 +72,9 @@ Windows용 에이전트에는 PowerShell로 설치하세요. 스킬과 MCP Hub�
 
 ## 스킬만 설치하기
 
-Hub 없이 에이전트의 스킬 폴더에 직접 설치하려면 `--skills-only`를 붙입니다. 예시는 `usual-korean` 하나를 Codex에 설치합니다.
+**파일만 복사하려면** [usual-korean 폴더](https://github.com/joongi007/joongi-skills/tree/main/skills/usual-korean)를 `SKILL.md`와 `references/`까지 통째로 복사하세요. Codex에서는 `~/.agents/skills/usual-korean/`, Claude Code에서는 `~/.claude/skills/usual-korean/`에 둡니다. 같은 이름의 폴더가 있다면 덮어쓰기 전에 내용을 확인하세요. 새 세션을 열고 [첫 요청](start.md#설치하고-첫-연결-확인하기)을 보내면 됩니다. 이 방법은 Python이나 GitHub CLI가 필요 없고, 업데이트와 제거도 직접 합니다.
+
+**설치기로 관리하려면** `--skills-only`를 붙입니다. 아래 예시는 `usual-korean` 하나를 Codex에 설치합니다.
 
 ```bash
 curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- install --skills-only --agent codex --skill usual-korean
