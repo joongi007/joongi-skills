@@ -85,6 +85,8 @@ def _bridge_exchange(hub, bridge, profile, message, context):
         call = params if message.get("method") == "tools/call" else {}
         tool_name = call.get("name")
         tool_args = call.get("arguments", {})
+        if isinstance(tool_name, str) and isinstance(tool_args, dict):
+            hub.require_component(tool_name, tool_args)
         if tool_name == "hub_call" and isinstance(tool_args, dict):
             tool_name, tool_args = tool_args.get("name"), tool_args.get("arguments", {})
         if tool_name is not None and not isinstance(tool_name, str):
@@ -124,6 +126,14 @@ def _bridge_exchange(hub, bridge, profile, message, context):
             result = bridge.exchange(message)
         if isinstance(result, dict) and isinstance(result.get("result"), dict):
             value = result["result"]
+            if isinstance(hub, Hub) and not hub.has_hub:
+                if message["method"] in ("initialize", "server/discover"):
+                    value["instructions"] = hub.session_instructions(context)
+                elif message["method"] == "tools/list":
+                    value["tools"] = hub.tools()
+                    if "resultType" not in value:
+                        for tool in value["tools"]:
+                            tool["execution"] = {"taskSupport": "forbidden"}
             meta_value = value.get("_meta", {})
             data = meta_value.get("joongi-hub/approval") if isinstance(meta_value, dict) else None
             if message.get("method") == "tools/call" and isinstance(data, dict):
@@ -218,11 +228,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Local skills and MCP hub")
     parser.add_argument("--version", action="version", version=__version__)
     subparsers = parser.add_subparsers(dest="command")
-    from joongi_hub import context_share, workflow, workspace
+    from joongi_hub import components, context_share, workflow, workspace
 
-    workflow.register(subparsers)
-    workspace.register(subparsers, default_directory())
-    context_share.register(subparsers, default_directory())
+    active = components.installed()
+    selected = subparsers.add_parser("components", help="Show active features")
+    selected.add_argument("--expect", help=argparse.SUPPRESS)
+    if "hub" in active:
+        workflow.register(subparsers)
+        context_share.register(subparsers, default_directory())
+    if "runtime" in active:
+        workspace.register(subparsers, default_directory())
     for name in (
         "run",
         "serve",
@@ -239,6 +254,14 @@ def main(argv=None):
         "browser",
         "edge-browser",
     ):
+        if "hub" not in active and name in {
+            "run",
+            "credentials",
+            "sandbox",
+            "browser",
+            "edge-browser",
+        }:
+            continue
         command = subparsers.add_parser(name)
         command.add_argument(
             "--state-dir",
@@ -367,6 +390,9 @@ def main(argv=None):
     if not args.command:
         parser.print_help()
         return 0
+    if args.command == "components":
+        print(",".join(active))
+        return int(args.expect is not None and args.expect != ",".join(active))
     if args.command == "workflow":
         return workflow.run(args)
     if args.command == "workspace":
@@ -544,6 +570,9 @@ def main(argv=None):
 
                 projects = Projects(args.state_dir)
                 project, registration = projects.registration(args.profile)
+                from joongi_hub.worktrees import ensure_scope
+
+                ensure_scope(project, cwd=Path.cwd())
                 if args.registration is not None and args.registration != registration:
                     raise RpcError(
                         -32602,

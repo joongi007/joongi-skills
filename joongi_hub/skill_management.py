@@ -18,6 +18,7 @@ from joongi_hub.skills import NAME_PATTERN, Skills
 from joongi_hub.storage import atomic_json
 from scripts.install_manager import (
     AGENTS,
+    UNVERIFIED_SOURCE,
     Installer,
     InstallError,
     RollbackError,
@@ -25,6 +26,7 @@ from scripts.install_manager import (
     tree_files,
 )
 
+BUNDLED = Path(__file__).resolve().parents[1] / "skills"
 PROJECT_DESTINATIONS = {
     "claude": ".claude/skills",
     "codex": ".agents/skills",
@@ -72,6 +74,16 @@ class SkillManager:
         project = self.hub.ensure_registered()
         return available & set(project["common_skills"]) if project else available
 
+    def has_source_or_installation(self):
+        if self._available():
+            return True
+        try:
+            installer = self._installer()
+            prefixes = tuple(p + "/" for p in self._destinations(installer).values())
+            return any(path.startswith(prefixes) for path in installer.manifest["entries"])
+        except (InstallError, OSError, ValueError):
+            return False
+
     def _collect_plans(self):
         root = self.directory / "plans"
         if root.is_symlink():
@@ -94,15 +106,16 @@ class SkillManager:
                 continue
             shutil.rmtree(folder, ignore_errors=True)
 
-    def _source(self, installer):
-        source = self.hub.common_skills.directory.parent
-        manifest = installer.manifest
-        saved = manifest.get("source")
+    def _origin(self, installer):
+        """Classify the folder supplying the bytes, including a redirected local snapshot."""
+        directory = self.hub.common_skills.directory
+        if directory != installer.runtime / "skills":
+            return directory, directory != BUNDLED
+        saved = installer.manifest.get("source")
         if saved and (Path(saved) / "skills").is_dir():
-            source = Path(saved)
-        if not (source / "skills").is_dir():
-            raise RpcError(-32602, "등록된 스킬 출처를 찾을 수 없습니다.")
-        return source
+            directory = Path(saved) / "skills"
+        # A skills-only snapshot may have been copied from an arbitrary personal folder.
+        return directory, directory != BUNDLED and not installer.hub_installed()
 
     def status(self, *, include_paths=True):
         try:
@@ -131,7 +144,7 @@ class SkillManager:
                 "scope": self.hub.profile_id,
                 "installed": result,
                 "available": sorted(self._available()),
-                **({"source": str(self._source(installer))} if include_paths else {}),
+                **({"source": str(self._origin(installer)[0])} if include_paths else {}),
                 "agents": list(destinations),
             }
         except (InstallError, OSError, ValueError) as exc:
@@ -150,16 +163,19 @@ class SkillManager:
             committed = False
             try:
                 installer = self._installer()
-                origin = self._source(installer)
+                origin, custom = self._origin(installer)
                 source = origin
-                if refresh and installer.manifest.get("download_base"):
+                download = (
+                    installer.manifest.get("download_base") if refresh and not custom else None
+                )
+                if download:
                     from scripts.install_manager import download_bundle
 
                     target = stack.enter_context(
                         tempfile.TemporaryDirectory(prefix="download-", dir=self.directory)
                     )
-                    source = download_bundle(installer.manifest["download_base"], Path(target))
-                catalog = Skills(source / "skills")
+                    source = download_bundle(download, Path(target)) / "skills"
+                catalog = Skills(source)
                 available = self._available() & {s["name"] for s in catalog.list()}
                 if operation in {"remove", "pin", "unpin"}:
                     for relative in self._destinations(installer).values():
@@ -199,15 +215,15 @@ class SkillManager:
                 snapshot = directory / "source"
                 (snapshot / "skills").mkdir(parents=True, mode=0o700)
                 version = (
-                    (source / "VERSION").read_text(encoding="utf-8").strip()
-                    if (source / "VERSION").is_file()
+                    (source.parent / "VERSION").read_text(encoding="utf-8").strip()
+                    if not custom and (source.parent / "VERSION").is_file()
                     else "local"
                 )
                 actions = []
                 for name in names:
                     if operation in {"install", "update"}:
                         catalog.entry(name)  # Validate manifest and reject symlinks.
-                        copy_tree(source / "skills" / name, snapshot / "skills" / name)
+                        copy_tree(source / name, snapshot / "skills" / name)
                 for agent in agents:
                     for name in names:
                         target = installer.home / destinations[agent] / name
@@ -224,7 +240,23 @@ class SkillManager:
                             else None
                         )
                         reason = None
-                        if target.exists() and previous is None:
+                        prior_origin = installer.manifest.get("custom_skills", {}).get(key)
+                        if (
+                            previous
+                            and operation in {"install", "update"}
+                            and (prior_origin != (str(origin) if custom else None))
+                            and not (
+                                prior_origin == UNVERIFIED_SOURCE
+                                and operation == "install"
+                                and incoming == current
+                            )
+                        ):
+                            reason = (
+                                "이전 출처가 불분명합니다. 같은 내용의 원본에서 설치하세요."
+                                if prior_origin == UNVERIFIED_SOURCE
+                                else "다른 출처에서 관리하는 스킬"
+                            )
+                        elif target.exists() and previous is None:
                             reason = "다른 도구 또는 프로젝트가 소유한 스킬"
                         elif previous and current != previous.get("files"):
                             reason = "직접 수정되었거나 파일이 누락된 스킬"
@@ -273,7 +305,8 @@ class SkillManager:
                     "expires_at": time.time() + 900,
                     "operation": operation,
                     "source": str(origin),
-                    "download": installer.manifest.get("download_base") if refresh else None,
+                    "download": download,
+                    "custom_source": custom,
                     "snapshot": str(snapshot),
                     "manifest_digest": digest(installer.original_manifest),
                     "version": version,
@@ -354,6 +387,11 @@ class SkillManager:
                 installer = self._installer(Path(plan["snapshot"]))
                 if digest(installer.original_manifest) != plan["manifest_digest"]:
                     raise RpcError(-32602, "설치 상태가 바뀌었습니다. 계획을 다시 만드세요.")
+                if plan["operation"] in {"install", "update"} and (
+                    Path(plan["source"]),
+                    plan.get("custom_source"),
+                ) != self._origin(installer):
+                    raise RpcError(-32602, "공용 스킬 출처가 바뀌었습니다. 다시 확인하세요.")
                 pins = installer.manifest.setdefault("skill_pins", {})
                 versions = installer.manifest.setdefault("skill_versions", {})
                 for action in plan["actions"]:
@@ -367,9 +405,16 @@ class SkillManager:
                         raise RpcError(-32602, "출처 스냅샷이 계획 이후 변경되었습니다.")
                     key = action["key"]
                     if not self.hub.project and plan["operation"] in {"install", "remove"}:
+                        if plan["operation"] == "install":
+                            installer.record_native_agent(action["agent"], names=[action["name"]])
                         installer.manifest.setdefault("skill_overrides", {})[key] = (
                             plan["operation"] == "install"
                         )
+                    if plan["operation"] in {"install", "update"}:
+                        if plan.get("custom_source"):
+                            installer.manifest.setdefault("custom_skills", {})[key] = plan["source"]
+                        else:
+                            installer.manifest.get("custom_skills", {}).pop(key, None)
                     if action["action"] in {"install", "update"}:
                         staged = installer._stage(target, source, "tree")
                         if staged["files"] != action["incoming"]:
@@ -392,7 +437,7 @@ class SkillManager:
                         pins[key] = action["action"] == "pin"
                 # _apply owns the existing installer lock, backup and rollback.
                 # Remember the trusted origin rather than the temporary snapshot.
-                installer.source = Path(plan["source"])
+                installer.source = Path(plan["source"]).parent
                 if self.hub.project:
                     keys = {
                         key
@@ -417,7 +462,10 @@ class SkillManager:
                         "file",
                     )
                 execution.allowed(self.hub.state_dir)
-                installer._apply(record_source=not installer.manifest.get("source"))
+                installer._apply(
+                    record_source=not plan.get("custom_source")
+                    and not installer.manifest.get("source")
+                )
                 plan["status"] = "applied"
                 atomic_json(path, plan)
                 shutil.rmtree(directory, ignore_errors=True)

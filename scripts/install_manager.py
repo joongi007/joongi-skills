@@ -35,6 +35,16 @@ AGENTS = {
     "opencode": (".config/opencode", ".config/opencode/skills"),
 }
 MCP_NAME = "joongi-hub"
+UNVERIFIED_SOURCE = "@unverified-legacy-source"
+# The last pre-component release (ca40930), with LF and Windows CRLF checkout bytes.
+# Hash sorted JSON of {path relative to skills/: SHA-256}. Never refresh for new releases.
+LEGACY_SKILL_TREES = frozenset(
+    {
+        "15c1e59f041d96803bd10e358b1f54f95d33d84ce3a48941e6260d7be5ba292b",
+        "c4db559b010c5a85b548c6bf46392386551ef9cde1c241be87c906ca993a217b",
+    }
+)
+COMPONENTS = ("skills", "hub", "runtime")
 TOML_START = "# BEGIN joongi-skills managed MCP\n"
 TOML_END = "# END joongi-skills managed MCP\n"
 
@@ -203,6 +213,32 @@ def jsonc_update(text: str, container: str, name: str, value) -> str:
         if not has_comma:
             return text[:last_end] + "," + text[last_end:end] + "\n  " + extra + "\n" + text[end:]
     return text[:end] + "\n  " + extra + "\n" + text[end:]
+
+
+def selection(names):
+    if (
+        not isinstance(names, (list, tuple))
+        or not names
+        or any(name not in COMPONENTS for name in names)
+        or len(set(names)) != len(names)
+    ):
+        raise InstallError("Choose skills, hub and/or runtime, each once")
+    return [name for name in COMPONENTS if name in names]
+
+
+def installed_components(manifest):
+    previous = ["skills"] if manifest.get("skills_only") else list(COMPONENTS)
+    return selection(manifest.get("components", previous))
+
+
+def legacy_checkout(folder: Path) -> bool:
+    """A pre-component checkout would reinstall a manager that loses individual choices."""
+    return (
+        (folder / "scripts/install_manager.py").is_file()
+        and (folder / "joongi_hub/__main__.py").is_file()
+        and not (folder / "joongi_hub/components.py").is_file()
+        and not (folder / "joongi_hub/installed-components.json").is_file()
+    )
 
 
 def digest(data: bytes) -> str:
@@ -432,7 +468,9 @@ def run_wsl_hub(backend, arguments):
         )
         if result.returncode:
             raise InstallError(
-                "The selected WSL Hub command failed; check joongi-hub status inside WSL"
+                "Check joongi-hub components inside WSL and use the same selection"
+                if arguments[:1] == ["components"]
+                else "The selected WSL Hub command failed; check joongi-hub status inside WSL"
             )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise InstallError("Could not reach the selected WSL Hub") from exc
@@ -472,6 +510,8 @@ class Installer:
             self.manifest_path.read_bytes() if self.manifest_path.exists() else None
         )
         self.manifest = self._read_manifest()
+        if not self.external_state and self.original_manifest:
+            self._recover_native_targets()
 
     def _check_state_path(self, path: Path) -> None:
         # State is a separate trusted boundary; destination writes stay confined
@@ -526,7 +566,7 @@ class Installer:
             return actual == entry["files"]
         return path.is_file() and digest(path.read_bytes()) == entry["sha256"]
 
-    def stage_removal(self, path: Path) -> None:
+    def stage_removal(self, path: Path, *, keep_origin=False) -> None:
         key = self._key(path)
         previous = self.manifest["entries"].get(key)
         if path.exists() and (not previous or not self._managed_matches(path, previous)):
@@ -536,6 +576,8 @@ class Installer:
         self.manifest["entries"].pop(key, None)
         self.manifest.get("skill_pins", {}).pop(key, None)
         self.manifest.get("skill_versions", {}).pop(key, None)
+        if not keep_origin:
+            self.manifest.get("custom_skills", {}).pop(key, None)
 
     def _stage(self, path: Path, value: bytes | Path, kind: str) -> dict:
         key = self._key(path)
@@ -562,7 +604,16 @@ class Installer:
         return entry
 
     def detect(self) -> list[str]:
-        return [name for name, (directory, _) in AGENTS.items() if (self.home / directory).is_dir()]
+        return [
+            name
+            for name, (directory, target) in AGENTS.items()
+            if (self.home / directory).is_dir()
+            or (
+                name in self.manifest.get("agents", ())
+                and (self.home / target).is_dir()
+                and any(path.startswith(target + "/") for path in self.manifest["entries"])
+            )
+        ]
 
     def hub_installed(self) -> bool:
         filename = "joongi-hub.cmd" if os.name == "nt" else "joongi-hub"
@@ -706,13 +757,91 @@ class Installer:
             return
         self.operations.append((path, updated.encode(), None))
         self.manifest.setdefault("configs", {})[agent] = entry
+        if agent in self.manifest.get("native_only_agents", ()):
+            self.manifest["native_only_agents"].remove(agent)
         self.messages.append(f"Register MCP for {agent}: {path}")
+
+    def _recover_native_targets(self):
+        """Recover the scope of each pre-component installation from owned copies."""
+        state = self.manifest
+        version = state.get("skill_selection_version")
+        if version == 2:
+            return
+        owned = state["entries"]
+        previous = owned.get(self._key(self.runtime), {}).get("files", {})
+        # Old updates also mirrored private forks, including their installers and VERSION.
+        # Only a verified release or a known public tree can establish bundled origin.
+        if previous and not state.get("release_revision"):
+            tree = {
+                p.removeprefix("skills/"): value
+                for p, value in previous.items()
+                if p.startswith("skills/")
+            }
+            if digest(json.dumps(tree, sort_keys=True).encode()) not in LEGACY_SKILL_TREES:
+                previous = {}
+        bundled = {p.split("/")[1] for p in previous if re.fullmatch(r"skills/[^/]+/SKILL\.md", p)}
+        standalone = (
+            not previous
+            and not self.hub_installed()
+            and bool(
+                state.get("configs")
+                or state.get("skill_overrides")
+                or state.get("native_only_agents")
+                or state.get("skills_only")
+                and owned
+            )
+        )
+        if standalone:
+            # A checkout can register MCP clients and manage copies without a launcher.
+            state.setdefault("skills_only", not state.get("configs"))
+            state["native_skills_disabled"] = True
+        overrides = state.get("skill_overrides", {})
+        legacy = "agent_selection" not in state
+        for agent, (_, directory) in AGENTS.items():
+            prefix = directory + "/"
+            copies = {key[len(prefix) :]: key for key in owned if key.startswith(prefix)}
+            connected = agent in state.get("configs", {})
+            if not copies and not connected:
+                continue
+            for name, key in copies.items():
+                if legacy:
+                    self._recover_skill_origin(key, name, previous)
+            if not connected and (self.hub_installed() or standalone):
+                self.record_native_agent(agent)
+            elif not standalone and (
+                version != 1 or state.get("native_skills_disabled") and not copies
+            ):
+                continue
+            elif copies and set(copies) == bundled:
+                if state.get("skill_names") and set(state["skill_names"]) != bundled:
+                    state.setdefault("agent_selection", {}).setdefault(agent, {"mode": "all"})
+                continue
+            elif copies and not overrides and set(copies) == set(state.get("skill_names", ())):
+                continue
+            state.setdefault("agent_selection", {}).setdefault(
+                agent, {"mode": "named" if copies else "connection"}
+            )
+            for key in copies.values():
+                state.setdefault("skill_overrides", {}).setdefault(key, True)
+        if version == 1 or standalone:
+            state["skill_selection_version"] = 2
+
+    def _recover_skill_origin(self, key, name, previous):
+        """An older Hub tracked the file hashes but not the directory used by a web install."""
+        state = self.manifest
+        prefix = "skills/" + name + "/"
+        expected = {
+            k[len(prefix) :]: value for k, value in previous.items() if k.startswith(prefix)
+        }
+        if expected and expected == state["entries"][key].get("files"):
+            return
+        state.setdefault("custom_skills", {}).setdefault(key, UNVERIFIED_SOURCE)
 
     def _migrate_skill_choices(self):
         """Recover per-agent choices from the previous release's ownership record."""
         if self.manifest.get("skill_selection_version"):
             return
-        self.manifest["skill_selection_version"] = 1
+        self.manifest["skill_selection_version"] = 2
         if self.external_state:
             return
         from joongi_hub.skill_categories import builtin_categories
@@ -743,6 +872,156 @@ class Installer:
             if (key in owned) != default:
                 overrides.setdefault(key, key in owned)
 
+    def _has_native_copies(self, agent):
+        prefix = AGENTS[agent][1] + "/"
+        return any(key.startswith(prefix) for key in self.manifest["entries"])
+
+    def _pause_native(self):
+        """Retain selection across removal without enabling it on routine updates."""
+        state = self.manifest
+        rules = state.setdefault("agent_selection", {})
+        for agent in state.get("agents", ()):
+            if agent not in AGENTS or not (self._has_native_copies(agent) or rules.get(agent)):
+                continue
+            rule = rules.setdefault(agent, {})
+            rule.setdefault("mode", "named" if state.get("native_skills_disabled") else "selected")
+            rule["paused"] = True
+            rule.pop("resumed", None)
+        if self.hub_installed() and not state.get("native_skills_disabled"):
+            state["paused_native_default"] = True
+        state["native_skills_disabled"] = True
+        state.pop("separate_native", None)
+
+    def _clear_agent_overrides(self, agent):
+        prefix = AGENTS[agent][1] + "/"
+        overrides = self.manifest.setdefault("skill_overrides", {})
+        for key in list(overrides):
+            if key.startswith(prefix):
+                del overrides[key]
+
+    def record_native_agent(self, agent, *, names=None):
+        """MCP registration and native skill selection are independent choices."""
+        manifest = self.manifest
+        rules = manifest.setdefault("agent_selection", {})
+        rule = rules.get(agent, {})
+        if names and rule.get("paused"):
+            # Manual adds after uninstall restore only those names until a full restore.
+            rule["resumed"] = sorted({*rule.get("resumed", ()), *names})
+        elif names and not self._has_native_copies(agent):
+            rules[agent] = {"mode": "named"}
+        if agent not in manifest.get("configs", {}):
+            manifest["native_only_agents"] = sorted(
+                {*manifest.get("native_only_agents", ()), agent}
+            )
+        manifest["agents"] = sorted({*manifest.get("agents", ()), agent})
+
+    def _native_selection(self, agent, *, scoped, reset, names, categories):
+        """Keep the default for future releases separate from per-name exceptions."""
+        rules = self.manifest.setdefault("agent_selection", {})
+        rule = rules.get(agent, {})
+        if "included_categories" in rule and categories:
+            rule["included_categories"] = sorted(set(rule["included_categories"]) - set(categories))
+        if scoped:
+            if reset:
+                rule = {
+                    "mode": "named" if names else "all",
+                    "included_categories": sorted(
+                        set(self.manifest.get("excluded_categories", ())) - set(categories)
+                    ),
+                }
+                self._clear_agent_overrides(agent)
+            elif (
+                names
+                and not rule.get("paused")
+                and rule.get("mode") != "named"
+                and not self.manifest.get("skill_names")
+            ):
+                rule.update(mode="named", keep_others=True)
+            elif not names and (
+                rule.get("mode") == "connection"
+                or not rule
+                and self.manifest.get("native_skills_disabled")
+            ):
+                rule = {"mode": "selected"}
+            if categories:
+                rule["excluded"] = sorted({*rule.get("excluded", ()), *categories})
+            rules[agent] = rule
+        return rule
+
+    def _check_runtime_idle(self):
+        # An active reservation must keep its worker and cleanup path.
+        if not self.hub_installed() or self.manifest.get("wsl_backend"):
+            return
+        locations = {self.home / ".local/share/joongi-hub"}
+        for entry in self.manifest.get("configs", {}).values():
+            if "block" in entry:
+                line = re.search(r"^args = (.+)$", entry["block"], re.MULTILINE)
+                args = json.loads(line[1]) if line else []
+            else:
+                config = entry.get("value", {})
+                args = config.get("args", config.get("command", []))
+            if not isinstance(args, list):
+                continue
+            for i, arg in enumerate(args):
+                if arg == "--state-dir" and i + 1 < len(args):
+                    locations.add(Path(args[i + 1]))
+                elif isinstance(arg, str) and arg.startswith("--state-dir="):
+                    locations.add(Path(arg.split("=", 1)[1]))
+        for root in locations:
+            path = root / "workspace/jobs.sqlite3"
+            if not root.is_absolute() or path.resolve() != path or path.is_symlink():
+                raise InstallError("Check the registered workspace path before removing runtime")
+            if path.exists():
+                self._check_queue(path)
+
+    @staticmethod
+    def _check_queue(path):
+        import sqlite3
+
+        try:
+            with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                busy = db.execute(
+                    "SELECT 1 FROM jobs WHERE state IN ('queued','starting','running','cleaning') "
+                    "LIMIT 1"
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise InstallError("Check workspace state before removing runtime") from exc
+        if busy:
+            raise InstallError(
+                "Stop active workspace runs and wait for cleanup before removing runtime"
+            )
+
+    def _components(self, requested, skills_only):
+        previous = installed_components(self.manifest)
+        if requested is not None:
+            chosen = selection(requested)
+        elif skills_only:
+            chosen = previous if self.hub_installed() else ["skills"]
+        else:
+            chosen = previous
+        if "runtime" in previous and "runtime" not in chosen:
+            self._check_runtime_idle()
+        return chosen
+
+    def _bundle(self, runtime, components, names):
+        source = self.source / "skills"
+        target = runtime / "skills"
+        if "skills" not in components:
+            target.mkdir()
+            return
+        if "hub" not in components or not names:
+            copy_tree(source, target)
+            return
+        # A bundle is a search source. Native agent overrides are managed separately.
+        target.mkdir()
+        if source.is_symlink():
+            raise InstallError("Bundled skills cannot be symlinks")
+        for name in sorted(names):
+            if not isinstance(name, str) or Path(name).name != name or name in (".", "..", ""):
+                raise InstallError("Invalid saved skill name")
+            if (source / name / "SKILL.md").is_file():
+                copy_tree(source / name, target / name)
+
     def install(
         self,
         agents: list[str] | None = None,
@@ -753,10 +1032,51 @@ class Installer:
         skills_only: bool = False,
         skill_names: list[str] | None = None,
         partial: bool = False,
+        components: list[str] | None = None,
     ) -> None:
         from joongi_hub.skill_categories import CATEGORIES, builtin_categories
 
         self._migrate_skill_choices()
+        explicit = components is not None
+        keep_hub = skills_only and self.hub_installed() and not explicit
+        if keep_hub and legacy_checkout(self.runtime):
+            raise InstallError(
+                "A skills-only overlay would keep the old Hub installer. First run the latest "
+                "installer with update --dry-run, then update without --skills-only."
+            )
+        scoped = keep_hub and agents is not None
+        previous = installed_components(self.manifest)
+        active = self._components(components, skills_only)
+        skills_only = active == ["skills"] or keep_hub
+        replaces_native = explicit and bool(self.manifest.get("separate_native"))
+        if explicit:
+            self.manifest.pop("separate_native", None)
+        elif keep_hub and "skills" not in active:
+            self.manifest["separate_native"] = True
+        native = "skills" in active or self.manifest.get("separate_native")
+        if not native and (skill_names or exclude_categories or reset_skill_selection):
+            raise InstallError("Add skills to --components before selecting native skills")
+        if self.source == self.runtime and (
+            set(active) - set(previous)
+            or self.manifest.get("separate_native")
+            or (
+                "hub" in previous
+                and self.manifest.get("bundled_names")
+                and (
+                    reset_skill_selection
+                    or set(self.manifest.get("skill_names", ()))
+                    - set(self.manifest["bundled_names"])
+                    or any(
+                        enabled and key.rsplit("/", 1)[-1] not in self.manifest["bundled_names"]
+                        for key, enabled in self.manifest.get("skill_overrides", {}).items()
+                    )
+                )
+            )
+        ):
+            raise InstallError(
+                "Use a full checkout or verified download to expand the installation"
+            )
+        self.manifest["components"] = active
         saved = [] if reset_skill_selection else self.manifest.get("excluded_categories", [])
         incoming = [] if exclude_categories is None else exclude_categories
         if (
@@ -767,16 +1087,44 @@ class Installer:
         ):
             raise InstallError("Excluded skill categories must use the supported category names")
         excluded = set(saved) | set(incoming)
-        self.manifest["excluded_categories"] = sorted(excluded)
+        if not scoped:
+            self.manifest["excluded_categories"] = sorted(excluded)
         selected = list(AGENTS) if all_agents else agents if agents is not None else self.detect()
+        if replaces_native or (explicit and set(previous) != set(active)):
+            # A single launcher serves every registered agent.
+            selected = list(
+                dict.fromkeys(
+                    [
+                        *selected,
+                        *(name for name in self.manifest.get("agents", ()) if name in AGENTS),
+                    ]
+                )
+            )
+            partial = False
+        if legacy_checkout(self.source):
+            raise InstallError(
+                "This checkout predates component selection. Update the checkout or use "
+                "--source with a current full checkout."
+            )
         if not (self.source / "skills").is_dir():
             raise InstallError(f"Source has no skills directory: {self.source}")
-        if (
-            not skills_only
-            and not (self.source / "joongi_hub/__main__.py").is_file()
-            and (self.source == self.runtime and self.manifest.get("skills_only"))
-        ):
-            raise InstallError("Use --source with a full checkout to install Hub")
+        if not skills_only:
+            package = self.source / "joongi_hub"
+            if not (package / "__main__.py").is_file():
+                raise InstallError("Use --source with a full checkout to install Hub")
+            if active != list(COMPONENTS) and not all(
+                path.is_file() and not path.is_symlink()
+                for path in (
+                    package / "components.py",
+                    package / "service.py",
+                    package / "connections.py",
+                    self.source / "scripts/install_manager.py",
+                )
+            ):
+                raise InstallError(
+                    "This source cannot select components. Use the latest verified installer "
+                    "or --source with a current full checkout."
+                )
         available = {
             skill.name
             for skill in (self.source / "skills").iterdir()
@@ -786,20 +1134,64 @@ class Installer:
             raise InstallError(
                 "Unknown bundled skill: " + ", ".join(sorted(set(skill_names) - available))
             )
-        if skill_names:
+        if skill_names and not scoped:
             chosen = set(() if reset_skill_selection else self.manifest.get("skill_names", ()))
             chosen.update(skill_names)
             self.manifest["skill_names"] = sorted(chosen)
-        elif reset_skill_selection:
+        elif reset_skill_selection and not scoped:
             self.manifest.pop("skill_names", None)
         chosen = set(self.manifest.get("skill_names", ()))
-        keep_hub = skills_only and self.hub_installed()
         if not skills_only and not self.hub_installed():
             self.manifest["install_id"] = secrets.token_hex(16)
-        if reset_skill_selection:
+        if reset_skill_selection and not scoped:
             self.manifest.pop("skill_overrides", None)
-        if not self.updating or skills_only or skill_names or reset_skill_selection:
+            self.manifest.pop("agent_selection", None)
+        if not keep_hub and (
+            not self.manifest["entries"]
+            or reset_skill_selection
+            or skill_names
+            and (explicit or "bundled_names" in self.manifest)
+            or explicit
+            and "bundled_names" not in self.manifest
+        ):
+            self.manifest["bundled_names"] = sorted(chosen)
+        paused = {
+            name
+            for name, rule in self.manifest.get("agent_selection", {}).items()
+            if rule.get("paused") and name in AGENTS
+        }
+        reinstall_defaults = (
+            not self.updating
+            and "skills" in active
+            and not any(self._has_native_copies(name) for name in AGENTS)
+        )
+        resume = native and (keep_hub or explicit or reinstall_defaults or reset_skill_selection)
+        if resume and not scoped and agents is None:
+            selected = list(dict.fromkeys([*selected, *sorted(paused)]))
+        restore_native = (
+            keep_hub
+            and self.manifest.get("native_skills_disabled")
+            and (
+                self.manifest.get("paused_native_default")
+                or "skills" in active
+                and not paused
+                and not self.manifest.get("skill_overrides")
+            )
+        )
+        if not native:
+            if explicit:
+                self._pause_native()
+            self.manifest["native_skills_disabled"] = True
+        elif not scoped and (
+            reinstall_defaults
+            or (keep_hub and not self.updating)
+            or restore_native
+            or skill_names
+            or reset_skill_selection
+            or explicit
+        ):
             self.manifest.pop("native_skills_disabled", None)
+            self.manifest.pop("paused_native_default", None)
         self.manifest["skills_only"] = skills_only and not keep_hub
         # Keep staged files alive through apply; nothing is written to home during preflight.
         with tempfile.TemporaryDirectory(
@@ -808,9 +1200,17 @@ class Installer:
             staging = Path(temporary)
             runtime = staging / "runtime"
             runtime.mkdir()
-            copy_tree(self.source / "skills", runtime / "skills")
+            names = self.manifest.get("bundled_names", ())
+            self._bundle(runtime, active, names)
+            native_source = runtime / "skills"
+            if native and (names and "hub" in active or "skills" not in active):
+                native_source = staging / "native"
+                copy_tree(self.source / "skills", native_source)
             if not skills_only and (self.source / "joongi_hub").is_dir():
                 copy_tree(self.source / "joongi_hub", runtime / "joongi_hub")
+                (runtime / "joongi_hub/installed-components.json").write_text(
+                    json.dumps(active) + "\n", encoding="utf-8"
+                )
             if skills_only and not keep_hub:
                 (runtime / "joongi_hub").mkdir()
                 for filename in ("__init__.py", "errors.py", "skill_categories.py"):
@@ -826,7 +1226,9 @@ class Installer:
             if manager_source.is_symlink() or verifier.is_symlink():
                 raise InstallError("Installer helpers cannot be symlinks")
             shutil.copy2(
-                manager_source if manager_source.is_file() else Path(__file__),
+                manager_source
+                if manager_source.is_file() and (self.source / "joongi_hub/components.py").is_file()
+                else Path(__file__),
                 runtime / "scripts/install_manager.py",
             )
             if not verifier.is_file():
@@ -904,6 +1306,15 @@ class Installer:
                 )
             if not skills_only:
                 self._stage(hub, hub_script.encode(), "file")
+            elif not keep_hub and self.hub_installed():
+                self._unregister()
+                if self.manifest.get("configs"):
+                    raise InstallError(
+                        "Preserved changed registration. Review it before removing MCP."
+                    )
+                self.stage_removal(hub)
+                self.manifest.pop("wsl_backend", None)
+                self.manifest.pop("install_id", None)
             if not keep_hub:
                 self._stage(manager, manager_script.encode(), "file")
             version = (
@@ -919,8 +1330,20 @@ class Installer:
                 try:
                     self._check_path(self.home / AGENTS[agent][0])
                     known = agent in self.manifest.get("configs", {})
+                    native_only = set(self.manifest.get("native_only_agents", ()))
+                    if keep_hub:
+                        self.record_native_agent(agent, names=skill_names if scoped else None)
+                        if not known:
+                            native_only.add(agent)
+                    elif (
+                        not skills_only
+                        and not self.updating
+                        and (all_agents or agent in (agents or ()))
+                    ):
+                        native_only.discard(agent)
+                    self.manifest["native_only_agents"] = sorted(native_only)
                     if (
-                        self.updating
+                        (self.updating or explicit or self.keep_registration)
                         and not skills_only
                         and known
                         and not self.registration_matches(agent)
@@ -928,21 +1351,62 @@ class Installer:
                         raise InstallError(f"Preserved removed or modified registration: {agent}")
                     target = self.home / AGENTS[agent][1]
                     current_skills = set()
-                    overrides = self.manifest.get("skill_overrides", {})
-                    for skill in sorted((runtime / "skills").iterdir()):
+                    overrides = self.manifest.setdefault("skill_overrides", {})
+                    rule = self._native_selection(
+                        agent,
+                        scoped=scoped,
+                        reset=reset_skill_selection,
+                        names=skill_names,
+                        categories=incoming,
+                    )
+                    if resume and not (scoped and skill_names):
+                        rule.pop("paused", None)
+                        rule.pop("resumed", None)
+                    omit = excluded.difference(rule.get("included_categories", ())).union(
+                        rule.get("excluded", ())
+                    )
+                    if resume:
+                        for custom in self.manifest.get("custom_skills", {}):
+                            if (
+                                custom.startswith(AGENTS[agent][1] + "/")
+                                and custom not in self.manifest["entries"]
+                            ):
+                                self.messages.append(
+                                    f"Restore {agent}/{custom.rsplit('/', 1)[-1]} from its custom "
+                                    "source in Hub skill management. Bundled copies are skipped."
+                                )
+                    for skill in sorted(native_source.iterdir()):
                         if skill.is_dir() and (skill / "SKILL.md").is_file():
                             key = AGENTS[agent][1] + "/" + skill.name
+                            if key in self.manifest.get("custom_skills", {}):
+                                self.messages.append(
+                                    f"Preserve custom source for {agent}: {skill.name}"
+                                )
+                                continue
                             categories = builtin_categories(skill.name)
-                            if set(incoming).intersection(categories) or (
-                                skill_names and skill.name in skill_names
+                            if scoped:
+                                if set(incoming).intersection(categories):
+                                    overrides[key] = False
+                                elif skill_names and skill.name in skill_names:
+                                    overrides[key] = True
+                            elif set(incoming).intersection(categories) or (
+                                not rule
+                                and skill_names
+                                and skill.name in skill_names
+                                and not overrides.get(key)
                             ):
                                 overrides.pop(key, None)
-                            default = not self.manifest.get("native_skills_disabled") and (
-                                not chosen or skill.name in chosen
-                            )
+                            default = (
+                                rule.get("mode") == "selected"
+                                or not self.manifest.get("native_skills_disabled")
+                            ) and (not chosen or skill.name in chosen)
+                            if rule.get("mode") in {"named", "all", "connection"}:
+                                default = rule["mode"] == "all"
+                            if rule.get("paused") and skill.name not in rule.get("resumed", ()):
+                                continue
                             if not overrides.get(key, default):
                                 continue
-                            if not overrides.get(key) and excluded.intersection(categories):
+                            if not overrides.get(key) and omit.intersection(categories):
                                 self.messages.append(
                                     f"Skip excluded skill for {agent}: {skill.name}"
                                 )
@@ -959,12 +1423,15 @@ class Installer:
                     prefix = AGENTS[agent][1] + "/"
                     for key, entry in list(self.manifest["entries"].items()):
                         if key.startswith(prefix) and key[len(prefix) :] not in current_skills:
+                            if key in self.manifest.get("custom_skills", {}):
+                                continue
                             if (
-                                chosen
+                                native
+                                and not reset_skill_selection
+                                and (chosen or rule.get("keep_others"))
                                 and key[len(prefix) :] in available
-                                and not excluded.intersection(
-                                    builtin_categories(key[len(prefix) :])
-                                )
+                                and overrides.get(key, True)
+                                and not omit.intersection(builtin_categories(key[len(prefix) :]))
                             ):
                                 continue
                             stale = self.home / key
@@ -973,7 +1440,7 @@ class Installer:
                                 continue
                             reason = (
                                 "excluded"
-                                if excluded.intersection(builtin_categories(key[len(prefix) :]))
+                                if omit.intersection(builtin_categories(key[len(prefix) :]))
                                 else "retired"
                             )
                             if not stale.exists() or self._managed_matches(stale, entry):
@@ -983,8 +1450,10 @@ class Installer:
                                 self.messages.append(
                                     f"Preserve locally changed {reason} skill: {stale}"
                                 )
-                    if not skills_only and not (
-                        self.keep_registration and agent in self.manifest.get("configs", {})
+                    if (
+                        not skills_only
+                        and agent not in native_only
+                        and not (self.keep_registration and known)
                     ):
                         self._config(agent, hub)
                 except (InstallError, ValueError, OSError) as exc:
@@ -1014,24 +1483,25 @@ class Installer:
                     "No existing agents detected. Rerun install after adding an agent."
                 )
             self._apply(record_source=not keep_hub)
+            self.messages.append("Components: " + ", ".join(active))
+            if self.manifest.get("wsl_backend"):
+                self.messages.append(
+                    "MCP components and search sources are managed "
+                    "in WSL. Run joongi-skills status there."
+                )
+            elif "hub" in active:
+                self.messages.append(
+                    "Hub bundled search source: "
+                    + (", ".join(self.status()["bundled_source"]) or "(empty)")
+                )
+            if previous != active and self.original_manifest:
+                self.messages.append(
+                    "Reconnect MCP clients. If an HTTP Hub is running, "
+                    "restart it to use the new components."
+                )
 
-    def uninstall(self, *, skills_only: bool = False) -> None:
-        keep_hub = skills_only and self.hub_installed()
-        if keep_hub:
-            self.manifest["native_skills_disabled"] = True
-            self.manifest.pop("skill_overrides", None)
-        for key, entry in list(self.manifest["entries"].items()):
-            if keep_hub and not any(key.startswith(folder + "/") for _, folder in AGENTS.values()):
-                continue
-            path = self.home / key
-            if not path.exists():
-                self.stage_removal(path)
-            elif self._managed_matches(path, entry):
-                self.stage_removal(path)
-                self.messages.append(f"Remove {path}")
-            else:
-                self.messages.append(f"Preserve locally changed path: {path}")
-        configs = {} if keep_hub else self.manifest.get("configs", {})
+    def _unregister(self):
+        configs = self.manifest.get("configs", {})
         for agent, entry in list(configs.items()):
             path = self.home / entry["path"]
             self._key(path)
@@ -1060,15 +1530,38 @@ class Installer:
             self.operations.append((path, updated.encode(), None))
             del self.manifest["configs"][agent]
             self.messages.append(f"Unregister MCP for {agent}: {path}")
+
+    def uninstall(self, *, skills_only: bool = False) -> None:
+        if not skills_only and "runtime" in installed_components(self.manifest):
+            self._check_runtime_idle()
+        keep_hub = skills_only and self.hub_installed()
+        if keep_hub:
+            self._pause_native()
+        for key, entry in list(self.manifest["entries"].items()):
+            if keep_hub and not any(key.startswith(folder + "/") for _, folder in AGENTS.values()):
+                continue
+            path = self.home / key
+            if not path.exists():
+                self.stage_removal(path, keep_origin=keep_hub)
+            elif self._managed_matches(path, entry):
+                self.stage_removal(path, keep_origin=keep_hub)
+                self.messages.append(f"Remove {path}")
+            else:
+                self.messages.append(f"Preserve locally changed path: {path}")
+        if not keep_hub:
+            self._unregister()
         self.manifest["agents"] = [
             name
             for name in self.manifest.get("agents", [])
-            if name in self.manifest.get("configs", {})
-            or any(key.startswith(AGENTS[name][1] + "/") for key in self.manifest["entries"])
+            if keep_hub or name in self.manifest.get("configs", {}) or self._has_native_copies(name)
         ]
         if not self.manifest["entries"] and not self.manifest.get("configs"):
             for field in (
                 "skills_only",
+                "components",
+                "bundled_names",
+                "separate_native",
+                "native_only_agents",
                 "skill_names",
                 "download_base",
                 "source",
@@ -1077,10 +1570,13 @@ class Installer:
                 "install_id",
                 "skill_overrides",
                 "skill_selection_version",
+                "agent_selection",
                 "skipped_agents",
                 "native_skills_disabled",
+                "paused_native_default",
                 "skill_pins",
                 "skill_versions",
+                "custom_skills",
                 "excluded_categories",
             ):
                 self.manifest.pop(field, None)
@@ -1173,7 +1669,10 @@ class Installer:
                         shutil.copytree(value, staged)
                     elif isinstance(value, bytes):
                         staged.write_bytes(value)
-                        staged.chmod(0o700 if path.parent == self.bin_dir else 0o600)
+                        if path in self.config_baselines and path.exists():
+                            staged.chmod(path.stat().st_mode & 0o777)
+                        else:
+                            staged.chmod(0o700 if path.parent == self.bin_dir else 0o600)
                         written = {"kind": "file", "sha256": digest(value)}
                     self._check_baseline(path)
                     backup = None
@@ -1237,11 +1736,34 @@ class Installer:
             lock.unlink(missing_ok=True)
 
     def status(self) -> dict:
+        entries = self.manifest["entries"].copy()
+        if self.dry_run:
+            entries.update({self._key(p): entry for p, _, entry in self.operations if entry})
+        installed = self._key(self.runtime) in entries
+        active = installed_components(self.manifest) if installed else []
+        files = entries.get(self._key(self.runtime), {}).get("files", {})
         return {
+            "components": active,
+            "delegated_to_wsl": bool(self.manifest.get("wsl_backend")),
+            "bundled_source": None
+            if self.manifest.get("wsl_backend")
+            else sorted(
+                path.split("/")[1]
+                for path in files
+                if "hub" in active and re.fullmatch(r"skills/[^/]+/SKILL\.md", path)
+            ),
+            "native_copies": {
+                agent: sorted(
+                    key[len(folder) + 1 :] for key in entries if key.startswith(folder + "/")
+                )
+                for agent, (_, folder) in AGENTS.items()
+                if agent in self.manifest.get("agents", ())
+            },
             "detected_agents": self.detect(),
             "skipped_agents": self.manifest.get("skipped_agents", {}),
             "native_skills_disabled": self.manifest.get("native_skills_disabled", False),
             "installed_agents": self.manifest.get("agents", []),
+            "native_only_agents": self.manifest.get("native_only_agents", []),
             "excluded_categories": self.manifest.get("excluded_categories", []),
             "skill_names": self.manifest.get("skill_names", []),
             "skills_only": self.manifest.get("skills_only", False),
@@ -1249,6 +1771,18 @@ class Installer:
             "runtime": str(self.runtime),
             "launcher": str(self.bin_dir / ("joongi-hub.cmd" if os.name == "nt" else "joongi-hub")),
         }
+
+
+def report_result(installer):
+    for message in installer.messages:
+        print(message)
+    if "local_conflict" in installer.skipped.values():
+        print(
+            "Some agents were skipped. Review local changes before retrying.",
+            file=sys.stderr,
+        )
+        return 2
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1273,6 +1807,12 @@ def main(argv: list[str] | None = None) -> int:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--skills-only", dest="skills_only", action="store_true", default=None)
     mode.add_argument("--with-hub", dest="skills_only", action="store_false")
+    mode.add_argument(
+        "--components",
+        help="Replace the installation with a comma-separated selection of skills,hub,runtime",
+    )
+    mode.add_argument("--hub-only", dest="components", action="store_const", const="hub")
+    mode.add_argument("--runtime-only", dest="components", action="store_const", const="runtime")
     parser.add_argument(
         "--skill",
         action="append",
@@ -1306,6 +1846,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--port", type=int, help="HTTP Hub port for --start")
     args = parser.parse_args(argv)
+    if args.components is not None and args.action not in {"install", "update"}:
+        parser.error("--components applies only to install or update")
     if args.action not in {"install", "update"} and (
         args.exclude_category or args.reset_skill_selection or args.skill
     ):
@@ -1316,17 +1858,14 @@ def main(argv: list[str] | None = None) -> int:
             existing = Installer(args.home, source, args.dry_run)
             previous = existing.manifest
             installed_command = source.resolve() == existing.runtime and args.source is None
-            skills_only = (
-                previous.get("skills_only", False) if args.skills_only is None else args.skills_only
-            )
-            if (
-                not skills_only
-                and args.action in {"install", "update"}
-                and not (
-                    Path(__file__).resolve().parents[1] / "joongi_hub/connections.py"
-                ).is_file()
-            ):
-                raise InstallError("Run the official bootstrap or a full checkout with --with-hub")
+            components = None
+            if args.components is not None:
+                components = selection([value.strip() for value in args.components.split(",")])
+            elif args.skills_only is False and args.action in {"install", "update"}:
+                components = list(COMPONENTS)
+            skills_only = args.skills_only is True or (
+                components or installed_components(previous)
+            ) == ["skills"]
             if skills_only and (
                 args.wsl_distribution
                 or args.start
@@ -1341,7 +1880,15 @@ def main(argv: list[str] | None = None) -> int:
                     or (
                         args.action == "install"
                         and installed_command
-                        and not previous.get("download_base")
+                        and (
+                            components is not None
+                            or not previous.get("download_base")
+                            or previous.get("bundled_names")
+                            or previous.get("separate_native")
+                            or args.skills_only is True
+                            or args.skill
+                            or args.reset_skill_selection
+                        )
                     )
                 )
                 and args.source is None
@@ -1350,7 +1897,17 @@ def main(argv: list[str] | None = None) -> int:
             ):
                 download_base = previous.get("download_base")
                 previous_source = Path(previous.get("source", ""))
-                if not download_base and (previous_source / "skills").is_dir():
+                if (
+                    not download_base
+                    and previous.get("source")
+                    and (previous_source / "skills").is_dir()
+                    and (installed_command or components is None)
+                    and (
+                        installed_command
+                        or not legacy_checkout(previous_source)
+                        and (skills_only or (previous_source / "joongi_hub/__main__.py").is_file())
+                    )
+                ):
                     source = previous_source
             if download_base and args.action in {"install", "update"}:
                 temporary = stack.enter_context(
@@ -1359,17 +1916,58 @@ def main(argv: list[str] | None = None) -> int:
                     )
                 )
                 source = download_bundle(download_base, Path(temporary))
+            if (
+                not skills_only
+                and args.action in {"install", "update"}
+                and not (
+                    Path(__file__).resolve().parents[1] / "joongi_hub/connections.py"
+                ).is_file()
+            ):
+                # A skills-only installation lacks Hub imports. Relaunch the selected
+                # checkout or the freshly verified release rather than mixing versions.
+                manager = source / "scripts/install_manager.py"
+                if (
+                    not (source / "joongi_hub/connections.py").is_file()
+                    or not manager.is_file()
+                    or manager.is_symlink()
+                    or manager.resolve() == Path(__file__).resolve()
+                ):
+                    raise InstallError(
+                        "Use the official bootstrap or --source with a full checkout"
+                    )
+                forwarded = list(argv if argv is not None else sys.argv[1:])
+                env = dict(os.environ)
+                if download_base:
+                    forwarded = [x for x in forwarded if not x.startswith("--download-base=")]
+                    if "--download-base" in forwarded:
+                        pos = forwarded.index("--download-base")
+                        del forwarded[pos : pos + 2]
+                    env["JOONGI_INSTALL_DOWNLOAD_BASE"] = download_base
+                return subprocess.call(
+                    [sys.executable, "-I", "-B", str(manager), *forwarded], env=env
+                )
             installer = Installer(args.home, source, args.dry_run)
             installer.updating = args.action == "update"
             # Ordinary updates preserve the state and skill directories chosen in the Hub.
-            installer.keep_registration = installer.updating and not any(
+            installer.keep_registration = not any(
                 (args.mode, args.url, args.fallback, args.wsl_distribution)
             )
             if args.wsl_distribution:
                 installer.manifest["wsl_backend"] = discover_wsl_backend(args.wsl_distribution)
+            if (
+                args.action in {"install", "update"}
+                and not skills_only
+                and installer.manifest.get("wsl_backend")
+            ):
+                if components or os.name == "nt":
+                    expected = components or installed_components(previous)
+                    run_wsl_hub(
+                        installer.manifest["wsl_backend"],
+                        ["components", "--expect", ",".join(expected)],
+                    )
             saved_base = download_base or os.environ.get("JOONGI_INSTALL_DOWNLOAD_BASE")
             if args.action in {"install", "update"} and not (
-                skills_only and installer.hub_installed()
+                args.skills_only is True and installer.hub_installed()
             ):
                 reuse_remote = (
                     installed_command
@@ -1402,11 +2000,11 @@ def main(argv: list[str] | None = None) -> int:
                         exclude_categories=args.exclude_category,
                         reset_skill_selection=args.reset_skill_selection,
                         skills_only=True,
+                        partial=args.action == "update" and not args.agent and not args.all,
+                        components=components,
                         skill_names=args.skill,
                     )
-                for message in installer.messages:
-                    print(message)
-                return 0
+                return report_result(installer)
             from joongi_hub.connections import ConnectionSettings
 
             hub_state = installer.home / ".local/share/joongi-hub"
@@ -1448,6 +2046,7 @@ def main(argv: list[str] | None = None) -> int:
                     args.agent,
                     args.all,
                     partial=args.action == "update" and not args.agent and not args.all,
+                    components=components,
                     exclude_categories=args.exclude_category,
                     reset_skill_selection=args.reset_skill_selection,
                     skill_names=args.skill,
@@ -1459,6 +2058,7 @@ def main(argv: list[str] | None = None) -> int:
                     and not args.exclude_category
                     and not args.skill
                     and not args.reset_skill_selection
+                    and components is None
                     and sys.platform == "linux"
                     and installer.home == Path.home()
                     and (Path(__file__).resolve().parents[1] / "joongi_hub/updates.py").is_file()
@@ -1475,7 +2075,9 @@ def main(argv: list[str] | None = None) -> int:
                         if peer.get("host") == "recovery_required":
                             print("Windows: " + RollbackError.notice, file=sys.stderr)
                             return 2
-                        if peer.get("host") == "failed" or "local_conflict" in peer.values():
+                        if peer.get("host") in {"failed", "components_mismatch"} or (
+                            "local_conflict" in peer.values()
+                        ):
                             print("Windows: " + json.dumps(peer), file=sys.stderr)
                             return 2
                 if not args.dry_run and any(
@@ -1510,15 +2112,7 @@ def main(argv: list[str] | None = None) -> int:
                             ensure_ascii=False,
                         )
                     )
-            for message in installer.messages:
-                print(message)
-            if "local_conflict" in installer.skipped.values():
-                print(
-                    "Some agents were skipped. Review local changes before retrying.",
-                    file=sys.stderr,
-                )
-                return 2
-        return 0
+            return report_result(installer)
     except (InstallError, OSError, ValueError, tarfile.TarError, RpcError) as error:
         print(f"Installation stopped: {error}", file=sys.stderr)
         return 1

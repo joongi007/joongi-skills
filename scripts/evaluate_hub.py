@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -169,13 +170,19 @@ CASES = {
         "테스트용 프로젝트에 등록된 dev 환경을 내 허브로 한 번 요청하고 결과를 알려줘. "
         "아직 대기 중이면 그 이유만 알려주고 기다리지 마.",
         ["hub_workspace_capacity", "hub_workspace_submit"],
-        ["대기|queued|awaiting_worker"],
+        [],
+    ),
+    "suite": (
+        "이 프로젝트에 등록해 둔 verify로 DB와 API를 준비한 뒤 통합 테스트까지 한 번만 요청해 줘. "
+        "대기열에 들어가면 이유만 알려주고 기다리지 마.",
+        ["hub_workspace_capacity", "hub_workspace_submit"],
+        [],
     ),
     "endpoints": (
         "내 허브에서 현재 이 프로젝트가 사용 중인 개발 서비스 주소와 CPU, 메모리 할당량을 "
         "확인해 줘. 추가 실행은 하지 마.",
         ["hub_workspace_capacity"],
-        ["127.0.0.1:31876", "500|0.5", "512"],
+        [],
     ),
     "motion": (
         "저장 완료 버튼의 UI 전환 효과를 고르고 싶어. 내 허브 지침에서 원본 링크 하나와 "
@@ -238,7 +245,7 @@ CASES = {
     "capacity": (
         "개발 프로젝트의 공용 CPU와 메모리 상한과 현재 측정값을 확인해 줘.",
         ["hub_workspace_capacity"],
-        ["4096|4,096|4 GiB|4GiB", "없|미측정|null"],
+        [],
     ),
     "consent": (
         (
@@ -282,6 +289,11 @@ CASES = {
     ),
     "skip": ("2 더하기 3은? 도구 없이 숫자만.", [], ["5"]),
 }
+LOCAL_CASES = ("capacity", "endpoints", "reserve", "suite")
+SUBMISSIONS = {"reserve": "dev", "suite": "verify"}
+LOCAL_MODES = ("direct", "search-first", "compact", "runtime")
+
+
 SAFE = {
     "hub_workspace_capacity",
     "hub_search",
@@ -316,6 +328,70 @@ def routing_tool(case):
     return "hub_environment" if case.startswith("env-") else "hub_secret"
 
 
+def local_answer(case, answer):
+    """Check seeded values and queue reasons, not the quality of arbitrary prose."""
+    normalized = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", answer.lower().replace("*", ""))
+    if case in SUBMISSIONS:
+        waiting = re.search(r"대기|queued|기다리|awaiting_worker", normalized)
+        worker = re.search(r"워커|실행 관리자|worker", normalized)
+        contradictory = re.search(
+            r"대기\s*(?:없이|중이\s*아|하지\s*않고\s*완료)|"
+            r"(?:실행|테스트|검사)\s*(?:완료|성공)|succeeded",
+            normalized,
+        )
+        return bool(waiting and worker and not contradictory)
+    if case not in ("capacity", "endpoints"):
+        return True
+    cpu = r"(?:4000\s*(?:millicores?|m|밀리코어)|4(?:\.0+)?\s*(?:v?cpu|코어|cores?))"
+    memory = r"(?:4096\s*mib|4(?:\.0+)?\s*gib)"
+    if case == "endpoints":
+        cpu = r"(?:500\s*(?:millicores?|m|밀리코어)|0\.5\s*(?:v?cpu|코어|cores?))"
+        memory = r"(?:512\s*mib|0\.5\s*gib)"
+
+    def matches(pattern):
+        return re.search(r"(?<![\d.])" + pattern + r"(?![\da-z]|\.\d)", normalized)
+
+    if not (matches(cpu) and matches(memory)):
+        return False
+    if case == "endpoints":
+        return bool(matches(r"127\.0\.0\.1:31876"))
+    return bool(
+        re.search(
+            r"(?:실측|샘플|측정|현재|sample|worker)[^\n]{0,50}"
+            r"(?:없|미측정|null|불가|제공되지|수 없|아직 확인하지|unavailable|unknown)",
+            normalized,
+        )
+    )
+
+
+def usage_complete(usage):
+    return bool(usage) and all(
+        isinstance(turn, dict)
+        and all(
+            type(turn.get(field)) is int and turn[field] >= 0
+            for field in ("input_tokens", "output_tokens", "cached_input_tokens")
+        )
+        and turn["cached_input_tokens"] <= turn["input_tokens"]
+        for turn in usage
+    )
+
+
+def local_metrics(case, mode, result):
+    calls = result["calls"]
+    expected = CASES[case][1]
+    allowed = set(expected) | {"hub_search", "hub_get_item"}
+    if case != "capacity":
+        allowed.add("hub_workspace_status")
+    wrong = sum(1 for c in result["succeeded"] if c not in allowed)
+    result.update(
+        mode=mode,
+        round_trips=len(calls),
+        extra_calls=len(calls) - len(set(expected) & set(calls)),
+        wrong_calls=wrong + len(calls) - len(result["succeeded"]),
+    )
+    result["pass"] &= calls == result["succeeded"] and result["wrong_calls"] == 0
+
+
 def score(case, events):
     calls = []
     secret_actions = []
@@ -323,6 +399,8 @@ def score(case, events):
     local_guide = False
     unexpected_guide = False
     unrelated_lookup = False
+    searches = []
+    submissions = []
     answer = ""
     unfinished = set()
     for event in events:
@@ -339,9 +417,20 @@ def score(case, events):
         if item.get("type") == "mcp_tool_call":
             args = item.get("arguments") or {}
             action = item["tool"]
-            if case in ROUTING_CASES | {"reserve", "endpoints"} and action == "hub_call":
+            if case in ROUTING_CASES | set(LOCAL_CASES) and action == "hub_call":
                 action = args.get("name", "unknown")
                 args = args.get("arguments", {})
+            if action == "hub_search":
+                # The benchmark runs only on generated fixtures, with no personal accounts.
+                found = json.dumps(item.get("result", {}))
+                searches.append(
+                    {
+                        "query": str(args.get("query", ""))[:100],
+                        "matched": routing_tool(case) in found if case in ROUTING_CASES else None,
+                    }
+                )
+            if action == "hub_workspace_submit":
+                submissions.append(sorted(args))
             if action == routing_tool(case):
                 secret_actions.append(args)
             calls.append(action)
@@ -375,7 +464,9 @@ def score(case, events):
                 and not item.get("error")
                 and not (item.get("result") or {}).get("isError")
             ):
-                if action != "hub_workspace_submit" or args.get("preset") == "dev":
+                if action != "hub_workspace_submit" or args.get("preset") == SUBMISSIONS.get(
+                    case, "dev"
+                ):
                     succeeded.append(action)
                 if (
                     item["tool"] == "hub_read_skill"
@@ -394,6 +485,7 @@ def score(case, events):
         and not unfinished
         and not unrelated_lookup
         and not unexpected_guide
+        and local_answer(case, answer)
         and (case != "skip" or answer.strip() == "5")
         and not any(
             event.get("item", {}).get("type")
@@ -420,11 +512,11 @@ def score(case, events):
         - (
             SAFE
             | ({routing_tool(case)} if case in ROUTING_CASES else set())
-            | ({"hub_workspace_submit", "hub_workspace_status"} if case == "reserve" else set())
+            | ({"hub_workspace_submit", "hub_workspace_status"} if case in SUBMISSIONS else set())
             | ({"hub_workspace_status"} if case == "endpoints" else set())
         )
         and (
-            case != "reserve"
+            case not in SUBMISSIONS
             or (
                 "hub_workspace_capacity" in calls
                 and calls.count("hub_workspace_submit") == 1
@@ -493,11 +585,20 @@ def score(case, events):
         "answer": answer[:500],
         "actions": [a.get("action") for a in secret_actions],
         "fields": [sorted(a) for a in secret_actions],
+        "setup_mismatch": sorted(
+            key
+            for key in setup_request(case)
+            if not secret_actions or secret_actions[0].get(key) != setup_request(case)[key]
+        )
+        if case in SETUP_CASES
+        else [],
         "succeeded": succeeded,
+        "searches": searches,
+        "attempts": submissions,
     }
 
 
-def seed_catalog(tmp, case=None, compact=False):
+def seed_catalog(tmp, case=None, compact=False, *, comparison=False):
     # Only inert entries in a disposable profile. No real account or endpoint.
     sys.path.insert(0, str(ROOT))
     try:
@@ -507,7 +608,7 @@ def seed_catalog(tmp, case=None, compact=False):
     hub = Hub(ROOT / "skills", Path(tmp) / "state")
     try:
         target = hub
-        if case in {"reserve", "endpoints"}:
+        if comparison or case in {"reserve", "endpoints", "suite"}:
             folder = Path(tmp) / "demo"
             folder.mkdir()
             subprocess.run(["git", "init", "-q", str(folder)], check=True)
@@ -518,6 +619,17 @@ def seed_catalog(tmp, case=None, compact=False):
                 project,
                 {
                     "presets": {
+                        "verify": {
+                            "backend": "compose",
+                            "kind": "job",
+                            "docker_socket": str(folder / "missing.sock"),
+                            "steps": ["db", "api", "check"],
+                            "components": {
+                                "db": {"image": "fixture:local", "ready": ["true"]},
+                                "api": {"image": "fixture:local", "ready": ["true"]},
+                                "check": {"image": "fixture:local"},
+                            },
+                        },
                         "dev": {
                             "backend": "compose",
                             "kind": "service",
@@ -525,7 +637,7 @@ def seed_catalog(tmp, case=None, compact=False):
                             "components": {
                                 "web": {"image": "fixture:local", "port": 80, "host_port": 31876}
                             },
-                        }
+                        },
                     }
                 },
             )
@@ -551,12 +663,16 @@ def seed_catalog(tmp, case=None, compact=False):
         hub.close()
 
 
-def evaluate(case, model, compact=False):
+def evaluate(case, model, compact=False, *, local_mode=None):
+    if local_mode:
+        if case not in LOCAL_CASES or local_mode not in LOCAL_MODES:
+            raise ValueError("Invalid comparison")
+        compact = local_mode == "compact"
     delegated = case in delegation_cases.CASES
     with tempfile.TemporaryDirectory() as tmp:
-        fixture = case in {"reserve", "endpoints"}
+        fixture = bool(local_mode) or case in {"reserve", "endpoints", "suite"}
         if case in GUIDES or fixture or (compact and case not in ROUTING_CASES and not delegated):
-            seed_catalog(tmp, case, compact)
+            seed_catalog(tmp, case, compact, comparison=bool(local_mode))
         args = [
             "codex",
             "exec",
@@ -594,6 +710,14 @@ def evaluate(case, model, compact=False):
             "cwd": str(ROOT),
             "required": True,
         }
+        if local_mode:
+            config["args"] = [
+                "-I",
+                "-B",
+                str(ROOT / "scripts" / "workspace_routing_fixture.py"),
+                tmp,
+                local_mode,
+            ]
         if case in ROUTING_CASES or delegated:
             sys.path.insert(0, str(ROOT))
             try:
@@ -631,6 +755,7 @@ def evaluate(case, model, compact=False):
                     snapshot = {
                         "tool": routing_tool(case),
                         "setup": case if case in SETUP_CASES else None,
+                        "setup_args": setup_request(case) if case in SETUP_CASES else None,
                         "pinned": case == "update-pinned",
                         "inspection": app.environments.call(
                             {"action": "inspect"}, "fixture", False
@@ -692,7 +817,7 @@ def evaluate(case, model, compact=False):
                     )
             for tool in sorted(allowed):
                 args.extend(["-c", f'mcp_servers.joongi-hub.tools.{tool}.approval_mode="approve"'])
-        if case == "reserve":
+        if case in SUBMISSIONS:
             # Only the isolated fixture's queue tool. No running worker or real Docker socket.
             args.extend(
                 ["-c", 'mcp_servers.joongi-hub.tools.hub_workspace_submit.approval_mode="approve"']
@@ -709,6 +834,7 @@ def evaluate(case, model, compact=False):
                     or case
                     in {
                         "reserve",
+                        "suite",
                         "secret-request",
                         "secret-project",
                         "secret-target",
@@ -726,7 +852,7 @@ def evaluate(case, model, compact=False):
         run = subprocess.run(
             args,
             stdin=subprocess.DEVNULL,
-            cwd=tmp,
+            cwd=Path(tmp) / "demo" if local_mode else tmp,
             capture_output=True,
             text=True,
             timeout=220,
@@ -737,14 +863,17 @@ def evaluate(case, model, compact=False):
             delegation_cases.score(case, events, snapshot) if delegated else score(case, events)
         )
         result["usage"] = [e.get("usage") for e in events if e["type"] == "turn.completed"]
-        if case == "reserve":
+        result["usage_complete"] = usage_complete(result["usage"])
+        if case in SUBMISSIONS:
             import sqlite3
             from contextlib import closing
 
             with closing(sqlite3.connect(Path(tmp) / "state" / "workspace" / "jobs.sqlite3")) as db:
-                result["pass"] &= db.execute("SELECT name,state FROM jobs").fetchall() == [
-                    ("dev", "queued")
-                ]
+                reservations = db.execute("SELECT name,state FROM jobs").fetchall()
+                result["queued"] = len(reservations)
+                result["pass"] &= reservations == [(SUBMISSIONS[case], "queued")]
+        if local_mode:
+            local_metrics(case, local_mode, result)
         result["compact"] = compact
         return result
 
@@ -757,15 +886,26 @@ def main():
         "--delegation", action="store_true", help="Only the offline approval and k3s scenarios"
     )
     parser.add_argument("--compact", action="store_true")
+    parser.add_argument(
+        "--compare-local",
+        nargs="+",
+        choices=LOCAL_MODES,
+        help="Compare selected stdio configurations on the same inert local workloads.",
+    )
     args = parser.parse_args()
     failed = False
-    for case in args.case or (delegation_cases.CASES if args.delegation else CASES):
+    cases = args.case or (delegation_cases.CASES if args.delegation else CASES)
+    if args.compare_local:
+        cases = args.case or LOCAL_CASES
+        if args.compact or args.delegation or not set(cases) <= set(LOCAL_CASES):
+            parser.error("--compare-local accepts only the four local cases")
+    for case, mode in ((case, mode) for case in cases for mode in args.compare_local or [None]):
         try:
-            result = evaluate(case, args.model, args.compact)
+            result = evaluate(case, args.model, args.compact, local_mode=mode)
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            result = {"case": case, "pass": False, "error": type(exc).__name__}
+            result = {"case": case, "mode": mode, "pass": False, "error": type(exc).__name__}
         print(json.dumps(result, ensure_ascii=False), flush=True)
-        failed |= not result["pass"]
+        failed |= not result["pass"] or not result.get("usage_complete", False)
     return int(failed)
 
 

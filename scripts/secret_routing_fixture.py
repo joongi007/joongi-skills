@@ -69,9 +69,7 @@ for line in sys.stdin:
             if name == "hub_get_item":
                 response = snapshot["details"].get(args.get("name"))
         elif (
-            name == "hub_project_setup"
-            and snapshot.get("setup")
-            and args.get("action") == "propose"
+            name == "hub_project_setup" and snapshot.get("setup") and args == snapshot["setup_args"]
         ):
             response = {
                 "request_id": "fixture-receipt",

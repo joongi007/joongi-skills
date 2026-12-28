@@ -71,15 +71,19 @@ def approval_status(status, grant=None):
     return {"status": status}
 
 
-def descriptor():
+def descriptor(*, with_runtime=True):
+    route = (
+        (
+            "For repeat app grants without a receipt, skip this tool. Use hub_workspace_capacity. "
+            "Check isolated app approval with action=status and request_id. "
+            "Start isolated apps via hub_workspace_submit. "
+        )
+        if with_runtime
+        else ""
+    )
     return {
         "name": TOOL,
-        "description": "For repeat app grants without a receipt, "
-        "skip this tool. Use hub_workspace_capacity. "
-        "Check app execution approval (격리 앱 승인 "
-        '확인) in session: {"action":"status","request_id":"<approval ID>"} only. '
-        "run is for approved HOST launches only. Start isolated apps via hub_workspace_submit. "
-        "For registered dev environments start with hub_workspace_capacity. "
+        "description": route + "run is for approved HOST launches only. "
         "For API key registration or inventory use only hub_secret. "
         "To check variable bindings inspect once for names only. "
         "Never read files or ask for values. "
@@ -91,7 +95,6 @@ def descriptor():
         "For host run send preset and request_id. "
         "Each host launch needs owner consent. After run use "
         "preset for status/stop, plus control if returned. "
-        "For approved pinned Compose or k3s use hub_workspace_submit. "
         "When pending continue independent checks. Never bypass via shell.",
         "inputSchema": {
             "type": "object",
@@ -121,8 +124,9 @@ def descriptor():
                     "description": (
                         "Never send with prepare. For status include the private "
                         "43-character approval ID. Omit preset for session approval checks. "
-                        "For host run include it once. For isolated apps use it as permit. "
-                        "Omit for process status or stop. Never share it."
+                        "For host run include it once. "
+                        + ("For isolated apps use it as permit. " if with_runtime else "")
+                        + "Omit for process status or stop. Never share it."
                     ),
                 },
             },
@@ -292,6 +296,8 @@ class Environments:
         self.lock = threading.RLock()
 
     def presets(self):
+        if not self.hub.has_runtime:
+            return {}
         ws = self.hub.workspace
         if not ws.enabled(self.hub.project):
             return {}

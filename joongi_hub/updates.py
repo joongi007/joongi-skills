@@ -13,7 +13,15 @@ from pathlib import Path
 from joongi_hub.credential_lock import CredentialLock
 from joongi_hub.errors import RpcError
 from joongi_hub.storage import atomic_json
-from scripts.install_manager import AGENTS, Installer, InstallError, RollbackError, download_bundle
+from scripts.install_manager import (
+    AGENTS,
+    COMPONENTS,
+    Installer,
+    InstallError,
+    RollbackError,
+    download_bundle,
+    installed_components,
+)
 from scripts.verify_release import _NoRedirect
 
 BASE = "https://joongi007.github.io/joongi-skills"
@@ -88,8 +96,20 @@ def installed(home, source):
     return manager
 
 
+def managed_agents(manager):
+    return set(manager.manifest.get("configs", {})) | set(
+        manager.manifest.get("native_only_agents", ())
+    )
+
+
+def target_matches(manager, agent):
+    if agent in manager.manifest.get("configs", {}):
+        return manager.registration_matches(agent)
+    return agent in manager.manifest.get("native_only_agents", ())
+
+
 def apply_release(manager, revision, automatic=False):
-    known = set(manager.manifest.get("configs", {}))
+    known = managed_agents(manager)
     detected = manager.detect()
     selected = [a for a in detected if not automatic or a in known]
     manager.keep_registration = True
@@ -168,7 +188,7 @@ def record_cli_update(manager, peer):
         if active.manifest != manager.manifest:
             return
         detected = manager.detect()
-        if any(a not in manager.skipped and not active.registration_matches(a) for a in detected):
+        if any(a not in manager.skipped and not target_matches(active, a) for a in detected):
             return
         local = {a: manager.skipped.get(a, "updated") for a in detected}
         hosts, issues = host_results(active, local, peer)
@@ -215,8 +235,12 @@ def windows_peer(source, revision, automatic, *, dry=False):
         if not marker.is_file():
             return {}
         backend = {"distribution": distro, "launcher": str(Path.home() / ".local/bin/joongi-hub")}
-        if json.loads(marker.read_bytes()).get("wsl_backend") != backend:
+        remote = json.loads(marker.read_bytes())
+        if remote.get("wsl_backend") != backend:
             return {"host": "unlinked"}
+        expected = installed_components(Installer(Path.home(), source).manifest)
+        if installed_components(remote) != expected:
+            return {"host": "components_mismatch"}
         candidates = home / "AppData/Local/Programs/Python"
         python = next(
             p
@@ -238,6 +262,7 @@ def windows_peer(source, revision, automatic, *, dry=False):
             revision or "",
             str(int(automatic)),
             str(int(dry)),
+            ",".join(expected),
         ]
         result = subprocess.run(cmd, cwd=system, timeout=120, check=True, capture_output=True)
         values = json.loads(result.stdout)
@@ -252,12 +277,19 @@ def windows_peer(source, revision, automatic, *, dry=False):
 
 
 def native_peer():
-    _, _, profile, backend, source, revision, auto, dry = sys.argv
+    argv = sys.argv
+    # A pre-components WSL launcher can update a full Windows install once.
+    if len(argv) == 8:
+        argv = [*argv, ",".join(COMPONENTS)]
+    _, _, profile, backend, source, revision, auto, dry, expected = argv
     if os.name != "nt" or Path.home() != Path(profile):
         raise InstallError("Windows account mismatch")
     manager = installed(Path.home(), Path(source))
     if manager.manifest.get("wsl_backend") != json.loads(backend):
         raise InstallError("WSL backend mismatch")
+    if ",".join(installed_components(manager.manifest)) != expected:
+        print(json.dumps({"host": "components_mismatch"}))
+        return
     manager.dry_run = dry == "1"
     try:
         result = _update_peer(manager, source, revision, automatic=auto == "1")
@@ -321,7 +353,7 @@ class Updates:
             return state
         manager = installed(self.home, ROOT)
         current = manager.manifest.get("release_revision")
-        known = manager.manifest.get("configs", {})
+        known = managed_agents(manager)
         agents = {}
         for agent in manager.detect():
             try:
@@ -329,7 +361,7 @@ class Updates:
                 agents[agent] = manager.manifest.get("skipped_agents", {}).get(
                     agent, "managed" if agent in known else "new"
                 )
-                if agent in known and not manager.registration_matches(agent):
+                if agent in known and not target_matches(manager, agent):
                     agents[agent] = "local_conflict"
             except InstallError:
                 agents[agent] = external_path_status(manager, agent)

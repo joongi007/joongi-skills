@@ -571,7 +571,10 @@ async function main() {
   assert(await previous.locator('details[open] pre').isVisible());
   assert(await record.evaluate((el) => el === document.activeElement));
   assert.equal(
-    await overview.locator('div').filter({ hasText: '시작·대기' }).locator('strong').innerText(),
+    await overview
+      .getByRole('button', { name: /대기 작업 보기/ })
+      .locator('strong')
+      .innerText(),
     '1',
   );
   await page.getByLabel('작업 범위').selectOption('global');

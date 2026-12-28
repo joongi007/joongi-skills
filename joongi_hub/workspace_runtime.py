@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from joongi_hub import (
+    compose_objects,
     kube_forward,
     kube_guard,
     kube_objects,
@@ -184,6 +185,54 @@ def cluster_binding(config):
     return sha256(json.dumps(selection, sort_keys=True).encode()).hexdigest()
 
 
+def last_step(entry):
+    """An absent Pod or failed read does not supersede observed startup progress."""
+    if entry.get("exit_record"):
+        return "checking_completion"
+    for field in ("waiting", "note", "step_hint"):
+        value = entry.get(field)
+        if value and value not in {"waiting_for_pod", "runtime_unavailable", "cleanup_retry"}:
+            return value
+    return ""
+
+
+def failed_start(entry):
+    """Keep the last actionable step when a Job deadline races the final Pod status."""
+    current = last_step(entry)
+    reason, _, name = current.partition(":")
+    if name in entry["preset"].get("steps", ()):
+        if reason == "step_image_unavailable":
+            return current
+        if reason == "step_retry":
+            return "step_start_failed:" + name
+    return None
+
+
+def job_timeout(entry):
+    """Report the last observed step, not a diagnosis inferred from a delayed Job condition."""
+    pending = last_step(entry)
+    kind, _, name = pending.partition(":")
+    if kind == "waiting_for_readiness" and name in entry["preset"].get("steps", ()):
+        return "job_deadline_exceeded:" + name
+    return "job_deadline_exceeded"
+
+
+def finished_in_time(entry, deadline):
+    """Compare the engine's UTC completion timestamp with the original reservation."""
+    value = entry.get("finished_at")
+    if not isinstance(value, str) or not value.endswith("Z"):
+        return False
+    # Python 3.10 accepts only 3 or 6 fractional digits, Docker emits up to 9.
+    seconds, _, fraction = value[:-1].partition(".")
+    if fraction and not re.fullmatch("[0-9]{1,9}", fraction):
+        return False
+    try:
+        stamp = datetime.fromisoformat(seconds + "." + fraction.ljust(6, "0")[:6] + "+00:00")
+        return entry["started"] <= stamp.timestamp() <= deadline
+    except (OverflowError, ValueError, OSError):
+        return False
+
+
 def cleanup_config(runtime, entry):
     preset = entry["preset"]
     saved = entry.get("resource_ids", {}).get("cleanup")
@@ -325,7 +374,7 @@ def compose_model(entry, check_source=True):
             "volumes": [],
             "tmpfs": ["/tmp:size=64m"],
             "logging": {"driver": "json-file", "options": {"max-size": "2m", "max-file": "2"}},
-            "labels": {LABEL: entry["id"]},
+            "labels": compose_objects.labels(entry),
         }
         if preset.get("script_language"):
             service.update(
@@ -339,6 +388,15 @@ def compose_model(entry, check_source=True):
         elif unit.get("command"):
             service["entrypoint"] = [value.replace("$", "$$") for value in unit["command"]]
             service["command"] = []
+        if preset.get("steps"):
+            service["user"] = "1000:1000"
+            if "ready" in unit:
+                service["healthcheck"] = {
+                    "test": ["CMD", *[arg.replace("$", "$$") for arg in unit["ready"]]],
+                    "interval": "1s",
+                    "timeout": "2s",
+                    "retries": 30,
+                }
         if unit.get("environment"):
             service["environment"] = {
                 key: value.replace("$", "$$") for key, value in unit["environment"].items()
@@ -398,6 +456,14 @@ def compose_model(entry, check_source=True):
         model["networks"] = {
             "default": {"external": True, "name": "jh-" + preset["_provider"] + "_clients"}
         }
+    if preset.get("steps"):
+        model["networks"] = {"default": {"internal": True}}
+    if entry.get("resource_ids", {}).get("intent"):
+        if any("network_mode" not in service for service in services.values()):
+            model.setdefault("networks", {"default": {}})
+        for network in model.get("networks", {}).values():
+            if not network.get("external"):
+                network["labels"] = compose_objects.labels(entry)
     return model
 
 
@@ -520,7 +586,69 @@ def kubernetes_model(entry, secrets=None):
                     },
                 }
             )
+    if steps := preset.get("steps"):
+        # Native sidecars share only localhost. Each gets a separate scratch volume.
+        jobs = {obj["spec"]["template"]["spec"]["containers"][0]["name"]: obj for obj in objects}
+        main_job = jobs[steps[-1]]
+        pod = main_job["spec"]["template"]["spec"]
+        pod["initContainers"] = []
+        for name in steps[:-1]:
+            container = jobs[name]["spec"]["template"]["spec"]["containers"][0]
+            scratch = "tmp-" + name
+            pod["volumes"].append({"name": scratch, "emptyDir": {"sizeLimit": "64Mi"}})
+            container["volumeMounts"][0]["name"] = scratch
+            container["restartPolicy"] = "Always"
+            container["startupProbe"] = {
+                "exec": {"command": preset["components"][name]["ready"]},
+                "periodSeconds": 1,
+                "timeoutSeconds": 2,
+                "failureThreshold": 30,
+            }
+            pod["initContainers"].append(container)
+        objects = [main_job]
     return {"apiVersion": "v1", "kind": "List", "items": objects}
+
+
+def checked_steps(entry, actual):
+    expected = kubernetes_model(entry)["items"][0]["spec"]["template"]["spec"]
+    pod = actual["spec"]["template"]["spec"]
+    if (
+        pod.get("serviceAccountName") != expected["serviceAccountName"]
+        or pod.get("automountServiceAccountToken") is not False
+        or pod.get("restartPolicy") != "Never"
+        or pod.get("volumes") != expected["volumes"]
+    ):
+        return False
+    for role in ("initContainers", "containers"):
+        if len(pod.get(role, ())) != len(expected[role]):
+            return False
+        for got, want in zip(pod[role], expected[role], strict=True):
+            if (
+                any(
+                    got.get(k) != want.get(k)
+                    for k in (
+                        "name",
+                        "image",
+                        "imagePullPolicy",
+                        "command",
+                        "env",
+                        "restartPolicy",
+                        "volumeMounts",
+                        "securityContext",
+                    )
+                )
+                or got.get("args")
+                or got.get("envFrom")
+            ):
+                return False
+            if not kube_resources.same_limits(got.get("resources"), want["resources"]):
+                return False
+            if (
+                role == "initContainers"
+                and got.get("startupProbe", {}).get("exec") != want["startupProbe"]["exec"]
+            ):
+                return False
+    return True
 
 
 def matching_controller(entry, obj):
@@ -580,7 +708,7 @@ class Runtime:
         kube_forward.stop(self)
 
     def docker(self, entry, *args, secrets=None):
-        model = compose_model(entry, check_source=args[0] == "up")
+        model = compose_model(entry, check_source=args[0] in ("up", "create"))
         if secrets:
             # Read-only services need file-backed secrets. Keep sources in tmpfs until up returns.
             if not Path("/dev/shm").is_dir():
@@ -699,7 +827,7 @@ class Runtime:
         if verify and secrets:
             verify()
         if preset["backend"] == "compose":
-            self.docker(entry, "up", "--detach", "--no-build", "--pull", "never", secrets=secrets)
+            compose_objects.create(self, entry, secrets, verify)
         else:
             payload = kubernetes_model(entry, secrets)
             kube_objects.create(self, entry, payload["items"], verify)
@@ -742,11 +870,14 @@ class Runtime:
         if entry["preset"]["backend"] == "k3s":
             return kube_forward.service(self, entry)
         ports = {}
+        owned = None
         for name, unit in entry["preset"]["components"].items():
             if unit.get("host_port") == "auto":
+                if owned is None:
+                    owned = compose_objects.objects(self, entry)
                 match = re.fullmatch(
                     r"127\.0\.0\.1:([0-9]{1,5})",
-                    self.docker(entry, "port", name, str(unit["port"])),
+                    compose_objects.docker(self, entry, "port", owned[name], str(unit["port"])),
                 )
                 if not match or not 1 <= int(match[1]) <= 65535:
                     raise ValueError("invalid port mapping")
@@ -756,33 +887,7 @@ class Runtime:
     def state(self, entry):
         preset = entry["preset"]
         if preset["backend"] == "compose":
-            output = self.docker(entry, "ps", "--all", "--format", "json")
-            if not output:
-                return "missing"
-            items = (
-                json.loads(output)
-                if output.startswith("[")
-                else [json.loads(line) for line in output.splitlines()]
-            )
-            if not items:
-                return "missing"
-            if not isinstance(items, list) or any(
-                not isinstance(i, dict) or not isinstance(i.get("State"), str) for i in items
-            ):
-                raise ValueError("Invalid Compose state")
-            if preset["kind"] == "job" and items[0]["State"] in {"exited", "dead"}:
-                return "succeeded" if items[0].get("ExitCode") == 0 else "failed"
-            if any(
-                i.get("State") in {"dead", "exited"} or i.get("Health") == "unhealthy"
-                for i in items
-            ):
-                return "failed"
-            if len(items) == len(preset["components"]) and all(
-                i.get("State") == "running" and i.get("Health") in {None, "", "healthy"}
-                for i in items
-            ):
-                return "running"
-            return "starting"
+            return compose_objects.phase(self, entry)
         try:
             state = self.cluster_state(entry)
         except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
@@ -792,7 +897,169 @@ class Runtime:
             kube_forward.stop(self, entry["id"])
         return state
 
+    def job_pods(self, entry, job):
+        uid = job["metadata"]["uid"]
+        if not uid:
+            return []
+        pods = json.loads(
+            self.kube(entry, "get", "pods", "-l", f"{LABEL}={entry['id']}", "-o", "json")
+        )["items"]
+        return [
+            pod
+            for pod in pods
+            if any(
+                ref.get("uid") == uid and ref.get("controller") is True
+                for ref in pod["metadata"].get("ownerReferences", [])
+            )
+        ]
+
+    @staticmethod
+    def step_status(entry, pods):
+        if len(pods) != 1:
+            entry["waiting"] = "waiting_for_pod"
+            return None
+        status = pods[0].get("status", {})
+        if status.get("reason") == "Evicted":
+            entry["failure"] = "pod_evicted"
+            return "failed"
+        steps = entry["preset"]["steps"]
+        for container in status.get("containerStatuses", ()):
+            end = container.get("state", {}).get("terminated", {})
+            if container.get("name") == steps[-1] and type(end.get("exitCode")) is int:
+                entry["waiting"] = "checking_completion"
+                if end.get("finishedAt"):
+                    entry["finished_at"] = end["finishedAt"]
+                if end["exitCode"] == 0:
+                    if status.get("phase") == "Failed":
+                        entry["failure"] = "job_failed"
+                        return "failed"
+                    return "succeeded"
+                entry["failure"] = "step_failed:" + steps[-1]
+                return "failed"
+        for state in [
+            *status.get("initContainerStatuses", ()),
+            *status.get("containerStatuses", ()),
+        ]:
+            waiting = state.get("state", {}).get("waiting", {})
+            if state.get("name") not in steps:
+                continue
+            if waiting.get("reason") in {
+                "ImagePullBackOff",
+                "ErrImageNeverPull",
+                "ErrImagePull",
+                "InvalidImageName",
+            }:
+                entry["waiting"] = "step_image_unavailable:" + state["name"]
+                break
+            if waiting.get("reason") in {
+                "CrashLoopBackOff",
+                "CreateContainerConfigError",
+                "CreateContainerError",
+                "RunContainerError",
+            }:
+                entry["waiting"] = "step_retry:" + state["name"]
+                break
+        if status.get("phase") == "Failed":
+            entry["failure"] = failed_start(entry) or "job_failed"
+            return "failed"
+        if "waiting" not in entry:
+            if any(
+                c.get("type") == "PodScheduled" and c.get("status") == "False"
+                for c in status.get("conditions", ())
+            ):
+                entry["waiting"] = "waiting_for_scheduler"
+            elif (
+                status.get("phase") == "Running"
+                and not pods[0]["metadata"].get("deletionTimestamp")
+                and any(
+                    item.get("name") == steps[-1] and "running" in item.get("state", {})
+                    for item in status.get("containerStatuses", ())
+                )
+            ):
+                entry["waiting"] = "running"
+            elif not status.get("initContainerStatuses"):
+                entry["waiting"] = "waiting_for_pod"
+            else:
+                started = {
+                    item.get("name")
+                    for item in status.get("initContainerStatuses", ())
+                    if item.get("started") is True
+                }
+                name = next((name for name in steps[:-1] if name not in started), steps[-1])
+                entry["waiting"] = "waiting_for_readiness:" + name
+        return None
+
+    def check_steps(self, entry, job):
+        """Keep a verified container exit while the same Job waits for its final condition."""
+        previous = entry.get("exit_record") or {}
+        uid = job["metadata"]["uid"]
+        if previous and previous.get("job") != uid:
+            entry["failure"] = "kubernetes_resource_changed"
+            return "failed"
+        try:
+            pods = self.job_pods(entry, job)
+        except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+            if not previous:
+                raise
+            pods = []
+        if (
+            previous
+            and pods
+            and (len(pods) != 1 or pods[0]["metadata"].get("uid") != previous.get("pod"))
+        ):
+            entry["failure"] = "kubernetes_resource_changed"
+            return "failed"
+        status = self.step_status(entry, pods)
+        if previous and not status:
+            entry["waiting"] = "checking_completion"
+            entry["finished_at"] = previous["at"]
+            if previous["status"] == "failed":
+                entry["failure"] = "step_failed:" + entry["preset"]["steps"][-1]
+            return previous["status"]
+        if (
+            status
+            and pods
+            and uid
+            and (status == "succeeded" or entry.get("failure", "").startswith("step_failed:"))
+            and entry.get("finished_at")
+            and (pod := pods[0]["metadata"].get("uid"))
+        ):
+            entry["exit_record"] = {
+                "job": uid,
+                "pod": pod,
+                "status": status,
+                "at": entry["finished_at"],
+            }
+        return status
+
+    def job_outcome(self, entry, job, condition):
+        success = condition["type"] == "Complete"
+        entry["finished_at"] = job["status"].get("completionTime") or condition.get(
+            "lastTransitionTime"
+        )
+        if not entry["preset"].get("steps"):
+            return "succeeded" if success else "failed"
+        # The Job controller can record completion after the check container exited.
+        try:
+            self.check_steps(entry, job)
+        except KubeConfigChanged:
+            raise
+        except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError):
+            pass
+        if success and "failure" not in entry:
+            entry["waiting"] = "checking_completion"
+            return "succeeded"
+        if entry.get("failure") in (None, "job_failed"):
+            entry["failure"] = failed_start(entry) or (
+                job_timeout(entry)
+                if condition.get("reason") == "DeadlineExceeded"
+                else "job_failed"
+            )
+        return "failed"
+
     def cluster_state(self, entry):
+        for field in ("failure", "waiting", "finished_at", "observed_terminal"):
+            entry.pop(field, None)
         preset = entry["preset"]
         kind = "job" if preset["kind"] == "job" else "deployment"
         found = json.loads(
@@ -807,6 +1074,7 @@ class Runtime:
         expected = {
             "jh-" + entry["id"] + "-" + key: unit.get("replicas", 1)
             for key, unit in preset["components"].items()
+            if not preset.get("steps") or key == preset["steps"][-1]
         }
         if (
             len(found) != len(expected)
@@ -820,6 +1088,7 @@ class Runtime:
             )
             for item in found
         ):
+            entry["failure"] = "kubernetes_resource_changed"
             return "failed"
         try:
             if preset.get("database"):
@@ -831,22 +1100,28 @@ class Runtime:
         except (ValueError, TypeError, KeyError):
             return "failed"
         if kind == "job":
-            for condition in found[0].get("status", {}).get("conditions", []):
-                if condition["status"] == "True" and condition["type"] in {"Complete", "Failed"}:
-                    return "succeeded" if condition["type"] == "Complete" else "failed"
-            if not found[0].get("status", {}).get("active"):
+            if preset.get("steps") and not checked_steps(entry, found[0]):
+                entry["failure"] = "workload_spec_changed"
+                return "failed"
+            if condition := kube_objects.job_condition(found[0]):
+                return self.job_outcome(entry, found[0], condition)
+            if not found[0].get("status", {}).get("active") and not preset.get("steps"):
                 return "starting"
-            pods = json.loads(
-                self.kube(entry, "get", "pods", "-l", f"{LABEL}={entry['id']}", "-o", "json")
-            )["items"]
+            if preset.get("steps"):
+                status = self.check_steps(entry, found[0])
+                if status:
+                    entry["observed_terminal"] = status
+                    if entry.get("observe_only") or entry.get("failure") in {
+                        "kubernetes_resource_changed",
+                        "pod_evicted",
+                        "job_failed",
+                    }:
+                        return status
+                return "running" if entry.get("waiting") == "running" else "starting"
             running = any(
                 pod.get("status", {}).get("phase") == "Running"
                 and not pod["metadata"].get("deletionTimestamp")
-                and any(
-                    r.get("uid") == found[0]["metadata"]["uid"] and r.get("controller")
-                    for r in pod["metadata"].get("ownerReferences", [])
-                )
-                for pod in pods
+                for pod in self.job_pods(entry, found[0])
             )
             return "running" if running else "starting"
         if any(not matching_controller(entry, obj) for obj in found):
@@ -864,7 +1139,7 @@ class Runtime:
 
     def stop(self, entry):
         if entry["preset"]["backend"] == "compose":
-            self.docker(entry, "down", "--timeout", "5")
+            compose_objects.stop(self, entry)
             return
         kube_forward.stop(self, entry["id"])
         try:
@@ -891,9 +1166,25 @@ class Runtime:
 
     def logs(self, entry):
         if entry["preset"]["backend"] == "compose":
-            return self.docker(entry, "logs", "--no-color", "--tail", "80")
+            runner = entry["preset"].get("steps", [])[-1:]
+            failed = entry.get("failure", "").partition(":")[2]
+            if runner and failed in entry["preset"]["steps"]:
+                runner = [failed]
+            return self.docker(entry, "logs", "--no-color", "--tail", "80", *runner)
+        if (
+            entry["preset"].get("steps")
+            and entry.get("failure")
+            and not entry["failure"].startswith("step_failed:")
+        ):
+            return ""
         return self.kube(
-            entry, "logs", "-l", f"{LABEL}={entry['id']}", "--tail=40", "--limit-bytes=4096"
+            entry,
+            "logs",
+            "-l",
+            f"{LABEL}={entry['id']}",
+            "--tail=40",
+            "--limit-bytes=4096",
+            *(["-c", entry["preset"]["steps"][-1]] if entry["preset"].get("steps") else []),
         )
 
     def clean(self, config, protected):

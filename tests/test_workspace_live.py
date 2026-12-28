@@ -166,6 +166,16 @@ class LiveWorkspace(unittest.TestCase):
         self.ws.lease(self.projects["two"], "svc/store", "release")
         self.wait(job, "stopped")
 
+    def test_two_worktrees_same_port_separate_storage_and_worker_restart(self):
+        from tests.fixtures.workloads import check_worktree_ports
+
+        check_worktree_ports(self, PY)
+
+    def test_concurrent_worktrees_and_three_step_jobs(self):
+        from tests.fixtures.workloads import run_matrix
+
+        run_matrix(self, PY)
+
     def test_isolated_scripts_stop_and_port_conflict(self):
         server = {
             "image": PY,

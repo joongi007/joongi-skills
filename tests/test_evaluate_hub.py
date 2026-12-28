@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from scripts import delegation_cases as cases
-from scripts.evaluate_hub import score, setup_request
+from scripts.evaluate_hub import local_answer, local_metrics, score, setup_request, usage_complete
 
 
 class DelegationScore(unittest.TestCase):
@@ -93,6 +93,49 @@ class RoutingScore(unittest.TestCase):
             args["intent"] = "run" if args["intent"] != "run" else "preview"
             self.assertFalse(score(case, [call, reply])["pass"])
 
+    def test_setup_fixture_only_acknowledges_the_requested_run(self):
+        import json
+        import subprocess
+        import sys
+
+        expected = setup_request("setup-launch")
+        fixture = Path(__file__).resolve().parents[1] / "scripts" / "secret_routing_fixture.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "schema.json").write_text(
+                json.dumps({"setup": "setup-launch", "setup_args": expected}), encoding="utf-8"
+            )
+            messages = [
+                json.dumps(
+                    {
+                        "id": i,
+                        "method": "tools/call",
+                        "params": {"name": "hub_project_setup", "arguments": args},
+                    }
+                )
+                for i, args in enumerate(
+                    [
+                        expected,
+                        {**expected, "bindings": {}},
+                        {**expected, "intent": "preview"},
+                        {**expected, "estimate": {}},
+                        {**expected, "root": "/wrong"},
+                    ]
+                )
+            ]
+            reply = subprocess.run(
+                [sys.executable, "-B", str(fixture)],
+                cwd=tmp,
+                input="\n".join(messages),
+                text=True,
+                capture_output=True,
+                check=True,
+                timeout=10,
+            )
+            self.assertEqual(
+                [json.loads(line)["result"]["isError"] for line in reply.stdout.splitlines()],
+                [False, True, True, True, True],
+            )
+
     def test_exact_numeric_answer_and_no_unfinished_tools(self):
         def answer(value):
             return {"type": "item.completed", "item": {"phase": "final_answer", "text": value}}
@@ -138,6 +181,54 @@ class RoutingScore(unittest.TestCase):
                 ],
             )["pass"]
         )
+
+    def test_strict_local_outcomes_and_metrics(self):
+        for case, answer, valid in [
+            ("capacity", "CPU 4,000m, 메모리 4096 MiB, 실측 없음", True),
+            ("capacity", "CPU 14000m, 메모리 40960 MiB, 실측 없음", False),
+            ("capacity", "4 CPU, 4 GiB, 실행 중인 작업 없음", False),
+            ("endpoints", "127.0.0.1:31876, 500m, 512MiB", True),
+            ("endpoints", "127.0.0.1:318760 1500m 512MiB", False),
+            ("reserve", "대기 없이 완료", False),
+            ("suite", "워커를 기다리는 중", True),
+            ("suite", "워커 대기 없이 완료", False),
+        ]:
+            self.assertEqual(local_answer(case, answer), valid, answer)
+        cap = "hub_workspace_capacity"
+        submit = "hub_workspace_submit"
+        events = [
+            {
+                "type": "item.completed",
+                "item": {
+                    "type": "mcp_tool_call",
+                    "server": "joongi-hub",
+                    "status": "completed",
+                    "tool": tool,
+                    "arguments": args,
+                },
+            }
+            for tool, args in [
+                ("hub_search", {"query": cap}),
+                ("hub_get_item", {"name": cap}),
+                (cap, {}),
+                ("hub_call", {"name": submit, "arguments": {"preset": "verify"}}),
+            ]
+        ]
+        events.append(
+            {"type": "item.completed", "item": {"phase": "final_answer", "text": "워커 대기 중"}}
+        )
+        result = score("suite", events)
+        local_metrics("suite", "compact", result)
+        self.assertTrue(result["pass"])
+        self.assertEqual(result["attempts"], [["preset"]])
+        self.assertEqual(result["round_trips"], 4)
+        self.assertEqual(result["extra_calls"], 2)
+        self.assertEqual(result["wrong_calls"], 0)
+        self.assertEqual(result["searches"][0]["query"], cap)
+        usage = {"input_tokens": 42, "cached_input_tokens": 21, "output_tokens": 4}
+        self.assertTrue(usage_complete([usage]))
+        for missing in ([], [None], [{}], [{**usage, "cached_input_tokens": 43}]):
+            self.assertFalse(usage_complete(missing))
 
     def test_notes_must_read_source_and_avoid_external_calls(self):
         def call(tool, path=None):

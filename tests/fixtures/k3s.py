@@ -50,7 +50,7 @@ class Cluster:
             else (self.namespace("svc"), "store", port, "Egress")
             for port in (5432, 6379)
         ]
-        manifest = kube_guard.resources(ns, owner, [pv], allowed)
+        manifest = kube_guard.resources(ns, owner, [pv], allowed, steps=True)
         self.admin("create", "-f", "-", payload=manifest)
         self.admin(
             "-n",

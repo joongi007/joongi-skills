@@ -88,7 +88,7 @@ class Projects:
             for item in self._records()
         ]
 
-    def save_reviewed(self, value, revision):
+    def save_reviewed(self, value, revision, *, runtime_only=False):
         with self.lock:
             current = next((p for p in self._records() if p["id"] == value.get("id")), None)
             if current is not None and revision is None:
@@ -97,6 +97,16 @@ class Projects:
                 )
             if revision != (self.revision(current) if current is not None else None):
                 raise RpcError(-32602, "프로젝트가 바뀌었습니다. 새로고침 후 다시 선택하세요.")
+            if runtime_only:
+                if set(value) - {"id", "name", "root"}:
+                    raise RpcError(
+                        -32602, "실행 관리 전용 설치에서는 도구 출처를 바꿀 수 없습니다."
+                    )
+                if current:
+                    if value.get("root") != current["root"]:
+                        raise RpcError(-32602, "다른 경로는 새 프로젝트로 등록하세요.")
+                    value = {**current, **value}
+                    value.pop("_registration", None)
             return self.put(value)
 
     def delete_reviewed(self, identity, revision):

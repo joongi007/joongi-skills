@@ -16,7 +16,7 @@ async function main() {
       'tokens.css': 'text/css',
       'install.js': 'application/javascript',
       'screens/search.png': 'image/png',
-      'screens/budget.png': 'image/png',
+      'screens/runtime.png': 'image/png',
       'screens/project-setup.png': 'image/png',
     };
     const name = url.pathname.slice('/joongi-skills/'.length) || 'index.html';
@@ -111,6 +111,46 @@ async function main() {
         .evaluate((node) => node.getBoundingClientRect().height >= 44),
     );
   }
+  const choice = page.getByLabel('설치할 구성', { exact: true });
+  const shellVerified = await verified.textContent();
+  const winVerified = await page.locator('#windows-verified-command').textContent();
+  for (const [value, flags] of [
+    ['runtime', ' --runtime-only'],
+    ['hub', ' --hub-only'],
+    ['skills', ' --skills-only'],
+    ['skills,hub', " --components 'skills,hub'"],
+    ['hub,runtime', " --components 'hub,runtime'"],
+    ['skills,runtime', " --components 'skills,runtime'"],
+    ['skills,hub,runtime', " --components 'skills,hub,runtime'"],
+    ['default', ''],
+  ]) {
+    await choice.selectOption(value);
+    assert((await shell.textContent()).endsWith(' install' + flags));
+    assert((await page.locator('#windows-command').textContent()).endsWith(' install' + flags));
+    assert.equal(
+      await verified.textContent(),
+      shellVerified.replace(' install)', ' install' + flags + ')'),
+    );
+    assert.equal(
+      await page.locator('#windows-verified-command').textContent(),
+      winVerified.replace(' install\n', ' install' + flags + '\n'),
+    );
+    assert.equal(
+      await page.locator('#component-warning').isVisible(),
+      !['skills', 'default'].includes(value),
+    );
+    for (const width of [320, 390, 768, 1440]) {
+      await page.setViewportSize({ width, height: 1000 });
+      assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    }
+  }
+  await page.locator('#tab-windows').click();
+  await choice.selectOption('runtime');
+  assert(await page.locator('#windows-runtime').isVisible());
+  await choice.selectOption('skills');
+  assert(await page.locator('#windows-runtime').isHidden());
+  await choice.selectOption('default');
+  await page.locator('#tab-shell').click();
   // Clipboard failure gives a selected command and a useful live instruction.
   await page.evaluate(() => {
     navigator.clipboard.writeText = async () => {
@@ -125,6 +165,9 @@ async function main() {
   assert((await page.locator('#copy-notice').textContent()).includes('키보드로 복사'));
   await page.goto('http://preview.local/joongi-skills/');
   assert.equal((await shell.textContent()).trim(), 'bash install.sh install');
+  await choice.selectOption('runtime');
+  assert.equal(await shell.textContent(), 'bash install.sh install --runtime-only');
+  assert(!(await verified.textContent()).includes('--runtime-only'));
   assert(await page.locator('.install-box > .install-hint').isVisible());
   assert((await panel.locator('.install-hint').innerText()).includes('--dry-run'));
   assert.equal(await page.locator('[data-copy="shell-verified-command"]').isEnabled(), false);

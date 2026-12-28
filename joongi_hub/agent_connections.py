@@ -128,9 +128,14 @@ class AgentConnections:
             }
             if current != plan["baselines"]:
                 raise RpcError(-32602, "에이전트 설정이 계획 이후 바뀌었습니다.")
-            manager.manifest["agents"] = sorted(
-                set(manager.manifest.get("agents", [])) | set(plan["agents"])
-            )
+            previous = set(manager.manifest.get("agents", []))
+            if not self.hub.project:
+                for agent in set(plan["agents"]) - previous:
+                    if not manager._has_native_copies(agent):
+                        manager.manifest.setdefault("agent_selection", {}).setdefault(
+                            agent, {"mode": "connection"}
+                        )
+            manager.manifest["agents"] = sorted(previous | set(plan["agents"]))
             for agent in plan["agents"]:
                 manager.manifest.get("skipped_agents", {}).pop(agent, None)
             self.hub.ensure_registered()

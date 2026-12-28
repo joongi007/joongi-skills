@@ -135,6 +135,20 @@ class UpdateTests(unittest.TestCase):
         Installer(self.home, self.source).install(["codex"])
         self.assertEqual(self.u.status()["mode"], "notify")
 
+    def test_automatic_refreshes_managed_copies_without_adding_mcp_registration(self):
+        (self.home / ".claude").mkdir()
+        manager = Installer(self.home, self.source)
+        manager.install(["claude"], skills_only=True, skill_names=["example"])
+        dest = self.home / ".claude/skills/example/SKILL.md"
+        self.assertEqual(dest.read_text(), "new")
+        self.skill.write_text("next")
+        self.u.mode("auto")
+        self.assertEqual(self.u.status()["agents"]["claude"], "managed")
+        self.assertEqual(self.u.check(daily=True)["status"], "updated")
+        self.assertEqual(dest.read_text(), "next")
+        self.assertEqual(self.u.check()["status"], "current")
+        self.assertFalse((self.home / ".claude.json").exists())
+
     def test_automatic_cannot_register_agent(self):
         (self.home / ".claude").mkdir()
         self.u.mode("auto")
@@ -265,8 +279,49 @@ class UpdateTests(unittest.TestCase):
         self.u.check(daily=True)
         self.peer.assert_called_once()
 
+    def test_delegated_peer_rechecks_wsl_components_before_install(self):
+        argv = ["native", "", str(self.home), "null", str(self.source), REV, "1", "0", "runtime"]
+        with (
+            patch.object(updates.sys, "argv", argv),
+            patch.object(updates, "os") as fake_os,
+            patch.object(Path, "home", return_value=self.home),
+            patch.object(updates, "_update_peer") as apply,
+            patch("builtins.print") as output,
+        ):
+            fake_os.name = "nt"
+            updates.native_peer()
+        apply.assert_not_called()
+        output.assert_called_once_with(json.dumps({"host": "components_mismatch"}))
+
+    def test_previous_wsl_launcher_can_only_upgrade_full_peer(self):
+        argv = ["native", "", str(self.home), "null", str(self.source), REV, "1", "0"]
+        with (
+            patch.object(updates.sys, "argv", argv),
+            patch.object(updates, "os") as fake_os,
+            patch.object(Path, "home", return_value=self.home),
+            patch.object(updates, "_update_peer", return_value={}) as apply,
+            patch("builtins.print") as output,
+        ):
+            fake_os.name = "nt"
+            updates.native_peer()
+            apply.assert_called_once()
+            with patch.object(updates, "installed_components", return_value=["runtime"]):
+                updates.native_peer()
+            apply.assert_called_once()
+            output.assert_called_with(json.dumps({"host": "components_mismatch"}))
+
     def test_native_recovery_reports_only_a_status(self):
-        argv = ["native", "", str(self.home), "null", str(self.source), REV, "0", "0"]
+        argv = [
+            "native",
+            "",
+            str(self.home),
+            "null",
+            str(self.source),
+            REV,
+            "0",
+            "0",
+            "skills,hub,runtime",
+        ]
         with (
             patch.object(updates.sys, "argv", argv),
             patch.object(updates, "os") as fake_os,

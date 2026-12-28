@@ -30,6 +30,21 @@ FILES = {
     "helm": r"values(?:[.-][a-z0-9-]{1,32})?",
 }
 RISK = {
+    "ports",
+    "expose",
+    "depends_on",
+    "healthcheck",
+    "networks",
+    "links",
+    "startupProbe",
+    "readinessProbe",
+    "livenessProbe",
+    "restart",
+    "profiles",
+    "extra_hosts",
+    "user",
+    "restart_policy",
+    "working_dir",
     "volumes",
     "volumeMounts",
     "hostNetwork",
@@ -229,6 +244,7 @@ def preview(project, request):
         values = documents(Path(project["root"]), request["path"], kind)
         ignored = set()
         warnings(values, ignored)
+        omitted = {}
         result = {}
         skipped = 0
         for i, value in enumerate(values):
@@ -238,6 +254,12 @@ def preview(project, request):
             result["review-" + str(i + 1)] = (
                 compose(value) if kind == "compose" else cluster(value, kind)
             )
+            if kind == "compose":
+                omitted["review-" + str(i + 1)] = {
+                    name(service): sorted(RISK & definition.keys())
+                    for service, definition in value["services"].items()
+                    if RISK & definition.keys()
+                }
         if not result:
             raise ValueError
     except (
@@ -261,8 +283,10 @@ def preview(project, request):
         "executed": False,
         "draft": {"presets": result},
         "excluded": sorted(ignored),
+        "excluded_by_service": omitted,
         "skipped_documents": skipped,
         "required": [] if kind == "compose" else ["context", "namespace", "kubeconfig"],
         "notice": "이미지와 지원 자원만 추출했습니다. 명령·포트·네트워크·마운트·인증정보는 "
-        "제외했습니다. 컨테이너는 별도 실행 단위입니다. 검토한 뒤 새 구성으로 제안하세요.",
+        "제외했습니다. 의존 관계와 상태 검사도 적용되지 않습니다. 순서가 중요하면 "
+        "steps와 각 서비스의 ready 명령을 검토한 뒤 별도로 제안하세요.",
     }

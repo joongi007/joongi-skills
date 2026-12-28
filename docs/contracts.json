@@ -182,7 +182,25 @@
       ],
       "workspace": ["--help", "--state-dir"],
       "workspace preview": ["--help"],
-      "workspace claim": ["--help", "--release-uid", "--revision"]
+      "workspace claim": ["--help", "--release-uid", "--revision"],
+      "workspace register": ["--help"],
+      "workspace capacity": ["--help", "--project"],
+      "workspace submit": [
+        "--cpu-millicores",
+        "--help",
+        "--memory-mib",
+        "--reason",
+        "--request-id",
+        "--revision",
+        "--wait-seconds"
+      ],
+      "workspace lease": ["--help", "--revision"],
+      "workspace configure": ["--help"],
+      "workspace policy": ["--help"],
+      "workspace status": ["--help", "--id", "--project"],
+      "workspace volumes": ["--help", "--project"],
+      "workspace stop": ["--help"],
+      "workspace worker": ["--help", "--once"]
     },
     "protocol.modernCapabilities": {
       "tools": {},
@@ -315,6 +333,32 @@
         "docs/installation/00-index.md",
         "docs/operations/05-auth-project-skills.md",
         "docs/operations/06-connection-modes.md"
+      ]
+    },
+    "REQ-COMPONENTS": {
+      "tests": [
+        "tests.test_components.SelectionTests.test_all_combinations_switch_update_uninstall_and_preserve_user_data",
+        "tests.test_components.SelectionTests.test_agent_only_selection_survives_update_and_does_not_expand_the_catalog",
+        "tests.test_components.SelectionTests.test_move_clone_then_update_new_agent_from_selected_snapshot",
+        "tests.test_components.SelectionTests.test_empty_custom_and_disabled_guides_do_not_route_to_missing_skills",
+        "tests.test_components.SelectionTests.test_runtime_discovery_distinguishes_local_session_and_stateless_http"
+      ],
+      "documents": ["docs/installation/00-index.md", "docs/operations/08-catalog-search.md"]
+    },
+    "REQ-RUN": {
+      "tests": [
+        "tests.test_workload_steps.WorkloadTests.test_api_db_leave_room_for_small_quick_test",
+        "tests.test_workload_steps.WorkloadTests.test_four_live_services_and_four_checks_share_one_extra_slot",
+        "tests.test_workload_steps.WorkloadTests.test_compose_and_k3s_compete_in_same_queue",
+        "tests.test_workload_steps.WorkloadTests.test_recovery_preserves_failure_cause",
+        "tests.test_workspace_live.LiveWorkspace.test_two_worktrees_same_port_separate_storage_and_worker_restart",
+        "tests.test_workspace_live.LiveWorkspace.test_concurrent_worktrees_and_three_step_jobs"
+      ],
+      "documents": [
+        "docs/operations/18-local-workspaces.md",
+        "docs/operations/19-k3s.md",
+        "docs/operations/20-workload-runs.md",
+        "docs/development/02-quality.md"
       ]
     },
     "REQ-PAGES": {

@@ -121,8 +121,12 @@ def running(directory):
             return None
         record = json.loads(path.read_text(encoding="utf-8"))
         url = base_url(record["url"])
-        if health(url, directory, record.get("instance")):
-            return {**record, "url": url}
+        if info := health(url, directory, record.get("instance")):
+            return {
+                **record,
+                "url": url,
+                "components": info.get("components", ["skills", "hub", "runtime"]),
+            }
     except (OSError, ValueError, KeyError, RpcError, TypeError):
         pass
     return None
@@ -133,7 +137,16 @@ def select_bridge(directory, settings, explicit_url=False):
         return None
     record = running(directory) if settings["mode"] == "hybrid" and not explicit_url else None
     url = record["url"] if record else settings["url"]
-    if record or health(url, directory):
+    from joongi_hub.components import installed
+
+    info = record or health(url, directory)
+    if (
+        info
+        and isinstance(info, dict)
+        and tuple(info.get("components", ("skills", "hub", "runtime"))) != installed()
+    ):
+        raise RpcError(-32000, "설치 구성이 달라졌습니다. HTTP Hub를 재시작하세요.")
+    if info:
         return url
     if settings["mode"] == "hybrid" and settings["fallback"] == "stdio":
         return None

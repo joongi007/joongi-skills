@@ -87,7 +87,10 @@ class Session:
 
 def expires(row, until):
     if row["started"] is not None:
-        return min(until, row["started"] + json.loads(row["config"])["seconds"])
+        config = json.loads(row["config"])
+        # Job completion is determined from engine timestamps, even between heartbeats.
+        if config["kind"] == "service":
+            return min(until, row["started"] + config["seconds"])
     return until
 
 

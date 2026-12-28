@@ -11,11 +11,12 @@ window.createProjectViews = ({
   title,
   replacePage,
   getProfile,
+  hasHub,
   getProjects,
 }) => {
   const jobResources = (resources = {}) =>
     [
-      resources.cpu_millicores == null ? null : `CPU ${resources.cpu_millicores}m`,
+      resources.cpu_millicores == null ? null : `CPU ${resources.cpu_millicores / 1000}코어`,
       resources.memory_mib == null ? null : `메모리 ${resources.memory_mib} MiB`,
       resources.disk_mib == null ? null : `디스크 ${resources.disk_mib} MiB`,
       resources.gpu_slots ? `GPU ${resources.gpu_slots}슬롯` : null,
@@ -40,7 +41,7 @@ window.createProjectViews = ({
     const reasons = {
       manual_database: '수동 모드입니다. 소유자가 직접 DB를 임대하고 앱을 실행하세요.',
       resource_ownership_unconfirmed:
-        '기존 k3s 리소스를 확인할 수 없습니다. 소유권을 확인할 때까지 정리와 할당 해제를 보류합니다.',
+        '작업에 속한 자원인지 확인할 수 없어 정리와 할당 해제를 보류합니다.',
       kubernetes_resource_changed: 'k3s 리소스가 교체되었습니다. 다른 리소스는 남겨 두었습니다.',
       module_disabled: '필요한 모듈이 꺼져 있습니다.',
       policy_changed: '실행 전에 공용 정책이 바뀌었습니다. 자원 한도를 다시 확인하세요.',
@@ -50,6 +51,10 @@ window.createProjectViews = ({
       rbac_excessive: '전용 계정에 허용 범위를 넘는 권한이 있습니다.',
       node_metrics_stale: '노드 측정값이 오래되었습니다. metrics-server를 확인하세요.',
       node_capacity: '노드의 남은 자원이 부족합니다.',
+      node_capacity_exceeded: '요청량이 노드의 전체 용량을 넘습니다.',
+      namespace_quota_exceeded: '요청량이 네임스페이스의 전체 할당량을 넘습니다.',
+      quota_unknown: '클러스터의 할당량을 다시 확인하는 중입니다.',
+      node_metrics_unknown: '노드의 최신 측정값을 기다리는 중입니다.',
       namespace_quota: '네임스페이스의 남은 할당량이 부족합니다.',
       quota_missing: '네임스페이스에 필요한 ResourceQuota가 없습니다.',
       single_node_required: '로컬 단일 노드 클러스터를 사용하세요.',
@@ -84,80 +89,181 @@ window.createProjectViews = ({
     };
     const available = work.capacity?.available;
     const active = work.jobs.filter((job) => job.finished == null);
+    const waiting = active
+      .filter((job) => job.state === 'queued' && job.note === 'concurrency_limit')
+      .sort((a, b) => a.created - b.created);
+    const firstWaiter = waiting[0];
+    const busy = active.filter(
+      (job) => job.state !== 'queued' && !(work.policy.quick_slot && job.quick_slot),
+    );
+    const sameProject = busy.filter((job) => job.profile === firstWaiter?.profile);
+    const occupied = sameProject.length >= work.policy.per_project ? sameProject : busy;
+    const occupiedNames = occupied.slice(0, 2).map((job) => job.profile + ' / ' + job.name);
+    const running = active.filter((job) => job.state === 'running');
+    const queued = active.filter((job) => ['starting', 'queued'].includes(job.state));
+    const accessible = active.filter((job) => job.endpoints?.length);
+    const stat = (label, value, destination, description) => {
+      const content = [el('small', {}, label), el('strong', {}, value)];
+      if (!destination) return el('div', {}, content);
+      const id = 'run-' + destination.id;
+      return el(
+        'button',
+        {
+          type: 'button',
+          class: 'job-jump',
+          'aria-controls': id,
+          'aria-label': label + ' ' + value + '개 · ' + description,
+          'data-jump': id + '-' + label,
+          onClick: () => {
+            const target = document.getElementById(id);
+            target?.focus({ preventScroll: true });
+            target?.scrollIntoView({ block: 'center' });
+          },
+        },
+        content,
+      );
+    };
     const summary = el(
       'div',
       { class: 'resource-overview', 'aria-label': '실행 현황' },
-      ...[
-        ['실행 중', active.filter((j) => j.state === 'running').length],
-        ['시작·대기', active.filter((j) => ['starting', 'queued'].includes(j.state)).length],
-        ['서비스 주소', active.reduce((n, j) => n + (j.endpoints?.length || 0), 0)],
-        ['세션 자동 회수', work.policy.agent_sessions ? '켜짐' : '꺼짐'],
-      ].map(([label, value]) => el('div', {}, el('small', {}, label), el('strong', {}, value))),
+      stat('실행 중', running.length, running[0], '실행 중인 작업 보기'),
+      stat('시작·대기', queued.length, firstWaiter || queued[0], '대기 작업 보기'),
+      stat(
+        '접속 주소',
+        accessible.reduce((n, j) => n + j.endpoints.length, 0),
+        accessible[0],
+        '주소 보기',
+      ),
+      stat('연결 종료 시 자동 중지', work.policy.agent_sessions ? '켜짐' : '꺼짐'),
     );
-    const rows = work.jobs.map((job) => {
-      const details = el(
-        'details',
-        { class: 'task-details workspace-run-details' },
-        el('summary', {}, '실행 기록'),
-      );
-      details.addEventListener('toggle', () => {
-        if (!details.open || details.querySelector('pre')) return;
-        run(async () => {
-          const result = await api(`/api/v1/workspace?id=${encodeURIComponent(job.id)}`);
-          details.append(el('pre', {}, result.log || '저장된 로그가 없습니다.'));
-        });
-      });
-      details.dataset.liveControl = 'record:' + job.id;
-      const stoppable = ['queued', 'starting', 'running'].includes(job.state);
-      const stop = button(
-        job.kind === 'service' && job.state !== 'queued' ? '환경 중지' : '작업 취소',
-        () =>
+    const rank = { cleaning: 0, running: 1, starting: 2, queued: 3 };
+    const rows = work.jobs
+      .slice()
+      .sort(
+        (a, b) =>
+          (rank[a.state] ?? 4) - (rank[b.state] ?? 4) ||
+          (a.state === 'queued' ? a.created - b.created : 0),
+      )
+      .map((job) => {
+        const details = el(
+          'details',
+          { class: 'task-details workspace-run-details' },
+          el('summary', {}, '실행 기록'),
+        );
+        details.addEventListener('toggle', () => {
+          if (!details.open || details.querySelector('pre')) return;
           run(async () => {
-            await api('/api/v1/workspace/stop', {
-              method: 'POST',
-              body: JSON.stringify({ id: job.id }),
-            });
-            stop.blur();
-            await load({ quiet: true });
-          }, stop),
-        'small',
-      );
-      stop.dataset.liveControl = 'stop:' + job.id;
-      return el(
-        'section',
-        { class: 'connection', 'data-job': job.id },
-        el(
-          'div',
-          { class: 'connection-head' },
-          el('h3', {}, `${job.profile} / ${job.name}`),
-          badge(statuses[job.state] || job.state),
-        ),
-        el('small', {}, `${job.backend} · ${jobResources(job.allocation)}`),
-        reasons[job.note] ? el('p', {}, reasons[job.note]) : null,
-        job.keep_running
-          ? badge('상시 실행')
-          : job.session_count
-            ? badge('세션 ' + job.session_count + '개')
-            : null,
-        (job.endpoints || []).map((endpoint) =>
+            const result = await api(`/api/v1/workspace?id=${encodeURIComponent(job.id)}`);
+            details.append(el('pre', {}, result.log || '저장된 로그가 없습니다.'));
+          });
+        });
+        details.dataset.liveControl = 'record:' + job.id;
+        const stoppable = ['queued', 'starting', 'running'].includes(job.state);
+        const stop = button(
+          job.kind === 'service' && job.state !== 'queued' ? '환경 중지' : '작업 취소',
+          () =>
+            run(async () => {
+              await api('/api/v1/workspace/stop', {
+                method: 'POST',
+                body: JSON.stringify({ id: job.id }),
+              });
+              stop.blur();
+              await load({ quiet: true });
+            }, stop),
+          'small',
+        );
+        stop.dataset.liveControl = 'stop:' + job.id;
+        return el(
+          'section',
+          {
+            class: 'connection',
+            id: 'run-' + job.id,
+            tabindex: '-1',
+            'data-job': job.id,
+            'data-state': job.state,
+          },
           el(
             'div',
-            { class: 'workspace-endpoint' },
-            el('code', {}, endpoint),
-            button(
-              '주소 복사',
-              () =>
-                run(async () => {
-                  await navigator.clipboard.writeText(endpoint);
-                  showNotice('서비스 주소를 복사했습니다.');
-                }),
-              'small',
+            { class: 'connection-head' },
+            el('h3', {}, `${job.profile} / ${job.name}`),
+            badge(statuses[job.state] || job.state),
+          ),
+          job.steps ? el('p', { class: 'job-steps' }, job.steps.join(' → ')) : null,
+          el('small', {}, `${job.backend} · 예약 ${jobResources(job.allocation)}`),
+          job.usage
+            ? el('p', { class: 'job-meter' }, '최근 실측 · ' + jobResources(job.usage))
+            : null,
+          job.quick_slot ? badge('짧은 검사 추가 실행') : null,
+          job.queued_before > 0
+            ? el(
+                'p',
+                { class: 'job-wait' },
+                '같은 프로젝트에서 먼저 요청한 대기 작업 ' + job.queued_before + '개',
+              )
+            : null,
+          job.note
+            ? el(
+                'p',
+                { class: 'job-reason' },
+                (job.failed_step || job.waiting_step
+                  ? (job.failed_step || job.waiting_step) + ' · '
+                  : '') + (reasons[job.note] || job.guidance || job.note),
+              )
+            : null,
+          job.guidance &&
+            reasons[job.note] &&
+            ['namespace_quota', 'node_capacity', 'concurrency_limit', 'cleanup_retry'].includes(
+              job.note,
+            )
+            ? el('p', { class: 'job-guidance' }, job.guidance)
+            : null,
+          job.cleanup === 'released'
+            ? el(
+                'p',
+                { class: 'job-reclaimed' },
+                job.retained_pv
+                  ? '실행 자원과 임시 PVC 반납 · PV와 파일 보관'
+                  : job.retains_data
+                    ? '실행 자원 반납 · 저장 데이터 보관'
+                    : '일회용 자원 회수 완료',
+              )
+            : job.cleanup === 'preserved'
+              ? el('p', {}, '교체된 자원은 그대로 두었습니다.')
+              : job.cleanup === 'pending'
+                ? el('p', {}, '회수 확인 전까지 계속 예약됩니다.')
+                : job.retains_data
+                  ? el(
+                      'p',
+                      {},
+                      job.retained_pv
+                        ? '중지하면 임시 PVC를 반납하고 PV와 파일은 보관합니다.'
+                        : '중지 후에도 저장 데이터를 보관합니다.',
+                    )
+                  : null,
+          job.keep_running
+            ? badge('상시 실행')
+            : job.session_count
+              ? badge('세션 ' + job.session_count + '개')
+              : null,
+          (job.endpoints || []).map((endpoint) =>
+            el(
+              'div',
+              { class: 'workspace-endpoint' },
+              el('code', {}, endpoint),
+              button(
+                '주소 복사',
+                () =>
+                  run(async () => {
+                    await navigator.clipboard.writeText(endpoint);
+                    showNotice('서비스 주소를 복사했습니다.');
+                  }),
+                'small',
+              ),
             ),
           ),
-        ),
-        stoppable ? stop : details,
-      );
-    });
+          stoppable ? stop : details,
+        );
+      });
     const pause = button(
       work.policy.pause_new ? '새 작업 받기' : '새 작업 일시 중지',
       () =>
@@ -180,10 +286,20 @@ window.createProjectViews = ({
     return [
       summary,
       el(
+        'p',
+        { class: 'job-limit' },
+        '동시 실행 한도 · 전체 ' +
+          work.policy.parallel +
+          '개 / 프로젝트당 ' +
+          work.policy.per_project +
+          '개' +
+          (work.policy.quick_slot ? ' · 예산 안에서 짧은 검사 1개 추가 가능' : ''),
+      ),
+      el(
         'div',
         { class: 'connection-head' },
         available
-          ? el('p', {}, `남은 공용 예산 · ${jobResources(available)}`)
+          ? el('p', {}, `더 쓸 수 있는 자원 · ${jobResources(available)}`)
           : el(
               'p',
               {},
@@ -192,7 +308,21 @@ window.createProjectViews = ({
             ),
         scope === 'global' && work.enabled ? pause : null,
       ),
+      firstWaiter && occupied.length && !work.policy.pause_new
+        ? el(
+            'p',
+            { class: 'job-wait-summary' },
+            `${firstWaiter.profile} / ${firstWaiter.name} 대기 중 · 동시 실행 한도에 도달했습니다. 현재 ${occupiedNames.join(', ')}${occupied.length > 2 ? ' 외 ' + (occupied.length - 2) + '개' : ''} 작업이 자리를 사용 중입니다. 시작 시각은 정해지지 않았습니다.`,
+          )
+        : null,
       work.policy.pause_new ? el('p', {}, '새 작업 일시 중지 중') : null,
+      work.checkout_changed
+        ? el(
+            'p',
+            { role: 'status', class: 'job-wait-summary' },
+            work.guidance + ' 설정과 제안에서 경로와 명령을 확인한 뒤 다시 저장하세요.',
+          )
+        : null,
       work.input_cleanup_pending
         ? el(
             'p',
@@ -211,7 +341,15 @@ window.createProjectViews = ({
             'div',
             { class: 'workspace-history' },
             el('h3', {}, '종료한 작업 ' + (rows.length - active.length) + '개'),
-            rows.slice(active.length),
+            rows.slice(active.length, active.length + 2),
+            rows.length > active.length + 2
+              ? el(
+                  'details',
+                  { class: 'older-jobs' },
+                  el('summary', {}, '이전 기록 ' + (rows.length - active.length - 2) + '개'),
+                  rows.slice(active.length + 2),
+                )
+              : null,
           )
         : null,
     ].filter(Boolean);
@@ -238,7 +376,17 @@ window.createProjectViews = ({
       }
       fresh.replaceWith(old);
     }
+    const older = next.querySelector('.older-jobs');
+    if (older) older.open = !!live.querySelector('.older-jobs[open]');
+    const jump = focused?.dataset.jump;
+    const row = focused?.dataset.job;
     live.replaceChildren(...next.children);
+    if (jump || row) {
+      const target = [...live.querySelectorAll('[data-jump], [data-job]')].find((node) =>
+        jump ? node.dataset.jump === jump : node.dataset.job === row,
+      );
+      target?.focus({ preventScroll: true });
+    }
     if (live.contains(focused) && focused !== document.activeElement)
       focused.focus({ preventScroll: true });
   }
@@ -552,6 +700,16 @@ window.createProjectViews = ({
                 view.skipped_documents +
                 '개',
             ),
+            ...Object.entries(view.excluded_by_service || {}).flatMap(([preset, services]) =>
+              Object.entries(services).map(([service, keys]) =>
+                el(
+                  'p',
+                  {},
+                  el('strong', {}, preset + ' / ' + service),
+                  ' · 제외된 설정 ' + keys.join(', '),
+                ),
+              ),
+            ),
             view.required.length
               ? el('p', {}, '추가로 입력할 항목 · ' + view.required.join(', '))
               : '',
@@ -623,6 +781,18 @@ window.createProjectViews = ({
           if (scope !== getProfile()) return;
           await load();
           panel.open = false;
+          if (!global && decision === 'save' && scope === getProfile()) {
+            const saved = Object.keys(change.presets || {});
+            const launch = document.querySelector('.workspace-launch select');
+            if (
+              saved.length === 1 &&
+              launch &&
+              Array.from(launch.options).some((option) => option.value === saved[0])
+            ) {
+              launch.value = saved[0];
+              launch.dispatchEvent(new Event('change'));
+            }
+          }
           body.replaceChildren();
           showNotice(decision === 'reject' ? '제안을 거절했습니다.' : '설정을 저장했습니다.');
         } finally {
@@ -759,6 +929,11 @@ window.createProjectViews = ({
         grid.append(el('label', {}, auto, ' 작업 접수 시 관리자 자동 시작'));
         const modules = [
           [
+            'quick_slot',
+            '짧은 검사 한 자리 추가',
+            '같은 프로젝트의 서비스가 자리를 차지하면 10분 이내의 작은 검사를 하나 더 허용합니다. 공용 CPU·메모리 예산은 그대로입니다.',
+          ],
+          [
             'agent_sessions',
             '세션 자동 회수',
             '작업 관리자를 자동 시작하고 마지막 로컬 stdio 세션이 끝나면 임시 작업을 정리합니다.',
@@ -797,6 +972,12 @@ window.createProjectViews = ({
           policy.auto_worker = auto.checked;
           json.value = pretty({ policy });
         };
+        for (const [key, input] of inputs) {
+          if (['per_project', 'parallel'].includes(key))
+            input.addEventListener('input', () => {
+              modules.find(([name]) => name === 'quick_slot')[1].checked = false;
+            });
+        }
         grid.addEventListener('input', update);
         update();
       } else {
@@ -834,7 +1015,8 @@ window.createProjectViews = ({
         const purpose = select('작업 종류', {
           standard: '일반 실행',
           script: '키 없는 스크립트 검사',
-          protected: '인증정보를 쓰는 격리 앱',
+          suite: 'DB·API 통합 테스트',
+          ...(hasHub() ? { protected: '인증정보를 쓰는 격리 앱' } : {}),
           client: '공유 DB에 접속할 앱',
         });
         const kind = select('실행 유형', { service: '개발 서비스', job: '일회성 테스트' });
@@ -849,6 +1031,13 @@ window.createProjectViews = ({
         const image = field('로컬 이미지', '');
         const command = field('명령 배열 (비우면 이미지 기본 명령)', '');
         command.placeholder = '["/app/server"]';
+        const chainTitle = heading('DB → API → 테스트');
+        const chain = ['DB', 'API'].map((label) => {
+          const source = field(label + ' 이미지', '');
+          const probe = field(label + ' 준비 확인 명령', '');
+          probe.placeholder = '["/app/ready"]';
+          return [source, probe];
+        });
         const detail = el('p', { class: 'hint' });
         grid.append(detail);
         const kubeTitle = heading('클러스터 연결');
@@ -910,7 +1099,8 @@ window.createProjectViews = ({
           const script = purpose.value === 'script';
           const db = basic && !!engine.value;
           const pg = db && engine.value === 'postgres17';
-          const mode = script ? 'job' : db ? 'service' : kind.value;
+          const suite = purpose.value === 'suite';
+          const mode = script || suite ? 'job' : db ? 'service' : kind.value;
           const service = mode === 'service';
           const open = basic && service;
           const data = db
@@ -928,20 +1118,29 @@ window.createProjectViews = ({
           const copies = kube && service && !data && basic;
           const adapt = basic && !sharing && (!copies || Number(replicas.value) === 1);
           visible(basic, engine);
-          visible(!script && !db, kind);
+          visible(!script && !db && !suite, kind);
+          chainTitle.hidden = !suite;
+          visible(suite, ...chain.flat());
+          for (const [source] of chain)
+            source.placeholder = kube ? 'image@sha256:…' : 'image:local';
           visible(script, language);
           visible(purpose.value === 'client', client);
           visible(!db && !script, command);
-          image.placeholder = basic && !db ? 'my-app:dev' : 'image@sha256:…';
-          detail.textContent = script
-            ? '스크립트는 요청할 때마다 입력합니다. 외부 통신, 프로젝트 파일, 키 없이 실행합니다.'
-            : db
-              ? '해당 digest의 공식 이미지를 미리 준비하세요. 비밀번호는 Hub가 생성합니다.'
-              : purpose.value === 'client'
-                ? '실행 전 제공 프로젝트의 DB 사용권을 받아야 합니다. 접속 파일은 지정한 앱에만 연결됩니다.'
-                : basic
-                  ? '여러 컨테이너를 함께 실행하려면 아래에서 JSON을 편집하세요.'
-                  : '저장 후 인증정보에서 이 구성과 키를 연결하세요. 키 원문은 여기에 입력하지 마세요.';
+          image.placeholder = (basic && !db) || (suite && !kube) ? 'my-app:dev' : 'image@sha256:…';
+          detail.textContent = suite
+            ? '위 로컬 이미지가 마지막 검사를 실행합니다. DB와 API는 각 이미지의 기본 명령으로 시작하고 준비 확인 명령이 성공하면 다음 단계로 넘어갑니다. 한도는 컨테이너 하나당 적용되며 세 개의 자원을 함께 예약합니다. ' +
+              (kube
+                ? '같은 Pod에서 localhost로 연결합니다. 관리자가 --steps를 활성화해야 합니다.'
+                : '내부망에서 db와 api라는 이름으로 연결합니다.')
+            : script
+              ? '스크립트는 요청할 때마다 입력합니다. 외부 통신, 프로젝트 파일, 키 없이 실행합니다.'
+              : db
+                ? '해당 digest의 공식 이미지를 미리 준비하세요. 비밀번호는 Hub가 생성합니다.'
+                : purpose.value === 'client'
+                  ? '실행 전 제공 프로젝트의 DB 사용권을 받아야 합니다. 접속 파일은 지정한 앱에만 연결됩니다.'
+                  : basic
+                    ? '여러 컨테이너를 함께 실행하려면 아래에서 JSON을 편집하세요.'
+                    : '저장 후 인증정보에서 이 구성과 키를 연결하세요. 키 원문은 여기에 입력하지 마세요.';
           kubeTitle.hidden = kubeInfo.hidden = reqTitle.hidden = !kube;
           visible(kube, kubeconfig, context, namespace, disk, reqCpu, reqMem, reqDisk);
           visible(copies, replicas);
@@ -996,7 +1195,7 @@ window.createProjectViews = ({
               });
               if (policy.value !== 'existing') unit.pv = pv.value.trim();
             }
-          } else if (!basic) spec.network = 'none';
+          } else if (!basic && !suite) spec.network = 'none';
           if (script) spec.script_language = language.value;
           if (purpose.value === 'client') spec.database_client = client.value.trim();
           if (basic && !db && gpu.checked) spec.gpu = true;
@@ -1024,6 +1223,23 @@ window.createProjectViews = ({
               return;
             }
           }
+          if (suite) {
+            spec.steps = ['db', 'api', 'test'];
+            spec.components = {};
+            for (const [i, [source, probe]] of chain.entries()) {
+              let ready;
+              try {
+                ready = JSON.parse(probe.value);
+              } catch {
+                json.value = '';
+                return;
+              }
+              const dependency = { ...unit, image: source.value.trim(), ready };
+              delete dependency.command;
+              spec.components[spec.steps[i]] = dependency;
+            }
+            spec.components.test = unit;
+          }
           json.value = pretty({ presets: { [name.value.trim()]: spec } });
         }
         for (const input of [kind, purpose, engine, language])
@@ -1044,7 +1260,8 @@ window.createProjectViews = ({
                     : ''
                   : ordinaryImage;
             }
-            seconds.value = script || (!db && kind.value === 'job') ? 600 : 3600;
+            seconds.value =
+              script || purpose.value === 'suite' || (!db && kind.value === 'job') ? 600 : 3600;
             update();
           });
         grid.addEventListener('input', update);
@@ -1172,6 +1389,7 @@ window.createProjectViews = ({
         if (cpu.value) total.cpu_millicores = Number(cpu.value) * copies;
         if (memory.value) total.memory_mib = Number(memory.value) * copies;
       }
+      if (selected.steps) parts.push(selected.steps.join(' → '), '완료 후 함께 정리');
       parts.push('이번 실행 상한', jobResources(total));
       if (selected.keep_running) parts.push('상시 실행');
       else if (selected.seconds) parts.push('최대 ' + selected.seconds + '초');
@@ -1214,7 +1432,10 @@ window.createProjectViews = ({
         : '이번 실행에서만 이 앱에 연결된 인증정보를 파일로 제공합니다.';
       summarizeLimits();
     };
-    preset.addEventListener('change', setReasonVisibility);
+    preset.addEventListener('change', () => {
+      reason.value = '';
+      setReasonVisibility();
+    });
     setReasonVisibility();
     const submit = button(
       '실행 요청',
@@ -1325,8 +1546,16 @@ window.createProjectViews = ({
             '수동 실행 모드입니다. 작업 관리자가 꺼져 있다면 공용 설정에서 자동 시작을 켜세요.',
           )
         : null,
-      scope !== 'global' ? workspaceLaunch(work) : null,
       el('div', { id: 'workspace-live' }, workspaceLive(work)),
+      work.requires_hub?.length
+        ? el(
+            'p',
+            { class: 'hint' },
+            work.requires_hub.join(', ') +
+              ' 구성은 인증정보와 연결되어 있습니다. MCP Hub를 함께 설치하면 사용할 수 있습니다.',
+          )
+        : null,
+      scope !== 'global' ? workspaceLaunch(work) : null,
       settingsPanel(),
       monitorPanel(),
       scope !== 'global' ? storage : null,
