@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -444,6 +444,122 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(
             self.manager().status()["native_copies"]["codex"],
             ["development-workflows", "engineering-playbook", "usual-korean"],
+        )
+
+    def test_pre_component_agents_without_mcp_remain_native_only(self):
+        (self.home / ".claude").mkdir()
+        for route in ("web", "cli"):
+            with self.subTest(route=route):
+                self.manage("install", "--agent", "claude")
+                self.manage(
+                    "install", "--skills-only", "--agent", "codex", "--skill", "usual-korean"
+                )
+                manager = self.manager()
+                old = manager.manifest
+                old["skill_selection_version"] = 1
+                for field in (
+                    "native_only_agents",
+                    "agent_selection",
+                    "components",
+                    "bundled_names",
+                ):
+                    old.pop(field, None)
+                if route == "web":
+                    old["agents"].remove("codex")
+                else:
+                    old["skill_overrides"] = {}
+                    old["skill_names"] = ["usual-korean"]
+                manager._apply()
+                from joongi_hub.updates import managed_agents
+
+                self.assertIn("codex", managed_agents(self.manager()))
+                self.manage("update")
+                self.manage("update")
+                state = self.manager().status()
+                self.assertEqual(state["native_copies"]["codex"], ["usual-korean"])
+                self.assertNotIn("joongi-hub", self.config.read_text())
+                self.assertTrue(self.manager().registration_matches("claude"))
+                self.manage("uninstall")
+
+    def test_full_restore_of_one_overlay_keeps_other_mcp_clients_empty(self):
+        (self.home / ".claude").mkdir()
+        for mode in ("--hub-only", "--runtime-only"):
+            self.manage("install", mode)
+            self.manage(
+                "install", "--skills-only", "--agent", "codex", "--exclude-category", "design"
+            )
+            original = self.manager().status()["native_copies"]
+            self.assertEqual(original["claude"], [])
+            self.manage("uninstall", "--skills-only")
+            self.manage("update", "--skills-only")
+            self.manage("update")
+            self.assertEqual(self.manager().status()["native_copies"], original)
+            self.manage("uninstall")
+
+    def test_web_custom_restore_does_not_replace_paused_public_choices(self):
+        from tests.test_projects import skill
+
+        self.manage("install", "--skill", "engineering-playbook")
+        custom = self.home / "team"
+        skill(custom, "usual-korean", "team choice")
+        hub = Hub(custom, self.state)
+        self.addCleanup(hub.close)
+        skills = hub.skill_manager
+        skills.home = self.home
+        for attempt in range(2):
+            if attempt:
+                self.manage("uninstall", "--skills-only")
+            skills.apply(skills.plan("install", ["usual-korean"], ["codex"])["id"])
+        self.manage("update")
+        self.assertEqual(self.manager().status()["native_copies"]["codex"], ["usual-korean"])
+        self.manage("update", "--skills-only")
+        self.assertEqual(
+            self.manager().status()["native_copies"]["codex"],
+            ["engineering-playbook", "usual-korean"],
+        )
+        self.assertIn(
+            "team choice", (self.home / ".agents/skills/usual-korean/SKILL.md").read_text()
+        )
+
+    def test_skills_restore_reports_partial_conflict_but_restores_other_agents(self):
+        (self.home / ".claude").mkdir()
+        self.manage("install", "--skill", "usual-korean", "--skill", "engineering-playbook")
+        edited = self.home / ".agents/skills/usual-korean/SKILL.md"
+        edited.write_text("local")
+        self.manage("uninstall", "--skills-only")
+        cmd = ["update", "--skills-only", "--source", str(ROOT), "--home", str(self.home)]
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(main(cmd), 2)
+            self.assertIn("skipped", error.getvalue())
+        self.assertEqual(edited.read_text(), "local")
+        self.assertEqual(
+            self.manager().status()["native_copies"]["claude"],
+            ["engineering-playbook", "usual-korean"],
+        )
+
+    def test_first_scoped_name_after_full_install_keeps_other_copies_unmodified(self):
+        import shutil
+
+        from tests.test_projects import skill
+
+        (self.home / ".claude").mkdir()
+        self.manage("install")
+        self.manage("install", "--skills-only", "--agent", "codex", "--skill", "usual-korean")
+        changed = self.home / "next"
+        shutil.copytree(self.manager().runtime, changed)
+        skill(changed / "skills", "new-skill", "new release")
+        file = "engineering-playbook/SKILL.md"
+        (changed / "skills" / file).write_text("revised")
+        updater = Installer(self.home, changed)
+        updater.updating = True
+        updater.install()
+        copies = self.manager().status()["native_copies"]
+        self.assertIn("new-skill", copies["claude"])
+        self.assertNotIn("new-skill", copies["codex"])
+        self.assertEqual((self.home / ".claude/skills" / file).read_text(), "revised")
+        self.assertEqual(
+            (self.home / ".agents/skills" / file).read_bytes(),
+            (ROOT / "skills" / file).read_bytes(),
         )
 
     def test_scoped_reset_survives_update_but_not_new_category_exclusions(self):

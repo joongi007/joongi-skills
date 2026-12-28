@@ -150,7 +150,7 @@ Hub 자체를 업데이트하면 이후 업데이트 출처로 공식 배포 주
 | 제거 대상 미리 보기 | `~/.local/bin/joongi-skills uninstall --dry-run` | `& "$HOME/.local/bin/joongi-skills.cmd" uninstall --dry-run` |
 | 설치 파일 제거 | `~/.local/bin/joongi-skills uninstall` | `& "$HOME/.local/bin/joongi-skills.cmd" uninstall` |
 
-업데이트하면 기존 에이전트의 연결 설정은 유지하고 새 에이전트도 찾아 등록합니다. 클론에서 설치했다면 먼저 저장소에서 `git pull --ff-only`를 실행하세요. 제거해도 직접 수정한 파일과 Hub의 등록·인증 상태는 남습니다.
+위 표의 `update` 명령은 기존 연결을 유지하고 새로 발견한 에이전트를 등록합니다. 스킬만 쓰던 에이전트에는 MCP를 추가하지 않습니다. 직접 수정한 파일과 충돌하면 해당 에이전트를 건너뛰고 다른 에이전트부터 갱신합니다. 이때 종료 코드 2와 함께 건너뛴 대상이 표시됩니다. 클론에서 설치했다면 먼저 저장소에서 `git pull --ff-only`를 실행하세요. 제거해도 직접 수정한 파일과 Hub의 등록·인증 상태는 남습니다.
 
 **이전 버전에서 처음 업데이트할 때** 에이전트마다 다른 스킬이나 연결 경로를 선택했다면 최신 설치 스크립트를 사용하세요. [간편 설치](../index.html#install) 명령 끝의 `install`을 `update --dry-run`으로 바꿔 계획을 확인하고 `update`로 적용합니다. 클론에서는 Bash로 `bash install.sh update`를 실행하세요. Windows PowerShell에서는 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\install.ps1 update`를 실행하세요. 이전 관리 명령으로 갱신하면 일부 선택이 초기화될 수 있습니다.
 

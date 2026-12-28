@@ -404,7 +404,7 @@ class SkillManager:
                     key = action["key"]
                     if not self.hub.project and plan["operation"] in {"install", "remove"}:
                         if plan["operation"] == "install":
-                            installer.record_native_agent(action["agent"])
+                            installer.record_native_agent(action["agent"], names=[action["name"]])
                         installer.manifest.setdefault("skill_overrides", {})[key] = (
                             plan["operation"] == "install"
                         )

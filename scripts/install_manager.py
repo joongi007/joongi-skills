@@ -491,6 +491,8 @@ class Installer:
             self.manifest_path.read_bytes() if self.manifest_path.exists() else None
         )
         self.manifest = self._read_manifest()
+        if not self.external_state and self.original_manifest:
+            self._recover_native_targets()
 
     def _check_state_path(self, path: Path) -> None:
         # State is a separate trusted boundary; destination writes stay confined
@@ -740,11 +742,28 @@ class Installer:
             self.manifest["native_only_agents"].remove(agent)
         self.messages.append(f"Register MCP for {agent}: {path}")
 
+    def _recover_native_targets(self):
+        """Version 1 recorded web copies without recording their target agent."""
+        state = self.manifest
+        if state.get("skill_selection_version") == 2 or not self.hub_installed():
+            return
+        for agent, (_, directory) in AGENTS.items():
+            if agent in state.get("configs", {}) or not self._has_native_copies(agent):
+                continue
+            self.record_native_agent(agent)
+            state.setdefault("agent_selection", {}).setdefault(agent, {"mode": "named"})
+            overrides = state.setdefault("skill_overrides", {})
+            for key in state["entries"]:
+                if key.startswith(directory + "/"):
+                    overrides.setdefault(key, True)
+        if state.get("skill_selection_version") == 1:
+            state["skill_selection_version"] = 2
+
     def _migrate_skill_choices(self):
         """Recover per-agent choices from the previous release's ownership record."""
         if self.manifest.get("skill_selection_version"):
             return
-        self.manifest["skill_selection_version"] = 1
+        self.manifest["skill_selection_version"] = 2
         if self.external_state:
             return
         from joongi_hub.skill_categories import builtin_categories
@@ -789,6 +808,9 @@ class Installer:
             rule = rules.setdefault(agent, {})
             rule.setdefault("mode", "named" if state.get("native_skills_disabled") else "selected")
             rule["paused"] = True
+            rule.pop("resumed", None)
+        if self.hub_installed() and not state.get("native_skills_disabled"):
+            state["paused_native_default"] = True
         state["native_skills_disabled"] = True
         state.pop("separate_native", None)
 
@@ -799,14 +821,15 @@ class Installer:
             if key.startswith(prefix):
                 del overrides[key]
 
-    def record_native_agent(self, agent, *, named=True):
+    def record_native_agent(self, agent, *, names=None):
         """MCP registration and native skill selection are independent choices."""
         manifest = self.manifest
         rules = manifest.setdefault("agent_selection", {})
-        paused = rules.get(agent, {}).get("paused")
-        if named and (paused or not self._has_native_copies(agent)):
-            if paused:
-                self._clear_agent_overrides(agent)
+        rule = rules.get(agent, {})
+        if names and rule.get("paused"):
+            # Manual adds after uninstall restore only those names until a full restore.
+            rule["resumed"] = sorted({*rule.get("resumed", ()), *names})
+        elif names and not self._has_native_copies(agent):
             rules[agent] = {"mode": "named"}
         if agent not in manifest.get("configs", {}):
             manifest["native_only_agents"] = sorted(
@@ -829,6 +852,13 @@ class Installer:
                     ),
                 }
                 self._clear_agent_overrides(agent)
+            elif (
+                names
+                and not rule.get("paused")
+                and rule.get("mode") != "named"
+                and not self.manifest.get("skill_names")
+            ):
+                rule.update(mode="named", keep_others=True)
             elif not names and (
                 rule.get("mode") == "connection"
                 or not rule
@@ -1054,11 +1084,10 @@ class Installer:
             keep_hub
             and self.manifest.get("native_skills_disabled")
             and (
-                "skills" in active
-                and (paused or not self.manifest.get("skill_overrides"))
-                or any(
-                    self.manifest["agent_selection"][name]["mode"] == "selected" for name in paused
-                )
+                self.manifest.get("paused_native_default")
+                or "skills" in active
+                and not paused
+                and not self.manifest.get("skill_overrides")
             )
         )
         if not native:
@@ -1074,6 +1103,7 @@ class Installer:
             or explicit
         ):
             self.manifest.pop("native_skills_disabled", None)
+            self.manifest.pop("paused_native_default", None)
         self.manifest["skills_only"] = skills_only and not keep_hub
         # Keep staged files alive through apply; nothing is written to home during preflight.
         with tempfile.TemporaryDirectory(
@@ -1212,7 +1242,7 @@ class Installer:
                     known = agent in self.manifest.get("configs", {})
                     native_only = set(self.manifest.get("native_only_agents", ()))
                     if keep_hub:
-                        self.record_native_agent(agent, named=scoped and bool(skill_names))
+                        self.record_native_agent(agent, names=skill_names if scoped else None)
                         if not known:
                             native_only.add(agent)
                     elif (
@@ -1239,8 +1269,9 @@ class Installer:
                         names=skill_names,
                         categories=incoming,
                     )
-                    if resume:
+                    if resume and not (scoped and skill_names):
                         rule.pop("paused", None)
+                        rule.pop("resumed", None)
                     omit = excluded.difference(rule.get("included_categories", ())).union(
                         rule.get("excluded", ())
                     )
@@ -1281,7 +1312,9 @@ class Installer:
                             ) and (not chosen or skill.name in chosen)
                             if rule.get("mode") in {"named", "all", "connection"}:
                                 default = rule["mode"] == "all"
-                            if rule.get("paused") or not overrides.get(key, default):
+                            if rule.get("paused") and skill.name not in rule.get("resumed", ()):
+                                continue
+                            if not overrides.get(key, default):
                                 continue
                             if not overrides.get(key) and omit.intersection(categories):
                                 self.messages.append(
@@ -1305,7 +1338,7 @@ class Installer:
                             if (
                                 native
                                 and not reset_skill_selection
-                                and chosen
+                                and (chosen or rule.get("keep_others"))
                                 and key[len(prefix) :] in available
                                 and overrides.get(key, True)
                                 and not omit.intersection(builtin_categories(key[len(prefix) :]))
@@ -1450,6 +1483,7 @@ class Installer:
                 "agent_selection",
                 "skipped_agents",
                 "native_skills_disabled",
+                "paused_native_default",
                 "skill_pins",
                 "skill_versions",
                 "custom_skills",
@@ -1647,6 +1681,18 @@ class Installer:
             "runtime": str(self.runtime),
             "launcher": str(self.bin_dir / ("joongi-hub.cmd" if os.name == "nt" else "joongi-hub")),
         }
+
+
+def report_result(installer):
+    for message in installer.messages:
+        print(message)
+    if "local_conflict" in installer.skipped.values():
+        print(
+            "Some agents were skipped. Review local changes before retrying.",
+            file=sys.stderr,
+        )
+        return 2
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1859,12 +1905,11 @@ def main(argv: list[str] | None = None) -> int:
                         exclude_categories=args.exclude_category,
                         reset_skill_selection=args.reset_skill_selection,
                         skills_only=True,
+                        partial=args.action == "update" and not args.agent and not args.all,
                         components=components,
                         skill_names=args.skill,
                     )
-                for message in installer.messages:
-                    print(message)
-                return 0
+                return report_result(installer)
             from joongi_hub.connections import ConnectionSettings
 
             hub_state = installer.home / ".local/share/joongi-hub"
@@ -1972,15 +2017,7 @@ def main(argv: list[str] | None = None) -> int:
                             ensure_ascii=False,
                         )
                     )
-            for message in installer.messages:
-                print(message)
-            if "local_conflict" in installer.skipped.values():
-                print(
-                    "Some agents were skipped. Review local changes before retrying.",
-                    file=sys.stderr,
-                )
-                return 2
-        return 0
+            return report_result(installer)
     except (InstallError, OSError, ValueError, tarfile.TarError, RpcError) as error:
         print(f"Installation stopped: {error}", file=sys.stderr)
         return 1
