@@ -117,8 +117,18 @@ async function main() {
       });
   }
   await page.setViewportSize({ width: 1440, height: 1000 });
-  await page.goto('https://pages.example/joongi-skills/docs/start.html');
+  await page.goto('https://pages.example/joongi-skills/');
+  const prompts = await page.locator('#first-use blockquote').allTextContents();
+  assert.equal(prompts.length, 3);
+  await page.locator('.hero a[href*="docs/start.html"]').click();
   await page.getByRole('heading', { name: 'Joongi Hub 시작하기', exact: true }).waitFor();
+  const firstUse = page.locator('#section-설치하고-첫-연결-확인하기');
+  assert(await firstUse.evaluate((heading) => heading.matches(':target')));
+  const startText = await page.locator('.document-sections').textContent();
+  for (const prompt of prompts) {
+    assert(startText.includes(prompt.trim()), 'Missing first request in the guide: ' + prompt);
+  }
+  assert.match(startText, /대화창에 첫 요청/);
   assert.match(
     await page.locator('.document-sections').innerText(),
     /공용 목록을 비워도 키 선택은 바뀌지 않습니다/,
@@ -132,6 +142,10 @@ async function main() {
   const menu = page.getByRole('navigation', { name: '문서 탐색', exact: true });
   await menu.getByRole('link', { name: '설치·업데이트·제거', exact: true }).click();
   assert(page.url().endsWith('/docs/install.html'));
+  assert.match(
+    await page.locator('.document-sections').textContent(),
+    /install --hub-only --dry-run/,
+  );
   await page.locator('.page-toc > summary').click();
   await page
     .getByRole('navigation', { name: '본문 목차' })
@@ -139,6 +153,9 @@ async function main() {
     .click();
   assert(page.url().endsWith('#section-windows'));
   await page.locator('#section-windows').waitFor();
+  const commands = page.locator('.document-sections pre');
+  assert((await commands.count()) > 0);
+  assert(await commands.evaluateAll((blocks) => blocks.every((block) => block.tabIndex === 0)));
   const flag = page
     .locator('.document-sections :is(p, li) > code')
     .filter({ hasText: /^--skill$/ })
@@ -216,18 +233,25 @@ async function main() {
   }
   await page.goto('https://pages.example/joongi-skills/');
   await page
-    .getByRole('heading', { name: 'AI 에이전트를 위한 로컬 개발 도구', exact: true })
+    .getByRole('heading', { level: 1, name: /여러 AI 에이전트,\s*하나의 개발 환경/ })
     .waitFor();
-  await page.locator('label[for="review"]').click();
-  assert(await page.locator('.scene.review').isVisible());
-  assert.match(await page.locator('.scene.review').innerText(), /usual-korean/);
+  assert.match(
+    await page.locator('#runtime-example .waiting').innerText(),
+    /동시 실행 한도가 1개.*A가 끝나야/,
+  );
+  assert.equal(await page.locator('#next-step').isVisible(), false);
+  await page.locator('label[for="demo-skills"]').click();
+  assert.match(await page.locator('#skill-example').innerText(), /usual-korean/);
   await page.keyboard.press('ArrowRight');
-  assert(await page.locator('.scene.report').isVisible());
-  assert.deepEqual(await page.locator('main h2').allTextContents(), [
-    '설치하고 시작하기',
-    '기본 설치에 포함된 기능',
-    '프로젝트 등록과 첫 실행을 한 번에',
-    '개발 서버와 테스트를 한눈에',
+  assert.match(
+    await page.locator('#hub-example').innerText(),
+    /추천 MCP.*Notion을 등록.*로그인.*연결 확인/s,
+  );
+  assert.deepEqual(await page.locator('main h2:visible').allTextContents(), [
+    '설치했는데 Notion이 안 보인다면?',
+    '설치할 기능을 고르세요',
+    '첫 요청으로 확인하세요',
+    '내 PC에서 여는 관리 화면',
   ]);
   assert(
     (await page.locator('#skills').innerText()).includes('외부 MCP 목록은 처음에 비어 있습니다.'),
@@ -236,19 +260,18 @@ async function main() {
   for (const width of [320, 390, 768, 1440]) {
     await page.setViewportSize({ width, height: 1000 });
     const originalScroll = await page.evaluate(() => scrollY);
-    const origin = await page.locator('#skills').boundingBox();
-    for (const step of ['ask', 'review', 'report']) {
-      await page.locator('label[for="' + step + '"]').click();
-      const current = await page.locator('#skills').boundingBox();
+    const origin = await page.locator('#install').boundingBox();
+    for (const demo of ['runtime', 'skills', 'hub']) {
+      await page.locator('label[for="demo-' + demo + '"]').click();
+      const current = await page.locator('#install').boundingBox();
       const scroll = await page.evaluate(() => scrollY);
       assert(
         Math.abs(current.y + scroll - origin.y - originalScroll) < 1,
-        'Tour shifted the following section',
+        'Changing demos shifted the install section',
       );
     }
-    assert.equal(
-      await page.locator('html').evaluate((el) => el.scrollWidth > innerWidth),
-      false,
+    assert(
+      await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
       'Home overflow at ' + width,
     );
   }
@@ -257,11 +280,14 @@ async function main() {
   assert(decodeURIComponent(page.url()).endsWith('#section-요청-예시'));
   await page.goto('https://pages.example/joongi-skills/');
   await page
-    .getByRole('navigation', { name: '주 메뉴' })
-    .getByRole('link', { name: '문서', exact: true })
+    .getByRole('navigation', { name: '사이트 메뉴' })
+    .getByRole('link', { name: '문서 안내', exact: true })
     .click();
   await page.getByRole('heading', { name: 'Joongi Hub 문서', exact: true }).waitFor();
   const guide = page.locator('#guide-content');
+  const topMenu = page.getByRole('navigation', { name: '사이트 메뉴' });
+  assert.equal(await topMenu.locator('[aria-current="page"]').innerText(), '문서 안내');
+  assert.equal(await guide.locator('#help a').count(), 3);
   assert(
     (await guide.locator('#details').boundingBox()).y <
       (await guide.locator('.examples').boundingBox()).y,
@@ -293,6 +319,8 @@ async function main() {
     .getByRole('link', { name: 'MCP 목록', exact: true })
     .click();
   await page.getByRole('heading', { name: 'MCP 목록', exact: true }).waitFor();
+  assert.equal(await topMenu.locator('[aria-current="page"]').innerText(), 'MCP 목록');
+  assert.match(await page.locator('.document-intro').innerText(), /내 PC에 등록한 서버/);
   assert.equal(
     await page.locator('.document-sections code').filter({ hasText: /^hub_/ }).count(),
     30,
