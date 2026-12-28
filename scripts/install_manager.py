@@ -36,6 +36,14 @@ AGENTS = {
 }
 MCP_NAME = "joongi-hub"
 UNVERIFIED_SOURCE = "@unverified-legacy-source"
+# The last pre-component release (ca40930), with LF and Windows CRLF checkout bytes.
+# Hash sorted JSON of {path relative to skills/: SHA-256}. Never refresh for new releases.
+LEGACY_SKILL_TREES = frozenset(
+    {
+        "15c1e59f041d96803bd10e358b1f54f95d33d84ce3a48941e6260d7be5ba292b",
+        "c4db559b010c5a85b548c6bf46392386551ef9cde1c241be87c906ca993a217b",
+    }
+)
 COMPONENTS = ("skills", "hub", "runtime")
 TOML_START = "# BEGIN joongi-skills managed MCP\n"
 TOML_END = "# END joongi-skills managed MCP\n"
@@ -761,10 +769,16 @@ class Installer:
             return
         owned = state["entries"]
         previous = owned.get(self._key(self.runtime), {}).get("files", {})
-        # A legacy skills-only update also mirrored arbitrary source directories.
-        # Matching such a mirror proves neither bundled origin nor an all-skills choice.
-        if not {"VERSION", "install.sh", "install.ps1"}.issubset(previous):
-            previous = {}
+        # Old updates also mirrored private forks, including their installers and VERSION.
+        # Only a verified release or a known public tree can establish bundled origin.
+        if previous and not state.get("release_revision"):
+            tree = {
+                p.removeprefix("skills/"): value
+                for p, value in previous.items()
+                if p.startswith("skills/")
+            }
+            if digest(json.dumps(tree, sort_keys=True).encode()) not in LEGACY_SKILL_TREES:
+                previous = {}
         bundled = {p.split("/")[1] for p in previous if re.fullmatch(r"skills/[^/]+/SKILL\.md", p)}
         standalone = (
             not previous
@@ -779,7 +793,8 @@ class Installer:
         )
         if standalone:
             # A checkout can register MCP clients and manage copies without a launcher.
-            state.update(skills_only=not state.get("configs"), native_skills_disabled=True)
+            state.setdefault("skills_only", not state.get("configs"))
+            state["native_skills_disabled"] = True
         overrides = state.get("skill_overrides", {})
         legacy = "agent_selection" not in state
         for agent, (_, directory) in AGENTS.items():
@@ -1024,6 +1039,11 @@ class Installer:
         self._migrate_skill_choices()
         explicit = components is not None
         keep_hub = skills_only and self.hub_installed() and not explicit
+        if keep_hub and legacy_checkout(self.runtime):
+            raise InstallError(
+                "A skills-only overlay would keep the old Hub installer. First run the latest "
+                "installer with update --dry-run, then update without --skills-only."
+            )
         scoped = keep_hub and agents is not None
         previous = installed_components(self.manifest)
         active = self._components(components, skills_only)

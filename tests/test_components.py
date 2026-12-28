@@ -642,6 +642,50 @@ class SelectionTests(unittest.TestCase):
                 path = self.home / ".agents/skills" / name / "SKILL.md"
                 self.assertIn("private mirror", path.read_text())
 
+    def test_legacy_fork_with_public_install_files_keeps_its_own_skills(self):
+        import shutil
+
+        from tests.test_projects import skill
+
+        custom = self.home / "fork"
+        custom.mkdir()
+        for name in ("VERSION", "LICENSE", "install.sh", "install.ps1"):
+            shutil.copy2(ROOT / name, custom / name)
+        shutil.copytree(ROOT / "skills", custom / "skills")
+        for name in ("usual-korean", "mine-only"):
+            skill(custom / "skills", name, "user fork")
+        (self.home / ".cursor").mkdir()
+        hub = Hub(custom / "skills", self.state)
+        self.addCleanup(hub.close)
+        conn = hub.agent_connections
+        conn.home = self.home
+        conn.apply(conn.plan(["cursor"])["id"])
+        installer = Installer(self.home, custom)
+        installer.install(["codex"], skills_only=True, skill_names=["usual-korean", "mine-only"])
+        self.downgrade_selection()
+        for _ in range(2):
+            self.manage("update")
+            current = self.manager()
+            self.assertEqual(current.status()["components"], ["skills"])
+            self.assertFalse(current.hub_installed())
+            self.assertTrue(current.registration_matches("cursor"))
+            self.assertFalse(current.status()["native_copies"].get("cursor"))
+            for name in ("usual-korean", "mine-only"):
+                self.assertIn(
+                    "user fork", (self.home / ".agents/skills" / name / "SKILL.md").read_text()
+                )
+
+    def test_first_migration_cannot_leave_an_obsolete_manager_in_charge(self):
+        self.manage("install", "--agent", "codex")
+        self.downgrade_selection()
+        current = self.manager()
+        before = current.manifest_path.read_bytes()
+        for name in ("components.py", "installed-components.json"):
+            (current.runtime / "joongi_hub" / name).unlink()
+        with self.assertRaisesRegex(InstallError, "without --skills-only"):
+            current.install(["codex"], skills_only=True)
+        self.assertEqual(current.manifest_path.read_bytes(), before)
+
     def test_latest_checkout_never_restores_a_pre_component_manager(self):
         self.manage("install", "--agent", "codex")
         old = self.home / "older"
