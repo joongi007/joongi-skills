@@ -1542,7 +1542,9 @@ function closeSkill() {
   detail.replaceChildren();
   const selected = $('.skill-button[aria-pressed="true"]');
   selected?.setAttribute('aria-pressed', 'false');
-  (selected || $('#skill-search')).focus();
+  const target = selected || $('#skill-search');
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'nearest' });
 }
 function renderSkills() {
   const input = el('input', {

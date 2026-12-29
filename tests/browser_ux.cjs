@@ -75,9 +75,23 @@ async function checkMobileNavigation(page) {
   assert(await page.getByRole('button', { name: /applying-design-systems/ }).isVisible());
   await page.setViewportSize(desktop);
   await page.getByRole('button', { name: '작업 공간', exact: true }).click();
+  await page.setViewportSize({ width: 667, height: 375 });
   await page.getByRole('button', { name: '읽기 →', exact: true }).first().click();
   assert.equal(await reference.inputValue(), 'SKILL.md');
   assert.equal(await page.locator('#skill-search').inputValue(), '');
+  await page.locator('.markdown-body').waitFor();
+  await page.getByRole('button', { name: '목록으로', exact: true }).click();
+  assert(
+    await page
+      .locator('.skill-button')
+      .first()
+      .evaluate((node) => {
+        const { top, bottom } = node.getBoundingClientRect();
+        return node === document.activeElement && top >= -1 && bottom <= innerHeight + 1;
+      }),
+    'Returning to the list must show the whole selected skill in landscape',
+  );
+  await page.setViewportSize(desktop);
 }
 async function main() {
   const fixture = await new Promise((accept, reject) => {
