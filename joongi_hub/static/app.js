@@ -24,7 +24,6 @@ function applyComponents(components) {
   hasHub = components.includes('hub');
   hasRuntime = components.includes('runtime');
   document.body.classList.toggle('runtime-only', !hasHub);
-  if (!hasHub) document.title = '로컬 실행 관리 · Joongi Hub';
   $('#search-toggle').hidden = !hasHub;
   for (const node of document.querySelectorAll('.nav [data-view]')) {
     node.hidden = !hasHub && !['tasks', 'projects', 'settings'].includes(node.dataset.view);
@@ -32,6 +31,7 @@ function applyComponents(components) {
   const firstGroup = $('.nav .menu-group');
   if (firstGroup) firstGroup.hidden = !hasHub;
   if (!hasHub && !['tasks', 'projects', 'settings'].includes(currentView)) navigate('tasks', true);
+  else syncNavigation();
 }
 let panelSetup = null;
 let setupRequest = '';
@@ -66,22 +66,38 @@ let appView = null;
 let searchTimer;
 let catalogSearch = null;
 let searchOpen = false;
+let searchOrigin = null;
 function syncSearch() {
   const ready = workspaceStatus === 'ready' && hasHub;
   catalogSearch.hidden = !ready || !searchOpen;
+  if (catalogSearch.hidden) searchOrigin = null;
   $('#search-toggle').disabled = !ready;
   $('#search-toggle').setAttribute('aria-expanded', String(!catalogSearch.hidden));
 }
 function showSearch(open) {
   if (!hasHub || !catalogSearch || workspaceStatus !== 'ready') return;
+  if (open && $('.nav').classList.contains('expanded')) {
+    if ($('.nav').contains(document.activeElement)) $('#menu-all').focus();
+    expandMenu(false);
+  }
+  const origin = searchOrigin;
+  if (open && !searchOpen) searchOrigin = { target: document.activeElement, y: window.scrollY };
   searchOpen = open;
   syncSearch();
   if (open) {
     catalogSearch.scrollIntoView({ block: 'nearest' });
     $('input[type="search"]', catalogSearch).focus();
+  } else if (origin?.target.getClientRects().length && !origin.target.disabled) {
+    const target = origin.target === document.body ? $('#main') : origin.target;
+    target.focus({ preventScroll: true });
+    window.scrollTo(0, origin.y);
   } else $('#search-toggle').focus();
 }
 function expandMenu(open) {
+  if (open && searchOpen) {
+    searchOpen = false;
+    syncSearch();
+  }
   $('.nav').classList.toggle('expanded', open);
   $('#menu-all').setAttribute('aria-expanded', String(open));
   $('#menu-all').textContent = open ? '메뉴 접기' : '전체 메뉴';
@@ -261,6 +277,14 @@ async function run(action, pendingButton) {
     if (pendingButton) pendingButton.disabled = false;
   }
 }
+function syncNavigation() {
+  for (const node of document.querySelectorAll('[data-view]')) {
+    if (node.dataset.view === currentView) node.setAttribute('aria-current', 'page');
+    else node.removeAttribute('aria-current');
+  }
+  $('#crumb').textContent = labels[currentView];
+  document.title = `${labels[currentView]} · ${hasHub ? 'Joongi Hub' : '로컬 실행 관리 · Joongi Hub'}`;
+}
 function navigate(view, fromHistory = false) {
   if (!hasHub && !['tasks', 'projects', 'settings'].includes(view)) view = 'tasks';
   if (view !== currentView) showNotice('');
@@ -273,14 +297,9 @@ function navigate(view, fromHistory = false) {
   expandMenu(false);
   if (!fromHistory) location.hash = currentView;
   window.scrollTo(0, 0);
-  for (const node of document.querySelectorAll('[data-view]')) {
-    if (node.dataset.view === currentView) node.setAttribute('aria-current', 'page');
-    else node.removeAttribute('aria-current');
-  }
-  $('#crumb').textContent = labels[currentView];
-  if ($('.nav').contains(document.activeElement) && $('#menu-all').offsetWidth)
-    $('#menu-all').focus();
+  syncNavigation();
   render();
+  if (!page.contains(document.activeElement)) $('#main').focus({ preventScroll: true });
   if (currentView === 'connections' && workspaceStatus === 'ready') run(refreshApprovalPanel);
 }
 async function load({ quiet = false, poll = false } = {}) {
@@ -465,8 +484,8 @@ function render() {
   if (state.storage?.temporary)
     page.prepend(
       el(
-        'aside',
-        { class: 'notice', role: 'status' },
+        'div',
+        { class: 'notice storage-notice', role: 'status' },
         '임시 저장소를 사용 중입니다. 등록 정보가 삭제될 수 있으므로 공용 사용에는 기본 영구 저장소를 사용하세요.',
         el('code', {}, state.storage.state_dir),
       ),
@@ -547,14 +566,7 @@ function renderOverview() {
         el('strong', {}, skillCopy(skill).label),
         el('p', {}, skillCopy(skill).summary),
       ),
-      button(
-        '읽기 →',
-        () => {
-          selectedSkill = skill.name;
-          navigate('skills');
-        },
-        'quiet small',
-      ),
+      button('읽기 →', () => openSkill(skill.name), 'quiet small'),
     ),
   );
   const serverRows = state.servers
@@ -809,14 +821,11 @@ function hubSearch() {
               }, next);
             }
           } else if (item.kind === 'skill') {
-            searchQuery = '';
             remoteSkill = selected.server ? selected : null;
             if (!selected.server) {
               state.skills = [selected, ...state.skills.filter((s) => s.name !== selected.name)];
             }
-            selectedSkill = selected.name;
-            selectedPath = 'SKILL.md';
-            navigate('skills');
+            openSkill(selected.name);
           } else if (item.kind === 'server') {
             navigate('connections');
             const target = [...page.querySelectorAll('[data-connection]')].find(
@@ -1310,7 +1319,7 @@ function renderCatalogSettings() {
         entries.length
           ? el(
               'div',
-              { class: 'table-wrap' },
+              { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '사용 통계 표' },
               el(
                 'table',
                 {},
@@ -1513,9 +1522,27 @@ function renderCatalogSettings() {
 }
 function matchingSkills() {
   const query = searchQuery.trim().toLowerCase();
-  return [...state.skills, ...(remoteSkill ? [remoteSkill] : [])].filter((skill) =>
-    `${skill.name} ${skill.description}`.toLowerCase().includes(query),
-  );
+  return [...state.skills, ...(remoteSkill ? [remoteSkill] : [])].filter((skill) => {
+    const { label, summary } = skillCopy(skill);
+    return `${label} ${summary} ${skill.name} ${skill.description}`.toLowerCase().includes(query);
+  });
+}
+function openSkill(name) {
+  selectedSkill = '';
+  searchQuery = '';
+  navigate('skills');
+  showSkill(name);
+}
+function closeSkill() {
+  ++skillCounter;
+  selectedSkill = '';
+  selectedPath = 'SKILL.md';
+  const detail = $('#skill-detail');
+  detail.hidden = true;
+  detail.replaceChildren();
+  const selected = $('.skill-button[aria-pressed="true"]');
+  selected?.setAttribute('aria-pressed', 'false');
+  (selected || $('#skill-search')).focus();
 }
 function renderSkills() {
   const input = el('input', {
@@ -1551,7 +1578,7 @@ function renderSkills() {
     selectedSkill &&
     [...state.skills, ...(remoteSkill ? [remoteSkill] : [])].some((s) => s.name === selectedSkill)
   )
-    showSkill(selectedSkill, selectedPath);
+    showSkill(selectedSkill, selectedPath, null);
   else $('#skill-detail').hidden = true;
 }
 function renderSkillList() {
@@ -1566,6 +1593,7 @@ function renderSkillList() {
             {
               type: 'button',
               class: 'skill-button',
+              value: skill.name,
               'aria-pressed': String(selectedSkill === skill.name),
               onClick: () => showSkill(skill.name),
             },
@@ -1582,10 +1610,12 @@ function renderSkillList() {
       : [empty('검색 결과가 없습니다', '다른 이름이나 작업 내용으로 검색해보세요.')]),
   );
 }
-async function showSkill(name, path = 'SKILL.md') {
+async function showSkill(name, path = 'SKILL.md', focus = 'heading') {
   selectedSkill = name;
   selectedPath = path;
-  renderSkillList();
+  for (const node of page.querySelectorAll('.skill-button')) {
+    node.setAttribute('aria-pressed', String(node.value === name));
+  }
   const id = ++skillCounter;
   const detail = $('#skill-detail');
   if (!detail) return;
@@ -1599,19 +1629,28 @@ async function showSkill(name, path = 'SKILL.md') {
   if (!files.includes(path)) files.unshift(path);
   const select = el(
     'select',
-    { 'aria-label': '참조 문서 선택', onChange: (event) => showSkill(name, event.target.value) },
+    {
+      'aria-label': '참조 문서 선택',
+      onChange: (event) => showSkill(name, event.target.value, 'select'),
+    },
     files.map((file) => el('option', { value: file }, file)),
   );
   select.value = path;
+  const heading = el(
+    'strong',
+    { id: 'skill-heading', tabindex: '-1' },
+    skillCopy(skill || { name }).label,
+  );
   detail.replaceChildren(
+    el('div', { class: 'detail-header' }, heading, button('목록으로', closeSkill, 'small'), select),
     el(
       'div',
-      { class: 'detail-header' },
-      el('strong', {}, skillCopy(skill || { name }).label),
-      select,
+      { class: 'detail-body', id: 'skill-content', tabindex: '0' },
+      el('div', { class: 'loading-line' }),
     ),
-    el('div', { class: 'detail-body', id: 'skill-content' }, el('div', { class: 'loading-line' })),
   );
+  const target = focus === 'select' ? select : heading;
+  if (focus) target.focus();
   try {
     const data = await api(
       `/api/v1/skills/${encodeURIComponent(name)}?path=${encodeURIComponent(path)}`,
@@ -1659,6 +1698,7 @@ async function showSkill(name, path = 'SKILL.md') {
     if (id === skillCounter && $('#skill-content'))
       $('#skill-content').replaceChildren(el('p', { class: 'connection-error' }, error.message));
   }
+  if (document.activeElement === target) detail.scrollIntoView({ block: 'nearest' });
 }
 function documentView(body, name, path, files) {
   const content = el('div', { class: 'document-view' });
@@ -2455,7 +2495,7 @@ function connection(server) {
         el(
           'div',
           { class: 'item-title' },
-          el('h3', {}, server.name || server.id),
+          el('h2', {}, server.name || server.id),
           server.enabled === false ? badge('연결 꺼짐') : statusBadge(server),
           badge(server.transport || 'stdio'),
         ),
@@ -3077,7 +3117,7 @@ function mcpTaskList() {
   return rows.length
     ? el(
         'div',
-        { class: 'table-wrap' },
+        { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'MCP 작업 표' },
         el(
           'table',
           {},
@@ -3233,7 +3273,7 @@ function renderCompatibility() {
     ),
     el(
       'div',
-      { class: 'table-wrap' },
+      { class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': '지원 범위 표' },
       el(
         'table',
         {},
@@ -3304,16 +3344,22 @@ for (const [view, group] of [
 ]) {
   $('.nav [data-view="' + view + '"]').before(el('span', { class: 'menu-group' }, group));
 }
+// The hash identifies the current view, including across reloads.
+$('.skip').addEventListener('click', (event) => {
+  event.preventDefault();
+  $('#main').focus({ preventScroll: true });
+  $('#main').scrollIntoView({ block: 'start' });
+});
 $('#menu-all').addEventListener('click', () =>
   expandMenu(!$('.nav').classList.contains('expanded')),
 );
+window.matchMedia('(max-width: 680px)').addEventListener('change', (event) => {
+  if (!event.matches && $('.nav.expanded')) expandMenu(false);
+});
 $('#search-toggle').addEventListener('click', () => showSearch(!searchOpen));
 document.addEventListener('keydown', (event) => {
-  if (
-    event.key === 'Escape' &&
-    $('.nav').classList.contains('expanded') &&
-    $('#menu-all').offsetWidth
-  ) {
+  if (event.defaultPrevented || event.isComposing) return;
+  if (event.key === 'Escape' && $('.nav.expanded') && $('#menu-all').offsetWidth) {
     expandMenu(false);
     $('#menu-all').focus();
     return;
@@ -3322,13 +3368,15 @@ document.addEventListener('keydown', (event) => {
     (event.ctrlKey || event.metaKey) &&
     event.key.toLowerCase() === 'k' &&
     !event.altKey &&
-    !event.isComposing &&
+    hasHub &&
     workspaceStatus === 'ready'
   ) {
     event.preventDefault();
     showSearch(true);
-  } else if (event.key === 'Escape' && catalogSearch?.contains(event.target) && searchOpen)
+  } else if (event.key === 'Escape' && catalogSearch?.contains(event.target) && searchOpen) {
+    event.preventDefault();
     showSearch(false);
+  }
 });
 for (const node of document.querySelectorAll('[data-view]'))
   node.addEventListener('click', () => navigate(node.dataset.view));
@@ -3338,9 +3386,7 @@ window.addEventListener('hashchange', () => {
   if (Object.hasOwn(labels, next) && next !== currentView) navigate(next, true);
 });
 currentView = Object.hasOwn(labels, location.hash.slice(1)) ? location.hash.slice(1) : currentView;
-for (const node of document.querySelectorAll('[data-view]'))
-  if (node.dataset.view === currentView) node.setAttribute('aria-current', 'page');
-$('#crumb').textContent = labels[currentView];
+syncNavigation();
 refreshWorkspace();
 setInterval(() => {
   if (
