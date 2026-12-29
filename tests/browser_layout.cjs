@@ -26,9 +26,8 @@ async function measure() {
   const groups = [
     '#main-menu',
     'header',
-    '.topbar-right',
+    '.page-controls',
     '.hub-search-form',
-    '.page-title',
     '.summary-line',
     '.split-overview',
     '.skill-layout',
@@ -55,24 +54,72 @@ async function measure() {
       }
     }
   }
-  const toolbar = ['profile-select', 'search-toggle', 'refresh'].map((id) =>
-    document.getElementById(id),
-  );
-  const actions = document.querySelectorAll('.page-title button, .connection-head button');
-  for (const control of [...toolbar, ...actions]) {
-    control.scrollIntoView({ block: 'nearest' });
-    const { x, y, width, height } = control.getBoundingClientRect();
-    if (!control.contains(document.elementFromPoint(x + width / 2, y + height / 2)))
-      issues.push(`${control.id || control.textContent} is covered or off screen`);
+  const header = document.querySelector('header');
+  const heading = box('header h1');
+  const description = box('header p');
+  const page = document.querySelector('#page');
+  const content = page.getBoundingClientRect();
+  const search = document.querySelector('#universal-search');
+  const first = search.hidden ? content : search.getBoundingClientRect();
+  const spacing = first.top - header.getBoundingClientRect().bottom;
+  if (spacing < 8 || spacing > 40 || (!search.hidden && first.bottom > content.top))
+    issues.push(`header, search and content not separated (header gap ${spacing}px)`);
+  if (
+    !description.height ||
+    Math.abs(heading.left - content.left) > 1 ||
+    description.top < heading.bottom - 1
+  )
+    issues.push('title and description do not lead the content');
+  // Transparent elements share the surface painted by their nearest opaque ancestor.
+  function background(node) {
+    const color = getComputedStyle(node).backgroundColor;
+    return color === 'rgba(0, 0, 0, 0)' && node.parentElement
+      ? background(node.parentElement)
+      : color;
   }
+  if (background(header) !== background(page)) issues.push('header has a separate background');
+  const controls = [...header.querySelectorAll('select, button')];
+  const [scope, toggle, , action] = controls;
+  // Measure just the text. The label box may also contain the select.
+  const label = scope.labels[0];
+  const text = document.createRange();
+  text.selectNodeContents(label);
+  if (label.contains(scope)) text.setEndBefore(scope);
+  const caption = text.getBoundingClientRect();
+  if (text.toString().trim() !== '작업 범위' || !caption.width || !caption.height)
+    issues.push('missing visible scope label');
+  const boxes = controls.map((control) => control.getBoundingClientRect());
+  if (boxes.some((rect) => rect.height < 44)) issues.push('a header control is shorter than 44px');
   if (width >= 1280) {
+    const center = (rect) => rect.top + rect.height / 2;
+    const row = [caption, ...boxes];
+    if (heading.top > 56 || Math.abs(center(heading) - center(boxes[0])) > 8)
+      issues.push('title and controls are on separate lines');
+    if (row.some((rect) => Math.abs(center(rect) - center(boxes[0])) > 2))
+      issues.push('scope label and controls are not vertically aligned');
+    if (
+      caption.left < Math.max(heading.right, description.right) ||
+      boxes.some((rect, index) => rect.left <= row[index].right) ||
+      Math.abs(boxes.at(-1).right - content.right) > 1
+    )
+      issues.push('header controls are not arranged in order at the right edge');
+    if (!toggle.querySelector('kbd')?.offsetWidth) issues.push('missing search shortcut');
+    if (action) {
+      const divider = getComputedStyle(action.parentElement, '::before');
+      if (
+        divider.content === 'none' ||
+        divider.display === 'none' ||
+        !parseFloat(divider.borderLeftWidth) ||
+        !parseFloat(divider.height)
+      )
+        issues.push('missing divider between refresh and page action');
+    }
     // The menu and content should stay together as the outer margins grow.
     const nav = box('#main-menu');
-    const heading = box('#page h1');
     const gap = heading.left - nav.right;
     if (!nav.width || gap < 0 || gap > nav.width)
       issues.push(`menu to heading gap is ${Math.round(gap)}px`);
-    const rightMargin = width - box('#page').right;
+    const rightMargin = width - content.right;
     if (Math.abs(nav.left - rightMargin) > nav.width) issues.push('unbalanced outer margins');
     else if (width >= 2560 && Math.min(nav.left, rightMargin) < gap)
       issues.push('content stretches to the edges of an ultrawide screen');
@@ -83,7 +130,24 @@ async function measure() {
         issues.push('the skill document needs room alongside the list');
     }
   }
+  for (const control of [...controls, ...document.querySelectorAll('.connection-head button')]) {
+    control.scrollIntoView({ block: 'nearest' });
+    const { x, y, width, height } = control.getBoundingClientRect();
+    if (!control.contains(document.elementFromPoint(x + width / 2, y + height / 2)))
+      issues.push(`${control.id || control.textContent} is covered or off screen`);
+  }
   return issues;
+}
+
+async function checkWidths(page, failures, view) {
+  for (const width of [
+    320, 390, 680, 681, 720, 721, 768, 1000, 1001, 1050, 1051, 1280, 1440, 1920, 2560, 3840,
+  ]) {
+    const height = width >= 1920 ? (width * 9) / 16 : 900;
+    await page.setViewportSize({ width, height });
+    const issues = await page.evaluate(measure);
+    if (issues.length) failures.push(`${view} at ${width}px: ${issues.join(', ')}`);
+  }
 }
 
 async function checkCatalogStart(page, failures) {
@@ -178,19 +242,36 @@ async function main() {
   );
   await page.reload();
   await page.locator('#page[data-profile="global"]').waitFor();
-  for (const [view, ready] of [
-    ['overview', '#universal-search .catalog-results .item-row'],
-    ['skills', '#skill-content .markdown-body table'],
-    ['connections', '[data-connection="layout"]'],
-    ['projects', '#project-root'],
-    ['tasks', '#workspace-live .resource-overview'],
+  const header = page.locator('header');
+  assert.equal(await header.count(), 1);
+  assert.equal(
+    await page.getByText('개인 작업 공간', { exact: true }).count(),
+    0,
+    'duplicate breadcrumb',
+  );
+  assert.equal(await page.getByRole('heading', { level: 1 }).count(), 1);
+  const scope = header.getByRole('combobox', { name: '작업 범위', exact: true });
+  assert.equal(await scope.count(), 1);
+  for (const [view, ready, action] of [
+    ['overview', '#universal-search .catalog-results .item-row', '에이전트 연결'],
+    ['skills', '#skill-content .markdown-body table', '설치 관리'],
+    ['connections', '[data-connection="layout"]', '+ MCP 등록'],
+    ['projects', '#project-root', '+ 프로젝트'],
+    ['tasks', '#workspace-live .resource-overview', '프로젝트 선택'],
     ['context', '#page select'],
     ['settings', '#connection-mode'],
     ['secrets', '.vault-view .vault-section'],
-    ['catalog', '.catalog-settings-actions button'],
+    ['catalog', '.catalog-settings-actions button', '변경 취소·다시 읽기'],
     ['compatibility', '#page table'],
   ]) {
-    await page.locator(`#main-menu [data-view="${view}"]`).click();
+    const menu = page.locator(`#main-menu [data-view="${view}"]`);
+    await menu.click();
+    assert.equal(
+      await header.getByRole('heading', { level: 1 }).innerText(),
+      await menu.innerText(),
+    );
+    assert.equal(await header.getByRole('button').count(), action ? 3 : 2, view);
+    if (action) assert(await header.getByRole('button', { name: action, exact: true }).isVisible());
     if (view === 'overview') {
       await page.locator('#search-toggle').click();
       const search = page.locator('#universal-search').getByRole('searchbox');
@@ -210,14 +291,7 @@ async function main() {
       await page.locator('[data-disclosure="settings:layout"] > summary').click();
     if (view === 'settings') await page.locator('#connection-mode').selectOption('hybrid');
     await page.locator(ready).first().waitFor();
-    for (const width of [
-      320, 390, 680, 681, 720, 721, 768, 1000, 1001, 1050, 1051, 1280, 1440, 1920, 2560, 3840,
-    ]) {
-      const height = width >= 1920 ? (width * 9) / 16 : 900;
-      await page.setViewportSize({ width, height });
-      const issues = await page.evaluate(measure);
-      if (issues.length) failures.push(`${view} at ${width}px: ${issues.join(', ')}`);
-    }
+    await checkWidths(page, failures, view);
     if (view === 'catalog') {
       for (const [width, height] of [
         [768, 1024],
@@ -232,6 +306,11 @@ async function main() {
       await checkCatalogFocus(page, failures, true);
     }
   }
+  await page.getByRole('button', { name: '작업 공간', exact: true }).click();
+  await scope.selectOption('layout');
+  await page.locator('#page[data-profile="layout"]').waitFor();
+  assert((await scope.locator('option:checked').innerText()).includes(name));
+  await checkWidths(page, failures, 'long project');
   assert.deepEqual(failures, []);
   console.log(
     'Hub layout passed: populated views, long names, controls and reading panes at 320–3840px.',

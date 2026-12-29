@@ -56,6 +56,14 @@ async function check(browser, mode) {
       await capture('runtime');
       await page.setViewportSize({ width: 390, height: 844 });
       await capture('runtime-small');
+      const header = page.locator('header');
+      assert(await header.getByRole('heading', { name: '실행 작업', level: 1 }).isVisible());
+      await header.getByRole('combobox', { name: '작업 범위' }).focus();
+      await page.keyboard.press('Tab');
+      const refresh = header.getByRole('button', { name: /새로고침/ });
+      assert(await refresh.evaluate((node) => node === document.activeElement));
+      await page.keyboard.press('Control+k');
+      assert(await page.getByRole('region', { name: '통합 검색' }).isHidden());
       for (const width of [320, 390]) {
         await page.setViewportSize({ width, height: 844 });
         assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
