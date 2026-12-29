@@ -14,11 +14,68 @@ const child = spawn(
   { cwd: resolve(__dirname, '..'), stdio: ['ignore', 'pipe', 'pipe'] },
 );
 let browser;
-async function refresh(page) {
+async function refresh(page, key) {
   const done = page.waitForResponse((response) => response.url().endsWith('/api/v1/state'));
-  await page.getByRole('button', { name: '새로고침 ↻', exact: true }).click();
+  if (key) await page.keyboard.press(key);
+  else await page.getByRole('button', { name: '새로고침 ↻', exact: true }).click();
   await done;
   await page.waitForFunction(() => !document.querySelector('#refresh').disabled);
+}
+async function checkHeaderNavigation(page) {
+  const header = page.locator('header');
+  const scope = header.getByRole('combobox', { name: '작업 범위', exact: true });
+  const toggle = header.getByRole('button', { name: /^통합 검색/ });
+  const reload = header.getByRole('button', { name: /새로고침/ });
+  const search = page.getByRole('region', { name: '통합 검색', exact: true });
+  const focused = (target) => target.evaluate((node) => node === document.activeElement);
+  assert(await header.getByRole('heading', { name: '작업 공간', level: 1 }).isVisible());
+  await scope.focus();
+  await page.keyboard.press('Tab');
+  assert(await focused(toggle));
+  await page.keyboard.press('Enter');
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'true');
+  assert(await focused(search.getByRole('searchbox')));
+  await page.keyboard.press('Escape');
+  assert(await search.isHidden());
+  assert.equal(await toggle.getAttribute('aria-expanded'), 'false');
+  assert(await focused(toggle));
+  await page.keyboard.press('Tab');
+  assert(await focused(reload));
+  await refresh(page, 'Enter');
+  assert(await focused(reload), 'Keyboard refresh should leave focus on the refresh button');
+  await page.keyboard.press('Tab');
+  assert(await focused(header.getByRole('button', { name: '에이전트 연결' })));
+  await page.keyboard.press('Enter');
+  assert(await header.getByRole('heading', { name: '연결 설정', level: 1 }).isVisible());
+  assert.equal(await header.getByRole('button').count(), 2);
+  await page.getByRole('button', { name: '작업 공간', exact: true }).click();
+  // Open search before the state response arrives, without a timing dependency.
+  await page.route(
+    '**/api/v1/state',
+    async (route) => {
+      await page.keyboard.press('Control+k');
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  await reload.focus();
+  await refresh(page, 'Enter');
+  assert(
+    await focused(search.getByRole('searchbox')),
+    'Refresh should not steal focus from search',
+  );
+  await page.keyboard.press('Escape');
+  await page.route(
+    '**/api/v1/state',
+    (route) => route.fulfill({ status: 503, json: { error: 'Test refresh unavailable' } }),
+    { times: 1 },
+  );
+  const refreshError = page.getByRole('alert').filter({ hasText: 'Test refresh unavailable' });
+  await refresh(page);
+  assert(await refreshError.isVisible());
+  await refresh(page);
+  assert.equal(await page.locator('#hub-status').innerText(), '로컬에서 실행 중');
+  assert(await refreshError.isHidden(), 'A successful refresh should clear the previous error');
 }
 async function checkMobileNavigation(page) {
   const desktop = page.viewportSize();
@@ -201,6 +258,7 @@ async function main() {
       )),
     'Conditional panels must not render placeholder text',
   );
+  await checkHeaderNavigation(page);
   await checkMobileNavigation(page);
   await page.getByRole('button', { name: 'MCP 연결', exact: true }).click();
   await page.getByRole('heading', { level: 2, name: '인증 검증 서버', exact: true }).waitFor();
@@ -282,9 +340,29 @@ async function main() {
     tables: 1,
     executed: false,
   });
+  const desktop = page.viewportSize();
+  await page.locator('#search-toggle').click();
+  const search = page.locator('#universal-search').getByRole('searchbox');
+  await search.fill('로봇 알고리즘 도구');
+  await search.press('Enter');
+  await page.locator('#universal-search .item-row').first().waitFor();
+  await page.setViewportSize({ width: 390, height: 568 });
   await page.getByRole('button', { name: '설치 관리', exact: true }).click();
   const manager = page.locator('#skill-manager');
-  await manager.getByLabel('codex', { exact: true }).check();
+  const codex = manager.getByLabel('codex', { exact: true });
+  await codex.waitFor();
+  assert(
+    await manager.locator('h2').evaluate((node) => {
+      const { top, bottom } = node.getBoundingClientRect();
+      return node === document.activeElement && top >= 0 && bottom <= innerHeight;
+    }),
+    'Installation management must open in view even with search results above it',
+  );
+  await page.keyboard.press('Tab');
+  const close = manager.getByRole('button', { name: '닫기', exact: true });
+  assert(await close.evaluate((node) => node === document.activeElement));
+  await page.setViewportSize(desktop);
+  await codex.check();
   await manager.getByRole('button', { name: '변경 계획 보기', exact: true }).click();
   await manager.getByRole('button', { name: '이 계획 적용', exact: true }).waitFor();
   await manager.getByLabel('engineering-playbook', { exact: true }).uncheck();
@@ -370,6 +448,8 @@ async function main() {
   await page
     .getByRole('heading', { name: '작업 공간을 불러올 수 없습니다', exact: true })
     .waitFor();
+  assert(await page.getByRole('button', { name: /^통합 검색/ }).isDisabled());
+  assert(await page.getByRole('button', { name: '설치 관리', exact: true }).isHidden());
   await page.locator('#menu-all').click();
   await page.getByRole('button', { name: '스킬 라이브러리', exact: true }).click();
   assert.equal(await page.locator('.skill-button').count(), 0);
@@ -378,14 +458,33 @@ async function main() {
   await page.getByRole('button', { name: '다시 연결', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('#page').dataset.profile === 'empty-ux');
   assert.equal(await page.locator('.skill-button').count(), 0);
+  assert(await page.getByRole('button', { name: /^통합 검색/ }).isEnabled());
+  assert(await page.getByRole('button', { name: '설치 관리', exact: true }).isVisible());
   await page.getByLabel('작업 범위').selectOption('global');
   await page.waitForFunction(() => document.querySelector('#page').dataset.profile === 'global');
   await page.locator('#menu-all').click();
   await page.getByRole('button', { name: '프로젝트 범위', exact: true }).click();
-  await page.getByRole('button', { name: '+ 프로젝트', exact: true }).click();
+  const addProject = page.getByRole('button', { name: '+ 프로젝트', exact: true });
+  await addProject.click();
   await page.getByLabel('이름', { exact: true }).fill('유지할 프로젝트');
   await refresh(page);
   assert.equal(await page.getByLabel('이름', { exact: true }).inputValue(), '유지할 프로젝트');
+  const catalog = '**/api/v1/project-setup/catalog';
+  const form = page.locator('#project-form form');
+  await page.route(
+    catalog,
+    async (route) => {
+      await form.getByRole('button', { name: '닫기', exact: true }).click();
+      await route.continue();
+    },
+    { times: 1 },
+  );
+  const loaded = page.waitForResponse(catalog);
+  await addProject.click();
+  const response = await loaded;
+  assert(response.ok());
+  await response.finished();
+  assert(await form.isHidden(), 'Late catalog data must not reopen a closed form');
   const startup = await browser.newPage();
   await startup.route('**/api/v1/projects', (route) =>
     route.fulfill({
@@ -398,11 +497,15 @@ async function main() {
   await startup
     .getByRole('heading', { name: '작업 공간을 불러올 수 없습니다', exact: true })
     .waitFor();
+  const startupError = startup.getByRole('alert').filter({ hasText: 'Test projects unavailable' });
+  assert(await startupError.isVisible());
   assert.equal(await startup.locator('.loading-line').count(), 0);
   await startup.unroute('**/api/v1/projects');
   await startup.getByRole('button', { name: '다시 연결', exact: true }).focus();
   await startup.keyboard.press('Enter');
   await startup.getByRole('heading', { name: '작업 공간', exact: true }).waitFor();
+  assert(await startupError.isHidden(), 'Retry should clear the startup error');
+  assert.equal(await startup.locator('#main:focus').count(), 1, 'Retry should focus the new page');
   assert.deepEqual(errors, []);
   console.log(
     'UI/UX regressions passed: plan invalidation/races, scope failure/retry, drafts, auth actions, safe Markdown, operational overview, mobile targets, keyboard navigation and search return',

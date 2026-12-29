@@ -48,9 +48,9 @@ async function main() {
     args: ['--no-sandbox'],
   });
   const context = await browser.newContext({ viewport: { width: 390, height: 850 } });
-  const page = await context.newPage();
   const errors = [];
   context.on('page', (p) => p.on('pageerror', (e) => errors.push(e.message)));
+  const page = await context.newPage();
   await page.goto(fixture.settings);
   await page.getByRole('heading', { name: '연결 설정', exact: true }).waitFor();
   await page.locator('#temporary-panel').waitFor();
@@ -96,8 +96,25 @@ async function main() {
   // Saving permissions and refreshing must not end the temporary settings session.
   child.stdin.write('status\n');
   assert.equal((await read()).temporary_running, true);
-  await page.getByRole('button', { name: '이 설정 창 닫기', exact: true }).click();
-  await page.getByRole('heading', { name: '설정 창 연결을 종료했습니다.', exact: true }).waitFor();
+  // Hold the real response until the panel closes, before the server shuts down.
+  await page.route(
+    '**/api/v1/state',
+    async (route) => {
+      const response = await route.fetch();
+      await page.getByRole('button', { name: '이 설정 창 닫기', exact: true }).click();
+      await route.fulfill({ response });
+    },
+    { times: 1 },
+  );
+  const refresh = await page.locator('#refresh').elementHandle();
+  await refresh.click();
+  const heading = page.getByRole('heading', { name: '설정 창 연결을 종료했습니다.', exact: true });
+  await heading.waitFor();
+  await page.waitForFunction((button) => !button.disabled, refresh);
+  await page.keyboard.press('Control+k');
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  const { x, y } = await heading.boundingBox();
+  assert(x >= 16 && y >= 16, 'The shutdown heading should retain desktop page padding');
   await page.waitForTimeout(5700);
   child.stdin.write('status\n');
   assert.deepEqual(await read(), { mcp_alive: true, temporary_running: false, grants: 1 });

@@ -183,13 +183,22 @@ function el(tag, props = {}, ...children) {
   }
   return node;
 }
-function replacePage(...children) {
+function title(name, description, action) {
+  return { name, description, action };
+}
+function replacePage({ name, description, action }, ...children) {
+  $('.page-heading h1').textContent = name;
+  $('.page-heading p').textContent = description;
+  const actions = $('.page-actions');
+  actions.hidden = !action;
+  actions.replaceChildren(...(action ? [action] : []));
   page.replaceChildren(...children.filter((child) => child !== null && child !== undefined));
 }
 function button(text, action, className = '') {
   return el('button', { type: 'button', class: className, onClick: action }, text);
 }
-function showNotice(message, error = false) {
+function showNotice(message, error = false, source = '') {
+  notice.dataset.source = source;
   notice.replaceChildren();
   if (message) {
     notice.append(el('span', {}, message));
@@ -252,7 +261,7 @@ async function api(path, options = {}) {
   } catch {
     throw new Error('서버 응답을 읽을 수 없습니다. Hub가 실행 중인지 확인하세요.');
   }
-  if (!response.ok && data.data?.registration_changed) {
+  if (!response.ok && data.data?.registration_changed && workspaceStatus !== 'closed') {
     resetProfile('global');
     $('#profile-select').value = 'global';
     workspaceStatus = 'error';
@@ -282,10 +291,10 @@ function syncNavigation() {
     if (node.dataset.view === currentView) node.setAttribute('aria-current', 'page');
     else node.removeAttribute('aria-current');
   }
-  $('#crumb').textContent = labels[currentView];
   document.title = `${labels[currentView]} · ${hasHub ? 'Joongi Hub' : '로컬 실행 관리 · Joongi Hub'}`;
 }
 function navigate(view, fromHistory = false) {
+  if (workspaceStatus === 'closed') return;
   if (!hasHub && !['tasks', 'projects', 'settings'].includes(view)) view = 'tasks';
   if (view !== currentView) showNotice('');
   if (appView) {
@@ -303,6 +312,7 @@ function navigate(view, fromHistory = false) {
   if (currentView === 'connections' && workspaceStatus === 'ready') run(refreshApprovalPanel);
 }
 async function load({ quiet = false, poll = false } = {}) {
+  if (workspaceStatus === 'closed') return;
   // Timer ticks can wait. A completed user action must always get a fresh snapshot.
   if (poll && loadingId === loadCounter) return;
   if (quiet && pageRequest?.id === loadCounter) {
@@ -320,6 +330,7 @@ async function load({ quiet = false, poll = false } = {}) {
       hasHub ? api('/api/v1/permissions') : [],
     ]);
     if (id !== loadCounter) return;
+    if (notice.dataset.source === 'refresh') showNotice('');
     workspaceStatus = 'ready';
     workspaceError = '';
     state = {
@@ -376,7 +387,7 @@ async function load({ quiet = false, poll = false } = {}) {
     if (id !== loadCounter) return;
     $('#hub-status').textContent = '연결을 확인하세요';
     $('#live-dot').style.background = 'var(--danger)';
-    showNotice(error.message, true);
+    showNotice(error.message, true, 'refresh');
     if (workspaceStatus !== 'ready') {
       workspaceStatus = 'error';
       workspaceError = error.message;
@@ -390,14 +401,6 @@ async function load({ quiet = false, poll = false } = {}) {
       if (refresh && id === loadCounter) await load({ quiet: true });
     }
   }
-}
-function title(name, description, action) {
-  return el(
-    'div',
-    { class: 'page-title' },
-    el('div', {}, el('h1', {}, name), el('p', {}, description)),
-    action,
-  );
 }
 function badge(text, type = '') {
   return el('span', { class: `badge ${type}` }, text);
@@ -463,7 +466,7 @@ function render() {
             : '실행 상태와 할당량을 확인하고 있습니다.',
       ),
       workspaceStatus === 'error'
-        ? button('다시 연결', refreshWorkspace, 'primary')
+        ? button('다시 연결', refreshFromButton, 'primary')
         : el('p', { role: 'status' }, '연결 확인 중…'),
     );
     return;
@@ -513,12 +516,21 @@ async function refreshWorkspace() {
     await loadProjects();
     await load();
   } catch (error) {
-    showNotice(error.message, true);
+    if (workspaceStatus === 'closed') return;
+    showNotice(error.message, true, 'refresh');
     if (workspaceStatus !== 'ready') {
       workspaceStatus = 'error';
       workspaceError = error.message;
       render();
     }
+  }
+}
+async function refreshFromButton({ currentTarget }) {
+  const hadFocus = document.activeElement === currentTarget;
+  await run(refreshWorkspace, currentTarget);
+  if (hadFocus && document.activeElement === document.body) {
+    const target = currentTarget.isConnected ? currentTarget : $('#main');
+    target?.focus({ preventScroll: true });
   }
 }
 function preserveEditor(node, identity, always = false) {
@@ -1017,7 +1029,7 @@ function renderCatalogSettings() {
   const editor = preserveEditor(
     el(
       'section',
-      { class: 'catalog-settings-editor', 'aria-label': '검색 설정 편집' },
+      { class: 'catalog-settings-editor', 'aria-label': '검색 설정 편집', tabindex: '-1' },
       el('p', { role: 'status' }, '검색 설정을 읽고 있습니다…'),
     ),
     'catalog-settings',
@@ -1031,6 +1043,7 @@ function renderCatalogSettings() {
         () => {
           discardDraft('catalog-settings');
           render();
+          $('.catalog-settings-editor').focus();
         },
         'quiet small',
       ),
@@ -1305,7 +1318,7 @@ function renderCatalogSettings() {
       },
       '기본은 꺼짐. 검색어·도구 인수·내용·토큰은 저장하지 않습니다.',
     );
-    const usageArea = el('div', { class: 'catalog-usage', 'aria-label': '사용 통계' });
+    const usageArea = el('div', { class: 'catalog-usage' });
     async function showUsage() {
       const data = await api('/api/v1/catalog/usage');
       if (scope !== activeProfile || !editor.isConnected) return;
@@ -1517,6 +1530,7 @@ function renderCatalogSettings() {
       status,
       el('div', { class: 'form-actions catalog-settings-actions' }, save, reset),
     );
+    if (document.activeElement === editor) editor.scrollIntoView({ block: 'start' });
     run(showUsage);
   });
 }
@@ -3360,7 +3374,7 @@ window.matchMedia('(max-width: 680px)').addEventListener('change', (event) => {
 });
 $('#search-toggle').addEventListener('click', () => showSearch(!searchOpen));
 document.addEventListener('keydown', (event) => {
-  if (event.defaultPrevented || event.isComposing) return;
+  if (workspaceStatus === 'closed' || event.defaultPrevented || event.isComposing) return;
   if (event.key === 'Escape' && $('.nav.expanded') && $('#menu-all').offsetWidth) {
     expandMenu(false);
     $('#menu-all').focus();
@@ -3382,7 +3396,7 @@ document.addEventListener('keydown', (event) => {
 });
 for (const node of document.querySelectorAll('[data-view]'))
   node.addEventListener('click', () => navigate(node.dataset.view));
-$('#refresh').addEventListener('click', (event) => run(refreshWorkspace, event.currentTarget));
+$('#refresh').addEventListener('click', refreshFromButton);
 window.addEventListener('hashchange', () => {
   const next = location.hash.slice(1) || 'overview';
   if (Object.hasOwn(labels, next) && next !== currentView) navigate(next, true);
@@ -3390,7 +3404,7 @@ window.addEventListener('hashchange', () => {
 currentView = Object.hasOwn(labels, location.hash.slice(1)) ? location.hash.slice(1) : currentView;
 syncNavigation();
 refreshWorkspace();
-setInterval(() => {
+const statePoll = setInterval(() => {
   if (
     workspaceStatus === 'ready' &&
     !document.hidden &&
@@ -3402,6 +3416,7 @@ setInterval(() => {
 
 async function loadProjects() {
   const data = await api('/api/v1/projects', { headers: { 'X-Hub-Profile': 'global' } });
+  if (workspaceStatus === 'closed') return;
   const before = projects.find((p) => p.id === activeProfile);
   projects = data.projects || [];
   const current = projects.find((p) => p.id === activeProfile);
@@ -3487,13 +3502,20 @@ const projectSetup = window.createProjectSetup({
     if (list) list.replaceChildren(...registeredProjects());
   },
 });
+let projectEditGeneration = 0;
+function invalidateProjectEdit() {
+  ++projectEditGeneration;
+}
 function renderProjects() {
+  invalidateProjectEdit();
   const requests = el('div', {
     class: 'setup-list',
     hidden: true,
     'data-focus-request': setupRequest,
   });
   const target = preserveEditor(el('div', { id: 'project-form' }), 'project-form');
+  target.addEventListener('input', invalidateProjectEdit);
+  target.addEventListener('change', invalidateProjectEdit);
   replacePage(
     title(
       '프로젝트 범위',
@@ -3593,11 +3615,20 @@ function registeredProjects() {
   ];
 }
 async function editProject(target, project = {}) {
-  const global = hasHub
-    ? await api('/api/v1/project-setup/catalog', {
+  const opener = document.activeElement;
+  const request = ++projectEditGeneration;
+  const current = () => request === projectEditGeneration && target.isConnected;
+  let global;
+  try {
+    if (hasHub)
+      global = await api('/api/v1/project-setup/catalog', {
         headers: { 'X-Hub-Profile': 'global' },
-      })
-    : null;
+      });
+  } catch (error) {
+    if (current()) throw error;
+    return;
+  }
+  if (!current()) return;
   const id = el('input', {
     required: true,
     pattern: '[a-z0-9][a-z0-9\\-]*',
@@ -3648,6 +3679,7 @@ async function editProject(target, project = {}) {
         class: 'form-panel',
         onSubmit: (event) => {
           event.preventDefault();
+          invalidateProjectEdit();
           run(async () => {
             const payload = {
               id: id.value,
@@ -3700,6 +3732,7 @@ async function editProject(target, project = {}) {
         { class: 'form-actions' },
         save,
         button('닫기', () => {
+          invalidateProjectEdit();
           discardDraft('project-form');
           target.replaceChildren();
         }),
@@ -3707,15 +3740,58 @@ async function editProject(target, project = {}) {
     ),
   );
   target.dataset.dirty = 'true';
-  root.focus();
+  if (document.activeElement === opener) root.focus();
 }
-async function openSkillManager() {
+async function openSkillManager(event) {
   const target = $('#skill-manager');
+  if (!target) return;
   target.hidden = false;
-  target.dataset.keepDraft = 'always';
+  delete target.dataset.keepDraft;
   const profile = activeProfile;
+  const heading = el(
+    'h2',
+    { tabindex: '-1' },
+    profile === 'global' ? '내 에이전트에 설치' : '프로젝트에 설치',
+  );
+  const loading = el('p', { role: 'status' }, '설치 상태를 확인하고 있습니다…');
+  target.replaceChildren(
+    el(
+      'section',
+      { class: 'form-panel' },
+      el(
+        'div',
+        { class: 'section-header' },
+        heading,
+        button('닫기', () => {
+          target.hidden = true;
+          $('.page-actions button')?.focus();
+        }),
+      ),
+      loading,
+    ),
+  );
+  if (event?.currentTarget) {
+    heading.focus({ preventScroll: true });
+    heading.scrollIntoView({ block: 'center' });
+  }
   await run(async () => {
-    const info = await api('/api/v1/skill-management/status');
+    const current = () => profile === activeProfile && !target.hidden && loading.isConnected;
+    let info;
+    try {
+      info = await api('/api/v1/skill-management/status');
+    } catch (error) {
+      if (current())
+        loading.replaceWith(
+          el(
+            'p',
+            { role: 'alert', class: 'connection-error' },
+            `${error.message} 설치 관리를 다시 열어 주세요.`,
+          ),
+        );
+      return;
+    }
+    if (!current()) return;
+    target.dataset.keepDraft = 'always';
     const names = choices(
       [...new Set([...info.available, ...info.installed.map((item) => item.name)])],
       info.available,
@@ -3830,47 +3906,35 @@ async function openSkillManager() {
         }, make),
       'primary',
     );
-    target.replaceChildren(
+    loading.replaceWith(
       el(
-        'section',
-        { class: 'form-panel' },
-        el(
-          'div',
-          { class: 'section-header' },
-          el('h2', {}, activeProfile === 'global' ? '내 에이전트에 설치' : '프로젝트에 설치'),
-          button('닫기', () => {
-            target.hidden = true;
-          }),
-        ),
-        el(
-          'p',
-          {},
-          activeProfile === 'global'
-            ? '선택한 에이전트의 사용자 스킬 폴더에 설치합니다.'
-            : '선택한 프로젝트에 복사하고 기본으로 버전을 고정합니다.',
-        ),
-        el('h3', {}, '스킬'),
-        names,
-        el('h3', {}, '에이전트'),
-        agents,
-        el(
-          'div',
-          { class: 'form-actions' },
-          operation,
-          el('label', {}, refresh, ' 등록된 배포 출처 갱신'),
-          make,
-        ),
-        review,
-        el(
-          'details',
-          {},
-          el('summary', {}, `설치 상태 ${info.installed.length}개`),
-          ...info.installed.map((item) =>
-            el(
-              'p',
-              {},
-              `${item.agent} · ${item.name}${item.pinned ? ' · 고정' : ''}${item.modified ? ' · 직접 수정됨' : ''}`,
-            ),
+        'p',
+        {},
+        activeProfile === 'global'
+          ? '선택한 에이전트의 사용자 스킬 폴더에 설치합니다.'
+          : '선택한 프로젝트에 복사하고 기본으로 버전을 고정합니다.',
+      ),
+      el('h3', {}, '스킬'),
+      names,
+      el('h3', {}, '에이전트'),
+      agents,
+      el(
+        'div',
+        { class: 'form-actions' },
+        operation,
+        el('label', {}, refresh, ' 등록된 배포 출처 갱신'),
+        make,
+      ),
+      review,
+      el(
+        'details',
+        {},
+        el('summary', {}, `설치 상태 ${info.installed.length}개`),
+        ...info.installed.map((item) =>
+          el(
+            'p',
+            {},
+            `${item.agent} · ${item.name}${item.pinned ? ' · 고정' : ''}${item.modified ? ' · 직접 수정됨' : ''}`,
           ),
         ),
       ),
@@ -4757,6 +4821,9 @@ async function configurePanelLifetime() {
       () => {
         release();
         workspaceStatus = 'closed';
+        ++loadCounter;
+        clearInterval(statePoll);
+        clearTimeout(searchTimer);
         document.body.replaceChildren(
           el(
             'main',
@@ -4773,5 +4840,5 @@ async function configurePanelLifetime() {
       'small',
     ),
   );
-  $('#main').prepend(banner);
+  notice.before(banner);
 }
