@@ -20,6 +20,79 @@ async function refresh(page) {
   await done;
   await page.waitForFunction(() => !document.querySelector('#refresh').disabled);
 }
+async function checkMobileNavigation(page) {
+  const desktop = page.viewportSize();
+  const mobile = { width: 390, height: 660 };
+  const menu = page.locator('#menu-all');
+  const search = page.getByRole('searchbox', { name: '스킬·MCP·도구 통합 검색' });
+  await page.setViewportSize(mobile);
+  await menu.click();
+  await page.keyboard.press('Control+k');
+  assert(await page.locator('.nav').isHidden());
+  assert(await search.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press('Escape');
+  assert(await search.isHidden());
+  assert(await menu.evaluate((node) => node === document.activeElement));
+
+  await menu.click();
+  await page.setViewportSize(desktop);
+  await page.locator('#menu-all[aria-expanded="false"]').waitFor({ state: 'attached' });
+  await page.setViewportSize(mobile);
+  assert(await page.locator('.nav').isHidden());
+  await menu.click();
+  await page.getByRole('button', { name: '스킬 라이브러리', exact: true }).click();
+  assert.match(await page.title(), /스킬 라이브러리/);
+  assert.equal(await page.locator('#main:focus').count(), 1);
+  const skill = page.locator('.skill-button').filter({ hasText: 'engineering-playbook' });
+  await skill.focus();
+  await page.keyboard.press('Enter');
+  await page.locator('.markdown-body').waitFor();
+  assert(
+    await page.locator('#skill-heading').evaluate((node) => {
+      const { top, bottom } = node.getBoundingClientRect();
+      return node === document.activeElement && top >= 0 && bottom <= innerHeight;
+    }),
+    'Opening a skill must bring its heading into view below the stacked list',
+  );
+  const reference = page.getByLabel('참조 문서 선택');
+  await reference.selectOption('references/frontend.md');
+  await page.locator('.markdown-body').waitFor();
+  assert(await reference.evaluate((node) => node === document.activeElement));
+  await page.keyboard.press('Tab');
+  assert.equal(await page.locator('#skill-content:focus').count(), 1);
+  const position = await page.evaluate(() => window.scrollY);
+  assert(position > 0);
+  await page.keyboard.press('Control+k');
+  await page.keyboard.press('Control+k');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#skill-content:focus').count(), 1);
+  assert.equal(await page.evaluate(() => window.scrollY), position);
+  await page.getByRole('button', { name: '목록으로', exact: true }).click();
+  assert(await page.locator('#skill-detail').isHidden());
+  assert(await skill.evaluate((node) => node === document.activeElement));
+  await page.locator('#skill-search').fill('디자인·UX');
+  await page.getByRole('button', { name: /engineering-playbook/ }).waitFor({ state: 'hidden' });
+  assert(await page.getByRole('button', { name: /applying-design-systems/ }).isVisible());
+  await page.setViewportSize(desktop);
+  await page.getByRole('button', { name: '작업 공간', exact: true }).click();
+  await page.setViewportSize({ width: 667, height: 375 });
+  await page.getByRole('button', { name: '읽기 →', exact: true }).first().click();
+  assert.equal(await reference.inputValue(), 'SKILL.md');
+  assert.equal(await page.locator('#skill-search').inputValue(), '');
+  await page.locator('.markdown-body').waitFor();
+  await page.getByRole('button', { name: '목록으로', exact: true }).click();
+  assert(
+    await page
+      .locator('.skill-button')
+      .first()
+      .evaluate((node) => {
+        const { top, bottom } = node.getBoundingClientRect();
+        return node === document.activeElement && top >= -1 && bottom <= innerHeight + 1;
+      }),
+    'Returning to the list must show the whole selected skill in landscape',
+  );
+  await page.setViewportSize(desktop);
+}
 async function main() {
   const fixture = await new Promise((accept, reject) => {
     const timer = setTimeout(() => reject(Error('Fixture startup timeout')), 15000);
@@ -128,9 +201,13 @@ async function main() {
       )),
     'Conditional panels must not render placeholder text',
   );
+  await checkMobileNavigation(page);
   await page.getByRole('button', { name: 'MCP 연결', exact: true }).click();
+  await page.getByRole('heading', { level: 2, name: '인증 검증 서버', exact: true }).waitFor();
   await page.getByRole('link', { name: '본문으로 이동', exact: true }).focus();
   await page.keyboard.press('Enter');
+  assert.equal(new URL(page.url()).hash, '#connections');
+  assert.equal(await page.locator('#main:focus').count(), 1);
   assert.equal(
     await page.getByRole('button', { name: 'MCP 연결', exact: true }).getAttribute('aria-current'),
     'page',
@@ -328,7 +405,7 @@ async function main() {
   await startup.getByRole('heading', { name: '작업 공간', exact: true }).waitFor();
   assert.deepEqual(errors, []);
   console.log(
-    'UI/UX regressions passed: plan invalidation/races, scope failure/retry, drafts, auth actions, safe Markdown, operational overview, mobile targets and keyboard retry',
+    'UI/UX regressions passed: plan invalidation/races, scope failure/retry, drafts, auth actions, safe Markdown, operational overview, mobile targets, keyboard navigation and search return',
   );
 }
 main()
