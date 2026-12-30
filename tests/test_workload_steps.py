@@ -549,6 +549,10 @@ class WorkloadTests(unittest.TestCase):
     def test_heartbeat_does_not_replace_job_deadline_with_session_close(self):
         p = self.project("heartbeat")
         self.ws.configure(p, {"presets": {"suite": {**suite(self.compose()), "seconds": 60}}})
+        # The test advances its own worker. Heartbeats must not launch a second, real one.
+        wake = patch.object(self.ws, "wake")
+        notify = wake.start()
+        self.addCleanup(wake.stop)
         self.ws.apply_policy({"agent_sessions": True})
         session = workspace_sessions.Session(self.ws)
         self.addCleanup(session.close)
@@ -559,8 +563,10 @@ class WorkloadTests(unittest.TestCase):
             workspace_sessions.current.reset(token)
         self.run_ticks(1)
         start = self.ws.status(p, job["id"])["started"]
+        notify.reset_mock()
         with patch("time.time", return_value=start + 30):
             session.refresh(False)
+        notify.assert_called_once_with()
 
         def finished(work):
             work["finished_at"] = datetime.fromtimestamp(start + 59, timezone.utc).strftime(

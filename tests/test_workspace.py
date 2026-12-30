@@ -434,6 +434,43 @@ class WorkspaceTests(unittest.TestCase):
         with self.workspace.db(write=False) as db:
             self.assertFalse(self.workspace.setting(db, "agent:" + held[1]))
 
+    def test_auto_worker_process_is_reaped_without_blocking_the_request(self):
+        self.workspace.configure(self.a, self.config)
+        self.workspace.apply_policy({"auto_worker": True})
+        waiting = threading.Event()
+        release = threading.Event()
+        wait_threads: list[threading.Thread] = []
+
+        def wait_for_exit():
+            wait_threads.append(threading.current_thread())
+            waiting.set()
+            release.wait(timeout=5)
+
+        with patch("joongi_hub.workspace.subprocess.Popen") as spawn:
+            spawn.return_value.wait.side_effect = wait_for_exit
+            try:
+                self.workspace.invoke(self.a, NAMES[1], {"preset": "dev"})
+                self.assertTrue(waiting.wait(2))
+                self.assertIsNot(wait_threads[0], threading.current_thread())
+                self.workspace.wake()
+                spawn.assert_called_once()
+                spawn.return_value.wait.assert_called_once_with()
+            finally:
+                release.set()
+
+    def test_failed_waiter_still_reports_and_remembers_the_accepted_request(self):
+        self.workspace.configure(self.a, self.config)
+        self.workspace.apply_policy({"auto_worker": True})
+        with (
+            patch("joongi_hub.workspace.subprocess.Popen") as spawn,
+            patch.object(threading.Thread, "start", side_effect=RuntimeError("thread limit")),
+        ):
+            job = self.workspace.invoke(self.a, NAMES[1], {"preset": "dev"})
+            self.assertEqual(job["state"], "queued")
+            self.workspace.wake()
+            spawn.assert_called_once()
+        self.assertEqual(self.status(job)["state"], "queued")
+
     def test_protected_session_does_not_enable_worker_implicitly(self):
         self.workspace.configure(self.a, self.config)
         job = self.workspace.submit(self.a, "dev")

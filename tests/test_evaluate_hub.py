@@ -34,16 +34,19 @@ class SchedulingScore(unittest.TestCase):
                 tools = {t["name"]: t["description"] for t in descriptors(with_hub=with_hub)}
                 summary = tools[STATUS][:159]
                 for hint in (
+                    "Send id only",
                     "20 lowercase hex",
                     "next_check",
-                    "wait_seconds is elapsed",
+                    "Returns immediately",
                     "forecast",
                 ):
                     self.assertIn(hint, summary)
+                self.assertIn("{} lists jobs", tools[STATUS])
+                self.assertIn("Send id only", tools[STOP])
                 self.assertIn("Only on request", tools[STOP])
                 self.assertIn("hub_workspace_status(id)", tools[SUBMIT])
                 self.assertIn("Never resubmit", tools[SUBMIT])
-                self.assertNotIn("wait_seconds is elapsed", tools[SUBMIT])
+                self.assertNotIn("wait_seconds", tools[STATUS])
 
     def trial(self, case, answer, *, compact=False):
         """Use real stdio calls and replay the resulting events without a model."""
@@ -190,6 +193,7 @@ class SchedulingScore(unittest.TestCase):
             ({"id": seed["id"] + "가"}, "id_suffix"),
             ({"id": seed["peer"]}, "wrong_id"),
             ({"id": seed["id"], "preset": "verify"}, "extra_fields"),
+            ({"id": seed["id"], "wait_seconds": 0}, "extra_fields"),
         ):
             events[0]["item"]["arguments"] = wrong
             result = schedule_score(case, events, seed, tmp)

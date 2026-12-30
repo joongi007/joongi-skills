@@ -278,6 +278,5 @@ def live(db, row, policy, note, context=None):
         summary["forecast_reason"] = (
             "시작 시각은 정해지지 않았습니다. 순서 비교를 켜고 이력이 쌓이면 범위를 표시합니다."
         )
-    if "forecast" not in summary:
-        summary["wait_meaning"] = "wait_seconds는 이미 기다린 시간입니다."
+    summary["wait_meaning"] = "wait_seconds는 이미 기다린 시간입니다."
     return summary

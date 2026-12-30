@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -583,17 +584,17 @@ def preset_revision(config, registration, binding=None):
 
 
 def descriptors(*, with_hub=True):
-    job_id = "Copy job id exactly (20 lowercase hex digits, 조사 제외). "
+    job_id = "Send id only. Copy 20 lowercase hex digits (조사 제외). "
     status_hint = (
-        job_id + "Read state, reason, schedule.next_check. "
-        "wait_seconds is elapsed. Only forecast gives a start range. "
+        job_id + "Returns immediately. Read state, note, schedule.next_check. "
+        "Only forecast gives a start range. "
     )
     wait_hint = (
         "Check existing jobs with hub_workspace_status(id). Queued = accepted. Never resubmit."
     )
     fields: list[tuple[str, dict, list]] = [
         (
-            status_hint + "For active URLs use hub_workspace_capacity. "
+            status_hint + "{} lists jobs. For active URLs use hub_workspace_capacity. "
             "For approvals use hub_environment status.",
             {"id": {"type": "string"}},
             [],
@@ -655,7 +656,7 @@ def descriptors(*, with_hub=True):
     ]
     if not with_hub:
         fields[0] = (
-            status_hint + "For active addresses, ports and CPU limits use hub_workspace_capacity.",
+            status_hint + "{} lists jobs. For ports and CPU limits use hub_workspace_capacity.",
             fields[0][1],
             [],
         )
@@ -1931,7 +1932,7 @@ class Workspace:
             if now - self.setting(db, "worker_seen", 0) < 90:
                 return
             try:
-                subprocess.Popen(
+                child = subprocess.Popen(
                     [
                         sys.executable,
                         "-B",
@@ -1952,6 +1953,9 @@ class Workspace:
             except OSError:
                 return
             self.save(db, "worker_seen", now)
+            # A failed waiter must not roll back a successful launch or invite another submission.
+            with suppress(RuntimeError):
+                threading.Thread(target=child.wait, daemon=True, name="hub-worker-wait").start()
 
 
 def endpoint(unit, port, shared):

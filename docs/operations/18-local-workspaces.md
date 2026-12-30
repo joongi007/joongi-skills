@@ -165,7 +165,7 @@ stdio, 세션을 유지하는 HTTP, 로컬 관리 화면과 CLI는 같은 상태
 
 ### 대기 정보와 예상 시작 범위
 
-`hub_workspace_submit`이 `queued`를 반환하면 접수가 끝난 상태입니다. 다시 제출하지 말고 `hub_workspace_status`에 반환된 `id`를 그대로 보내세요. 작업을 취소하라는 요청이 있으면 `hub_workspace_stop`에 같은 ID를 보냅니다. 공유 인프라를 `hub_infra_lease`로 빌렸다면 같은 도구의 `action: "release"`로 반납합니다. 다른 세션이 함께 쓰는 서비스는 유지됩니다.
+`hub_workspace_submit`이 `queued`를 반환하면 접수가 끝난 상태입니다. 다시 제출하지 말고 `hub_workspace_status`에 반환된 `id`만 보내세요. 조회는 즉시 응답하므로 `preset`이나 `wait_seconds`를 넣지 않습니다. 작업을 취소하라는 요청이 있으면 `hub_workspace_stop`에 같은 ID를 보냅니다. 공유 인프라를 `hub_infra_lease`로 빌렸다면 같은 도구의 `action: "release"`로 반납합니다. 다른 세션이 함께 쓰는 서비스는 유지됩니다.
 
 | 확인할 값 | 해석 |
 |---|---|

@@ -50,12 +50,12 @@ def catalog(workspace, project, *, with_hub=True):
     yield descriptor(
         CAPACITY,
         (
-            "등록된 개발 환경이나 DB·API·통합 테스트는 검색 없이 이 도구부터 호출. "
+            "기존 작업 조회는 hub_workspace_status(id)만 호출. "
+            "등록한 개발 환경이나 DB·API·통합 테스트를 시작할 때 이 도구부터 호출. "
             "프로젝트 등록·첫 실행 비용·호스트 명령·키 등록에는 사용하지 마세요. "
             "승인 ID를 확인할 때는 hub_environment status가 먼저입니다. "
-            "Check capacity once per turn for registered "
-            "dev environments, jobs, ports and shared DBs. "
-            "Check presets and pass the selected revision to hub_workspace_submit. "
+            "Before starting a job, check once and pass its preset revision "
+            "to hub_workspace_submit. "
             "When explaining monitoring mention Compose totals and k3s pods, not JVM heap, "
             "storage cost and consent. "
             "Use next_tool and session_cleanup. Reports Hub RSS, not proof of a leak. "
@@ -63,12 +63,12 @@ def catalog(workspace, project, *, with_hub=True):
             "Check shared CPU, memory, "
             "GPU and disk limits, measured "
             "availability and optional modules. Null capacity means no live "
-            "measurement. Queued = accepted. Check existing id with hub_workspace_status. "
-            "Read only."
+            "measurement. Queued = accepted. Read only."
         )
         if with_hub
         else (
-            "First call for local jobs, services, shared DBs, ports and resource limits. "
+            "Existing job? Use hub_workspace_status(id) only. "
+            "First call for new jobs, services, shared DBs, ports and resource limits. "
             "Read presets, revision, active endpoints, auto_enable and session_cleanup. "
             "Global scope only manages policy. Null availability means unknown."
         ),
