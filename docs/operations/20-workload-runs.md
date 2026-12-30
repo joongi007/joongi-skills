@@ -108,7 +108,7 @@ joongi-hub workspace status --project demo --id "$JOB"
 
 1. 현재 폴더에 연결된 프로젝트에서 `hub_workspace_capacity`로 실행 구성, 자원 합계, 대기 중인 작업과 `revision`을 확인합니다. 접속한 프로젝트에 해당 구성이 없으면 소유자에게 등록을 제안합니다.
 2. `hub_workspace_submit`에 `preset`, 그 구성의 `revision`, 새 `request_id`를 보냅니다. `steps`에 적힌 서비스는 따로 제출하지 않습니다. `request_id`에는 영문·숫자·마침표·밑줄·하이픈을 1~80자 사용합니다.
-3. 접수 응답을 잃었을 때만 같은 인자로 다시 요청합니다. 응답을 받았다면 `hub_workspace_status`에서 작업 ID로 확인합니다. `queued_before`는 같은 프로젝트에서 먼저 대기한 건수입니다. 전체 실행 순서나 시작 시각은 자원 상황에 따라 달라집니다.
+3. 접수 응답을 잃었을 때만 같은 인자로 다시 요청합니다. 응답을 받았다면 `hub_workspace_status`에서 작업 ID로 확인합니다. `queued_before`는 같은 프로젝트에서 먼저 대기한 건수입니다. 전체 실행 순서나 시작 시각은 자원 상황에 따라 달라집니다. `schedule.wait_seconds`는 경과 시간입니다. `schedule.next_check`에서 다음 확인 조건을 읽고, `schedule.forecast`가 있을 때만 [예상 시작 범위](18-local-workspaces.md#대기-정보와-예상-시작-범위)를 전달합니다.
 4. `failed_step`과 `note`로 실패한 단계를 확인하고, `cleanup`까지 확인합니다. 아직 준비 중이면 `waiting_step`이 표시될 수 있습니다. 수정 후 새 검사를 요청할 때는 최신 `revision`과 새 `request_id`를 사용합니다.
 
 k3s에서 `waiting_for_scheduler`는 노드 배정을 기다리는 상태입니다. `checking_completion`은 마지막 검사의 종료 결과를 확인하는 중입니다. 같은 Job에서 확인한 검사 결과와 종료 시각은 Pod가 먼저 사라져도 보관합니다. Job의 완료 표시가 늦어 이전 종료 기록을 쓸 때는 삭제 요청 직전 Pod를 한 번 더 확인합니다. Job은 삭제 요청 전후에 조회합니다. 확인한 범위에서 Job이나 Pod가 교체됐거나 Job 실패가 확인되면 이전 기록으로 성공 처리하지 않습니다. 삭제가 접수돼도 정리가 끝날 때까지 자리를 반납하지 않습니다. `job_deadline_exceeded`와 함께 표시되는 단계는 마지막으로 준비를 기다리던 단계입니다. 그 단계가 지연의 원인인지는 Pod 이벤트와 로그를 대조해 확인하세요.

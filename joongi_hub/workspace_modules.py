@@ -7,7 +7,8 @@ MODULES = {
     "observability": (
         "상태 조회 시 현재 Hub의 RSS도 읽습니다. "
         "Compose·k3s의 CPU와 메모리, Compose 디스크 I/O를 측정해 최근 7일치를 "
-        "집계합니다. 로컬 저장·측정 비용이 듭니다. JVM 힙이나 개별 프로세스는 "
+        "집계합니다. 대기 사유와 배정 시각도 기록합니다. 로컬 저장·측정 비용이 듭니다. "
+        "JVM 힙이나 개별 프로세스는 "
         "측정하지 않습니다. k3s에서는 Pod별 사용량도 봅니다."
     ),
     "infrastructure": (
@@ -62,7 +63,8 @@ def catalog(workspace, project, *, with_hub=True):
             "Check shared CPU, memory, "
             "GPU and disk limits, measured "
             "availability and optional modules. Null capacity means no live "
-            "measurement. Read only."
+            "measurement. Queued = accepted. Check existing id with hub_workspace_status. "
+            "Read only."
         )
         if with_hub
         else (
@@ -209,8 +211,10 @@ def invoke(workspace, project, name, args, *, actor=None):
                     "allocation",
                     "guidance",
                     "queued_before",
+                    "schedule",
                     "waiting_step",
                     "failed_step",
+                    "step_evidence",
                     "original_note",
                     "steps",
                     "usage",

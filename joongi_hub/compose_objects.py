@@ -71,7 +71,7 @@ def objects(runtime, job, network=False):
 
 
 def create(runtime, job, secrets, verify):
-    registry = {"intent": uuid.uuid4().hex}
+    registry: dict[str, str | bool] = {"intent": uuid.uuid4().hex}
     job["resource_ids"] = registry
     remember = job.get("record_objects", lambda _: None)
     remember(registry)
@@ -133,16 +133,22 @@ def phase(runtime, job):
     fmt = (
         "{{.Id}}|{{.State.Status}}|{{.State.ExitCode}}|"
         '{{with (index .State "Health")}}{{.Status}}{{end}}|'
-        "{{.State.StartedAt}}|{{.State.FinishedAt}}"
+        "{{.State.StartedAt}}|{{.State.FinishedAt}}{{if .State.OOMKilled}}|oom{{end}}"
     )
     rows = docker(runtime, job, "container", "inspect", "--format", fmt, *owned.values())
     states, finished = {}, {}
+    oom = False
     for line in rows.splitlines():
-        uid, status, code, health, started, end = line.split("|")
+        uid, status, code, health, started, end, *flags = line.split("|")
+        if flags and flags != ["oom"]:
+            raise ValueError("Invalid container state")
+        oom |= bool(flags)
         finished[uid] = end
         states[uid] = status, code, health, started
     if set(states) != set(owned.values()):
         raise UnconfirmedOwnership()
+    if oom:
+        job["observed_oom"] = True
     if not steps:
         if job["preset"]["kind"] == "job":
             status, code, _, _ = next(iter(states.values()))

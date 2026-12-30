@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
@@ -88,7 +89,7 @@ class WorkspaceTests(unittest.TestCase):
                 "components": {"test": {"image": "fixture:v1"}},
             },
         }
-        self.config = {"presets": presets}
+        self.config: dict = {"presets": presets}
         self.a = self.project("alpha")
         self.b = self.project("beta")
 
@@ -713,6 +714,44 @@ class WorkspaceTests(unittest.TestCase):
         self.assertNotIn("time", summary["stats"])
         self.assertIsNone(summary["recommended"])
 
+    def test_follow_up_after_launch_uses_the_newest_capacity(self):
+        from joongi_hub.workspace import reserve_launches
+
+        self.workspace.apply_policy({"parallel": 3, "per_project": 3})
+        self.config["presets"]["test"]["components"]["test"]["memory_mib"] = 256
+        self.workspace.configure(self.a, self.config)
+        for _ in range(3):
+            self.workspace.submit(self.a, "test", "release verification")
+
+        def update_capacity(workspace, _runtime, _job):
+            self.assertEqual(
+                reserve_launches(workspace, sample(memory_mib=2600), {"alpha": self.a["root"]}, 1),
+                [],
+            )
+
+        with patch("joongi_hub.workspace.launch", side_effect=update_capacity):
+            self.assertFalse(tick(self.workspace, self.runtime, sample()))
+        queued = [j for j in self.workspace.status()["jobs"] if j["state"] == "queued"]
+        self.assertEqual(len(queued), 1)
+        self.assertEqual(queued[0]["note"], "memory_mib_budget")
+        self.assertEqual(queued[0]["schedule"]["available"]["memory_mib"], 40)
+
+    def test_adjustment_keeps_limits_already_lowered_by_caller(self):
+        self.config["presets"]["test"]["components"]["test"].update(
+            cpu_millicores=5000, memory_mib=6144
+        )
+        self.workspace.configure(self.a, self.config)
+        with self.assertRaises(RpcError) as caught:
+            self.workspace.submit(
+                self.a, "test", reason="release verification", limits={"cpu_millicores": 1000}
+            )
+        limits = caught.exception.data["suggested_limits"]
+        self.assertEqual(limits, {"cpu_millicores": 1000, "memory_mib": 4096})
+        accepted = self.workspace.submit(
+            self.a, "test", reason="release verification", limits=limits
+        )
+        self.assertEqual(accepted["state"], "queued")
+
     def test_measured_admission_and_failure_guard(self):
         from joongi_hub.workspace_metrics import distribution, record
 
@@ -734,6 +773,10 @@ class WorkspaceTests(unittest.TestCase):
         self.assertEqual(self.workspace.insights(self.a)[0]["recommended"]["memory_mib"], 192)
         self.assertEqual(self.workspace.insights(self.b), [])
         next_job = self.workspace.submit(self.a, "dev")
+        self.run_tick(memory_mib=2200)
+        waiting = self.status(next_job)
+        self.assertEqual(waiting["allocation"]["memory_mib"], 512)
+        self.assertEqual(waiting["schedule"]["adaptive_allocation"]["memory_mib"], 192)
         self.run_tick()
         self.assertEqual(self.status(next_job)["allocation"]["memory_mib"], 192)
         self.assertEqual(self.workspace.submit(self.a, "dev")["id"], next_job["id"])
@@ -1303,8 +1346,75 @@ class WorkspaceTests(unittest.TestCase):
 
 
 class WorkspaceHttpSecurity(unittest.TestCase):
+    directory: Path
+    hub: Hub
     setUp = test_hub.HttpHubTest.setUp
-    request = test_hub.HttpHubTest.request
+    request: Callable[..., tuple[int, dict, bytes]] = test_hub.HttpHubTest.request
+
+    def test_stdio_and_http_read_the_same_protected_queue_as_the_owner(self):
+        path = self.directory / "fixture"
+        path.mkdir()
+        project = self.hub.projects.put({"id": "fixture", "root": str(path)})
+        ws = self.hub.workspace
+        ws.apply_policy({"scheduling": "protected", "aging_seconds": 90})
+        task = {
+            "backend": "compose",
+            "kind": "job",
+            "components": {"test": {"image": "fixture:v1", "memory_mib": 1024}},
+        }
+        ws.configure(project, {"presets": {"verify": task}})
+        job = ws.submit(project, "verify")
+        tick(ws, Backend(), sample(memory_mib=2560))
+        owner = ws.status()["jobs"][0]
+        self.assertEqual(owner["note"], "memory_mib_budget")
+        self.assertEqual(owner["schedule"]["available"]["memory_mib"], 512)
+        self.assertEqual(owner["schedule"]["protect_after_seconds"], 90)
+        params = {"name": NAMES[0], "arguments": {"id": job["id"]}}
+        call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": params}
+        frames: list[dict] = [
+            {"id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}},
+            {"method": "notifications/initialized"},
+            call,
+        ]
+        process = subprocess.run(
+            [
+                sys.executable,
+                "-B",
+                "-m",
+                "joongi_hub",
+                "stdio",
+                "--mode",
+                "stdio",
+                "--state-dir",
+                str(self.hub.state_dir),
+                "--profile",
+                "fixture",
+            ],
+            input="".join(json.dumps({"jsonrpc": "2.0", **frame}) + "\n" for frame in frames),
+            capture_output=True,
+            encoding="utf-8",
+            timeout=30,
+            check=True,
+        )
+        stdio = json.loads(process.stdout.splitlines()[-1])
+        params["_meta"] = {"io.modelcontextprotocol/protocolVersion": MODERN}
+        token = local_token(self.hub.state_dir, "fixture")
+        status, _, raw = self.request(
+            "POST",
+            "/mcp/projects/fixture",
+            call,
+            {"Authorization": "Bearer " + token, "X-Joongi-Connection": "A" * 43},
+        )
+        self.assertEqual(status, 200)
+        for reply in (stdio, json.loads(raw)):
+            item = json.loads(reply["result"]["content"][0]["text"])
+            for key in ("id", "note", "state", "allocation"):
+                self.assertEqual(item[key], owner[key])
+            for key, value in owner["schedule"].items():
+                if key != "wait_seconds":
+                    self.assertEqual(item["schedule"][key], value)
+            self.assertNotIn("timeline", item)
+            self.assertNotIn("forecast", item["schedule"])
 
     def test_project_bearer_cannot_stop_another_project_or_use_owner_api(self):
         config = {

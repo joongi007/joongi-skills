@@ -30,7 +30,9 @@ def descriptor(project):
         else 'Use {"policy":{"pause_new":true}} or a partial policy with auto_worker, '
         "agent_sessions, auto_modules, parallel, "
         "per_project, quick_slot (one extra small job), cpu_millicores, memory_mib "
-        "or disk_mib. Use projects for presets."
+        "or disk_mib. scheduling: protected prevents repeated overtaking, fair restores "
+        "default order. aging_seconds=0 is automatic. pressure_guard pauses new launches "
+        "under load. shadow compares only (requires observability). Both default off."
     )
     return {
         "name": TOOL,
@@ -238,7 +240,7 @@ def owner(workspace, project, body=None):
         else:
             shape(body, ("revision", "decision", "id"), ("id",))
             if decision not in ("accept", "reject") or not pending or pending["id"] != body["id"]:
-                fail("유효한 제안을 다시 확인하세요.")
+                raise RpcError(-32602, "유효한 제안을 다시 확인하세요.")
             change = pending["change"]
             pending.pop("change")
             pending["status"] = "accepted" if decision == "accept" else "rejected"
@@ -251,10 +253,12 @@ def owner(workspace, project, body=None):
         else:
             updates = change["policy"]
             merged = {**config["policy"], **updates}
+            if updates.get("observability") is False and "shadow" not in updates:
+                merged["shadow"] = False
             if "quick_slot" not in updates and {"parallel", "per_project"}.intersection(updates):
                 merged.pop("quick_slot", None)
             policy = get_policy(merged)
             workspace.save(db, "policy", policy)
-    if not project and policy["auto_worker"]:
+    if not project:
         workspace.wake()
     return {"saved": True}

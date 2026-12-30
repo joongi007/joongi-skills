@@ -10,10 +10,100 @@ import statistics
 import subprocess
 import threading
 import time
+from collections import Counter
 from pathlib import Path
 
 MIB = 1024 * 1024
 WINDOW = 720
+CGROUP = Path("/sys/fs/cgroup")
+MEMINFO = Path("/proc/meminfo")
+
+
+def memory_bindings(db):
+    """Only the immutable IDs pinned by Compose creation can identify local cgroups."""
+    bindings = {}
+    counts: Counter[str] = Counter()
+    for row in db.execute(
+        "SELECT j.id,j.started,j.config,s.value FROM jobs j "
+        "JOIN setting s ON s.key='kuids:'||j.id "
+        "WHERE j.state='running' AND j.target IS NULL AND j.note='' "
+        "AND j.started IS NOT NULL AND j.finished IS NULL"
+    ):
+        try:
+            config = json.loads(row["config"])
+            registry = json.loads(row["value"])
+            if config["backend"] != "compose" or registry.get("created") is not True:
+                continue
+            ids = [registry["container/" + name] for name in config["components"]]
+            if not ids or not all(re.fullmatch("[0-9a-f]{64}", identity) for identity in ids):
+                continue
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+        counts.update(ids)
+        bindings[row["id"]] = (row["started"], ids)
+    return {
+        job: binding
+        for job, binding in bindings.items()
+        if all(counts[identity] == 1 for identity in binding[1])
+    }
+
+
+def _resident(identity):
+    # Docker supports the cgroupfs and systemd drivers. Never guess by short ID or PID.
+    paths = (
+        CGROUP / "docker" / identity,
+        CGROUP / "system.slice" / f"docker-{identity}.scope",
+    )
+    (path,) = [p for p in paths if p.is_dir()]
+    inode = path.stat().st_ino
+    events = dict(line.split() for line in (path / "cgroup.events").read_text().splitlines())
+    if events.get("populated") != "1":
+        raise ValueError("inactive cgroup")
+    stats = dict(line.split() for line in (path / "memory.stat").read_text().splitlines())
+    # File cache may already be reclaimable in MemAvailable. Ignore it and swapped pages.
+    used = min(int(stats["anon"]), int((path / "memory.current").read_text()))
+    if used < 0 or path.stat().st_ino != inode:
+        raise ValueError("unstable cgroup")
+    return inode, used
+
+
+def _snapshot(bindings):
+    result = {}
+    for job, (_, ids) in bindings.items():
+        try:
+            result[job] = [_resident(identity) for identity in ids]
+        except (KeyError, OSError, ValueError):
+            # A partial or remote workload cannot establish host memory consumption.
+            continue
+    return result
+
+
+def host_memory(bindings=None):
+    """Bracket MemAvailable with two local cgroup v2 reads. Keep no container IDs."""
+    try:
+        if not bindings or not (CGROUP / "cgroup.controllers").is_file():
+            bindings = {}
+    except OSError:
+        bindings = {}
+    start = time.time()
+    before = _snapshot(bindings)
+    memory = None
+    if MEMINFO.is_file():
+        for line in MEMINFO.read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                memory = int(line.split()[1]) // 1024
+                break
+    measured = time.time()
+    usage = {}
+    if memory is not None and before:
+        after = _snapshot(bindings)
+        if 0 <= measured - start <= 1 and 0 <= time.time() - measured <= 1:
+            for job in before.keys() & after.keys():
+                pairs = list(zip(before[job], after[job], strict=True))
+                if all(a[0] == b[0] for a, b in pairs):
+                    mib = sum(min(a[1], b[1]) for a, b in pairs) // MIB
+                    usage[job] = [bindings[job][0], mib]
+    return measured, memory, usage
 
 
 class Engine(http.client.HTTPConnection):
@@ -158,6 +248,10 @@ def record(history, current):
                 )
     history["growth"] = baseline(history, current["time"], current["memory_mib"], current["group"])
     history["last"] = current
+    # Keep peaks and OOM evidence even after a long job rolls past its sample window.
+    history["peak_memory_mib"] = max(history.get("peak_memory_mib", 0), current["memory_mib"])
+    if current.get("oom", 0) > 0:
+        history["oom"] = True
     history["points"] = (history.get("points", []) + [point])[
         -(90 if "component" in current else WINDOW) :
     ]

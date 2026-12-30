@@ -110,13 +110,28 @@ def guidance(note, *, grouped=False):
             "작업 생성 시 기록한 ID와 일치하지 않아 회수를 중단했습니다. "
             "실행 관리자에서 원래 컨테이너와 네트워크를 확인하세요."
         )
+    if note == "waiting_for_protected_job":
+        return "오래 기다린 작업에 필요한 자리를 남겨 두었습니다. 같은 요청을 다시 보내지 마세요."
+    if note == "awaiting_dispatch":
+        return "현재 실행 조건을 충족해 다음 배정을 기다리고 있습니다."
+    if note in {"memory_pressure", "swap_pressure", "io_pressure"}:
+        resource = {
+            "memory_pressure": "메모리",
+            "swap_pressure": "스왑",
+            "io_pressure": "디스크 입출력",
+        }
+        return f"{resource[note]} 부하가 높아 새 작업을 보류했습니다. 부하가 줄면 다시 확인합니다."
     if note == "concurrency_limit":
         if grouped:
-            return "자리가 나면 순서대로 실행합니다. 쓰지 않는 개발 서비스는 중지해 주세요."
+            return "자리가 나면 대기 정책에 따라 배정합니다. 사용 중인 서비스를 먼저 확인하세요."
         return (
             "다른 작업이 끝날 때까지 기다리세요. 서비스가 자리를 모두 차지하면 "
             "API·DB와 테스트를 steps 구성 하나로 요청하세요."
         )
+    if note == "gpu_budget":
+        return "GPU 사용률이 내려가거나 다른 작업이 GPU 슬롯을 반환할 때까지 기다리세요."
+    if note == "gpu_capacity_unknown":
+        return "GPU 사용량을 측정할 수 있는지 확인하세요. 같은 요청을 다시 보내지 마세요."
     if note.endswith("_budget"):
         return (
             "다른 예약이 끝나면 다시 계산합니다. 계속 부족하면 구성의 CPU·메모리·저장 "

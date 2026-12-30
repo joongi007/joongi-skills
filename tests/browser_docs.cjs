@@ -67,9 +67,15 @@ async function main() {
     const shot = page.locator('img[src*="screens/"]');
     assert.equal(
       await shot.count(),
-      { index: 3, 'docs/workspace': 5, 'docs/secrets': 3, 'docs/start': 2 }[path] || 1,
+      { index: 3, 'docs/workspace': 6, 'docs/secrets': 3, 'docs/start': 2 }[path] || 1,
       path,
     );
+    if (path === 'docs/workspace') {
+      await page.locator('img[src$="/queue.png"]').waitFor({ state: 'attached' });
+      const guide = await page.locator('.document-sections').textContent();
+      assert.match(guide, /11분 35초/);
+      assert.match(guide, /대기 정책 기본값 복원/);
+    }
     for (const img of await shot.all()) {
       await img.scrollIntoViewIfNeeded();
       await img.evaluate((node) => node.decode());
