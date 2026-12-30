@@ -1,7 +1,6 @@
 """Deterministic admission, queue protection and scheduler visibility."""
 
 import json
-import sqlite3
 import tempfile
 import time
 import unittest
@@ -56,6 +55,7 @@ class SchedulingTests(unittest.TestCase):
             {
                 "kind": "service" if service else "job",
                 "backend": "compose",
+                "docker_socket": str(self.root / "fixture.sock"),
                 "disk_mib": disk,
                 "gpu": gpu,
                 "level": "full" if name == "large" else "quick",
@@ -451,7 +451,7 @@ class SchedulingTests(unittest.TestCase):
                 for _ in range(3)
             ]
         self.assertEqual(sum(len(f.result()) for f in futures), 1)
-        with sqlite3.connect(self.ws.path) as db:
+        with self.ws.db(write=False) as db:
             self.assertEqual(
                 db.execute("SELECT count(*) FROM jobs WHERE state='starting'").fetchone()[0], 1
             )

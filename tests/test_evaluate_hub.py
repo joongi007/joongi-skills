@@ -89,7 +89,7 @@ class SchedulingScore(unittest.TestCase):
             cwd=tmp,
             input="".join(json.dumps(msg) + "\n" for msg in messages),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             check=True,
             timeout=15,
         )

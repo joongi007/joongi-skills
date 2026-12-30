@@ -1117,7 +1117,7 @@ def evaluate(case, model, compact=False, *, local_mode=None):
             stdin=subprocess.DEVNULL,
             cwd=Path(tmp) / "demo" if local_mode or scheduling else tmp,
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=220,
             check=True,
         )

@@ -1359,6 +1359,7 @@ class WorkspaceHttpSecurity(unittest.TestCase):
         ws.apply_policy({"scheduling": "protected", "aging_seconds": 90})
         task = {
             "backend": "compose",
+            "docker_socket": str(self.directory / "fixture.sock"),
             "kind": "job",
             "components": {"test": {"image": "fixture:v1", "memory_mib": 1024}},
         }
