@@ -65,7 +65,7 @@ class LiveWorkspace(unittest.TestCase):
             self.projects[key] = self.hub.projects.put({"id": key, "root": str(root)})
         self.svc = self.projects["svc"]
         self.ws.apply_policy({"infrastructure": True, "routing": True, "observability": True})
-        self.backend = {"backend": BACKEND}
+        self.backend: dict = {"backend": BACKEND}
         if BACKEND == "k3s":
             from tests.fixtures.k3s import Cluster
 
@@ -165,6 +165,40 @@ class LiveWorkspace(unittest.TestCase):
         self.assertEqual(self.ws.status(self.svc, job["id"])["state"], "running")
         self.ws.lease(self.projects["two"], "svc/store", "release")
         self.wait(job, "stopped")
+
+    def test_queue_transition_and_release_across_runtimes(self):
+        self.ws.apply_policy(
+            {
+                "parallel": 1,
+                "per_project": 1,
+                "observability": True,
+                "scheduling": "protected",
+                "shadow": True,
+                "pressure_guard": True,
+            }
+        )
+        check = {
+            "image": PY,
+            "command": ["python3", "-c", "import time; time.sleep(1)"],
+            "cpu_millicores": 150,
+            "memory_mib": 96,
+        }
+        task = {**self.backend, "kind": "job", "components": {"check": check}}
+        self.ws.configure(self.svc, {"presets": {"check": task}})
+        first = self.ws.submit(self.svc, "check")
+        second = self.ws.submit(self.svc, "check")
+        tick(self.ws, self.runtime, sample())
+        blocked = self.ws.status(self.svc, second["id"])
+        self.assertEqual(blocked["state"], "queued")
+        self.assertEqual(blocked["note"], "concurrency_limit")
+        self.assertIn("forecast_reason", blocked["schedule"])
+        timelines = [self.wait(job, "succeeded")["timeline"] for job in (first, second)]
+        for times in timelines:
+            self.assertLessEqual(times["reserved"], times["terminal"])
+            self.assertLessEqual(times["terminal"], times["released"])
+            self.assertFalse(times["oom"])
+        self.assertLessEqual(timelines[0]["released"], timelines[1]["reserved"])
+        self.assertEqual(self.ws.status(self.svc)["queue_stats"]["count"], 2)
 
     def test_two_worktrees_same_port_separate_storage_and_worker_restart(self):
         from tests.fixtures.workloads import check_worktree_ports
@@ -278,6 +312,8 @@ class LiveWorkspace(unittest.TestCase):
             self.assertEqual(env.call(args, agent, False)["remaining"], 2)
             self.assertEqual(submit("other", "independent")["status"], "approval_required")
             first = submit("mount-check")
+            timing = self.ws.status(self.svc, first["id"])["timeline"]
+            self.assertGreaterEqual(timing["approval_seconds"], 0)
             self.assertEqual(submit("mount-check")["id"], first["id"])
             self.assertEqual(env.call(args, agent, False)["remaining"], 1)
             self.wait(first, "running")

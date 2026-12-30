@@ -89,7 +89,7 @@ Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설
 더 필요한 작업은 해당 안내에서 선택하세요.
 
 - [개발 방식과 작업 재개](site/docs/skills.md#개발-방식과-작업-재개)에서 새 프로젝트를 시작하거나 이전 세션을 이어받는 방법을 확인하세요.
-- [실행 작업과 자원 관리](site/docs/workspace.md)에서 웹으로 개발 환경을 등록하거나 MCP 설정 제안을 검토하세요. Linux·WSL에서 프로젝트 간 CPU·메모리·디스크 예산을 공유합니다.
+- [실행 작업과 자원 관리](site/docs/workspace.md)에서 웹으로 개발 환경을 등록하거나 MCP 설정 제안을 검토하세요. Linux·WSL에서 여러 프로젝트가 CPU·메모리·디스크 예산을 공유합니다. [빌드가 계속 밀릴 때](site/docs/workspace.md#계속-대기-중이라면)는 대기 원인을 확인하고 오래 기다린 작업을 보호할 수 있습니다.
 - [보안 검수](docs/operations/15-codex-security.md): 플레이북으로 Codex Security의 사용 절차를 안내합니다. 공식 CLI·로그인·서비스 권한은 별도입니다.
 - [브라우저 조작](docs/operations/16-browser-automation.md): 격리 Playwright를 선택 설치합니다. 기본 설치에는 브라우저 이미지나 MCP 등록을 포함하지 않습니다.
 

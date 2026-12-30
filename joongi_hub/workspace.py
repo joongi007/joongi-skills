@@ -10,6 +10,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -25,10 +26,15 @@ from joongi_hub import (
     workspace_access,
     workspace_claims,
     workspace_databases,
+    workspace_forecast,
     workspace_inputs,
     workspace_metrics,
+    workspace_pressure,
+    workspace_queue,
+    workspace_scheduling,
     workspace_sessions,
     workspace_slots,
+    workspace_wakeup,
     worktrees,
 )
 from joongi_hub.catalog_preferences import safe_path
@@ -62,6 +68,7 @@ NAME = r"[a-z][a-z0-9-]{0,23}"
 ITEM = r"[0-9a-f]{20}"
 RUNTIME_ERRORS = (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError)
 DEFAULTS = {
+    **workspace_scheduling.OPTIONS,
     "cpu_millicores": 4000,
     "memory_mib": 4096,
     "disk_mib": 20480,
@@ -139,6 +146,11 @@ def get_policy(value):
     for key in ("parallel", "per_project"):
         integer(policy[key], 1, 16)
     integer(policy["queue_seconds"], 60, 86400)
+    integer(policy["aging_seconds"], 0, 86400)
+    if policy["scheduling"] not in ("fair", "protected"):
+        fail("대기 정책은 fair 또는 protected 중에서 선택하세요.")
+    if policy["shadow"] and not policy["observability"]:
+        fail("정책을 비교하려면 실측을 켜세요. 실행 순서는 바뀌지 않습니다.")
     integer(policy["gpu_slots"], 0, 1)
     integer(policy["gpu_max_busy_percent"], 0, 95)
     if any(
@@ -147,6 +159,8 @@ def get_policy(value):
             "pause_new",
             "auto_worker",
             "quick_slot",
+            "pressure_guard",
+            "shadow",
             "agent_sessions",
             "auto_modules",
             "observability",
@@ -570,27 +584,33 @@ def preset_revision(config, registration, binding=None):
 
 
 def descriptors(*, with_hub=True):
-    fields = [
+    job_id = "Send id only. Copy 20 lowercase hex digits (조사 제외). "
+    status_hint = (
+        job_id + "Returns immediately. Read state, note, schedule.next_check. "
+        "Only forecast gives a start range. "
+    )
+    wait_hint = (
+        "Check existing jobs with hub_workspace_status(id). Queued = accepted. Never resubmit."
+    )
+    fields: list[tuple[str, dict, list]] = [
         (
-            "Read workspace jobs by id and wait reasons. For active service URLs use only "
-            "hub_workspace_capacity. For approval receipts use hub_environment status.",
+            status_hint + "{} lists jobs. For active URLs use hub_workspace_capacity. "
+            "For approvals use hub_environment status.",
             {"id": {"type": "string"}},
             [],
         ),
         (
-            "Call hub_workspace_capacity FIRST, even after approval and for repeat use. "
-            "실행·재사용 권장 인수: preset, revision from capacity, request_id (new job ID). "
+            "Call hub_workspace_capacity FIRST, even after approval or for reuse. "
+            "실행·재사용 권장 인수: preset, revision from capacity, new request_id. "
             "All three required for steps, credentials, scripts and DB clients. "
-            "Run one preset. For steps send revision and request_id once for ALL services "
-            "and the final test. Full jobs need a reason. "
-            "Reuse job ID on retry. script only "
-            "for script_language presets, with no secrets. "
+            "Submit one preset once for ALL steps including the final test. "
+            "Full jobs need a reason. Reuse request_id on retry. "
+            "Use script only for script_language presets, without secrets. "
             "If credential_scope, call hub_environment(action=prepare,"
             "preset) once without bindings. "
-            "Wait up to 15s for assigned ports. "
-            "Only if limits_supported, limits can reduce preset CPU and RAM. "
+            "Wait up to 15s for ports. Reduce CPU and RAM via limits only if limits_supported. "
             "Check session_cleanup and keep_running. Never guess endpoints. "
-            "After submission use hub_workspace_status(id). Stop only on request.",
+            "Stop only on request. " + wait_hint,
             {
                 "preset": {"type": "string"},
                 "revision": {"type": "string", "pattern": "^[a-f0-9]{24}$"},
@@ -626,7 +646,9 @@ def descriptors(*, with_hub=True):
             ["preset"],
         ),
         (
-            "Cancel a job or stop a managed development environment. Persistent data is retained.",
+            "Only on request, cancel queued jobs or stop environments. "
+            + job_id
+            + "Persistent data is retained.",
             {"id": {"type": "string"}},
             ["id"],
         ),
@@ -634,8 +656,7 @@ def descriptors(*, with_hub=True):
     ]
     if not with_hub:
         fields[0] = (
-            "Follow a submitted job by ID. For active addresses, ports and CPU limits "
-            "start with hub_workspace_capacity.",
+            status_hint + "{} lists jobs. For ports and CPU limits use hub_workspace_capacity.",
             fields[0][1],
             [],
         )
@@ -645,8 +666,7 @@ def descriptors(*, with_hub=True):
         fields[1] = (
             "Start an approved project service or test. Check hub_workspace_capacity once "
             "for revision and budget. One submission includes all dependencies. For full jobs "
-            "give a reason. No credentials. Use script only for script_language. "
-            "Use hub_workspace_status with the returned job id.",
+            "give a reason. No credentials. Use script only for script_language. " + wait_hint,
             props,
             ["preset", "revision", "request_id"],
         )
@@ -714,7 +734,11 @@ class Workspace:
             db.execute("BEGIN IMMEDIATE")
             try:
                 with db:
+                    events = workspace_queue.watch(db)
                     yield db
+                    signal = workspace_queue.record(db, events)
+                    token = self.setting(db, "worker_wake") if signal else None
+                workspace_wakeup.notify(token)
             finally:
                 # A queued script can be cancelled without ever starting a worker.
                 if db.total_changes:
@@ -800,6 +824,15 @@ class Workspace:
 
     @staticmethod
     def save(db, key, value):
+        if key == "policy":
+            if value.get("scheduling") != "protected":
+                db.execute("DELETE FROM setting WHERE key='protected_job'")
+            if not value.get("observability"):
+                db.execute("DELETE FROM setting WHERE key='queue_worker'")
+                capacity = Workspace.setting(db, "capacity", {})
+                if "_memory_usage" in capacity:
+                    capacity.pop("_memory_usage")
+                    Workspace.save(db, "capacity", capacity)
         if key.startswith("lease:"):
             previous = Workspace.setting(db, key, {})
             expired = {h for h, t in previous.items() if t <= time.time() or h not in value}
@@ -1010,7 +1043,7 @@ class Workspace:
                 "ORDER BY finished IS NULL DESC, created DESC LIMIT 128",
                 scope,
             ).fetchall()
-        records = {}
+        records: dict = {}
         held = set()
         for row in [*presets, *jobs]:
             preset = json.loads(row["config"])
@@ -1071,8 +1104,7 @@ class Workspace:
         policy = get_policy(value)
         with self.db() as db:
             self.save(db, "policy", policy)
-        if policy["auto_worker"]:
-            self.wake()
+        self.wake()
         return self.status()
 
     @staticmethod
@@ -1089,7 +1121,7 @@ class Workspace:
         return row["state"] == "queued" and row["created"] < stamp - policy["queue_seconds"]
 
     @staticmethod
-    def public(db, row, details=False):
+    def public(db, row, details=False, *, context=None):
         item = {
             key: row[key]
             for key in ("id", "name", "state", "note", "created", "started", "finished")
@@ -1191,17 +1223,46 @@ class Workspace:
                 }
         if "steps" in config:
             item["steps"] = config["steps"]
+            if item.get("failed_step"):
+                item["step_evidence"] = (
+                    "확인된 것은 실패 단계뿐입니다. 다른 단계의 성공·완료 여부는 알 수 없습니다."
+                )
         if config.get("_quick_slot"):
             item["quick_slot"] = True
-        if hint := workspace_slots.guidance(item["note"], grouped="steps" in config):
-            item["guidance"] = hint
         if row["state"] == "queued":
+            policy = Workspace.setting(db, "policy", DEFAULTS)
+            if context is None:
+                context = schedule_context(db, policy, predict=False)
+            if not replaced:
+                item["note"] = workspace_scheduling.current_reason(
+                    item["note"], policy, context.get("capacity") or {}
+                )
+            if (
+                uses_project_disk(config)
+                and (context.get("available") or {}).get("disk_mib") is not None
+            ):
+                available = context["available"].copy()
+                available["disk_mib"] = (
+                    None if replaced else visible_project_disk(db, row, policy, context)
+                )
+                context = {**context, "available": available}
+            item["schedule"] = workspace_queue.live(db, row, policy, item["note"], context)
+            if not replaced and config.get("adaptive") and policy.get("observability"):
+                planned = admission_preset(db, row, config)
+                if planned.get("_limits"):
+                    item["schedule"]["adaptive_allocation"] = resources(effective(planned))
             item["queued_before"] = db.execute(
                 "SELECT count(*) FROM jobs WHERE state='queued' AND profile=? AND root=? "
                 "AND (created,id)<(?,?)",
                 (row["profile"], row["root"], row["created"], row["id"]),
             ).fetchone()[0]
+        if hint := workspace_slots.guidance(item["note"], grouped="steps" in config):
+            item["guidance"] = hint
         if details:
+            if Workspace.setting(db, "policy", {}).get("observability"):
+                observed = Workspace.setting(db, "queue:" + row["id"])
+                if observed and "sleep" in observed:
+                    item["timeline"] = workspace_queue.timeline(observed)
             item["log"] = None if replaced else row["log"]
         return item
 
@@ -1215,7 +1276,11 @@ class Workspace:
         with self.db(write=False) as db:
             if identity is not None:
                 row = self.find(db, project, identity)
-                result = self.public(db, row, True)
+                context = None
+                if row["state"] == "queued":
+                    policy = self.setting(db, "policy", DEFAULTS)
+                    context = schedule_context(db, policy)
+                result = self.public(db, row, True, context=context)
                 result["session_cleanup"] = row["finished"] is None and bool(
                     self.setting(db, "agent:" + row["id"])
                 )
@@ -1298,27 +1363,19 @@ class Workspace:
                 + condition
                 + " ORDER BY finished IS NULL DESC, created DESC, id LIMIT 120",
                 scope,
-            )
+            ).fetchall()
             policy = self.setting(db, "policy", DEFAULTS)
-            sample = self.setting(db, "capacity")
-            if sample and time.time() - sample["sampled_at"] > 45:
-                sample = {
-                    "sampled_at": sample["sampled_at"],
-                    "error": "worker_sample_stale",
-                    "gpu": "unknown",
-                }
-            if sample and not sample.get("error"):
-                reservations = [
-                    resources(effective(json.loads(row["config"])))
-                    for row in db.execute(
-                        "SELECT config FROM jobs WHERE started IS NOT NULL AND finished IS NULL"
-                    )
-                ]
-                sample["available"] = {
-                    key: headroom(policy, sample, reservations, key) for key in KEYS
-                }
+            context = schedule_context(
+                db, policy, predict=any(j["state"] == "queued" for j in jobs)
+            )
+            sample = context["capacity"]
+            stats = None
+            if policy.get("observability"):
+                with suppress(sqlite3.Error, ValueError, KeyError, TypeError):
+                    stats = workspace_queue.statistics(db, workspace_queue.past(db, project))
             return {
                 "enabled": bool(choices),
+                **({"queue_stats": stats} if stats else {}),
                 "input_cleanup_pending": self.setting(db, "input_cleanup_pending", False),
                 **(
                     {
@@ -1344,7 +1401,7 @@ class Workspace:
                 **({"requires_hub": blocked} if blocked else {}),
                 "policy": {
                     key: value
-                    for key, value in policy.items()
+                    for key, value in {**workspace_scheduling.OPTIONS, **policy}.items()
                     if key not in {"storage_paths", "windows_drives", "maintenance"}
                 },
                 "capacity": sample,
@@ -1352,7 +1409,7 @@ class Workspace:
                 "maintenance": self.setting(db, "maintenance"),
                 "jobs": [
                     {
-                        **self.public(db, row),
+                        **self.public(db, row, context=context),
                         "session_cleanup": bool(holders) and row["finished"] is None,
                         "session_count": len(holders) if row["finished"] is None else 0,
                     }
@@ -1642,19 +1699,32 @@ class Workspace:
                 if amount > policy[key]
             ]
             if exceeded:
-                fail(
-                    "이 구성의 최소 요구량이 호스트에서 설정한 상한을 넘습니다. "
+                hint = workspace_scheduling.adjustment(config, policy)
+                raise RpcError(
+                    -32602,
+                    "이 구성의 요구량이 호스트에서 설정한 상한을 넘습니다. "
                     + ", ".join(exceeded)
-                    + ". 구성별 요구량을 줄이거나 소유자가 상한을 조정하세요."
+                    + ". "
+                    + hint["guidance"],
+                    hint,
                 )
             if db.execute("SELECT count(*) FROM jobs WHERE finished IS NULL").fetchone()[0] >= 96:
                 fail("대기열이 가득 찼습니다.")
             identity = uuid.uuid4().hex[:20]
             if ref and actor is not None:
                 with vault.lock:
+                    state = vault.state()
                     grant = workspace_access.permission(
-                        vault, vault.state(), preset, actor, ref[0], proof, job=identity
+                        vault, state, preset, actor, ref[0], proof, job=identity
                     )
+                    if grant and policy.get("observability"):
+                        terms = state["execution_grants"][grant]
+                        if terms["jobs"] == [identity] and "approval_seconds" in terms:
+                            self.save(
+                                db,
+                                "queue:" + identity,
+                                {"approval_seconds": terms["approval_seconds"]},
+                            )
                 if not grant:
                     return {
                         "status": "approval_required",
@@ -1853,6 +1923,7 @@ class Workspace:
 
     def wake(self):
         with self.db() as db:
+            workspace_wakeup.notify(self.setting(db, "worker_wake"))
             if not db.execute("SELECT 1 FROM jobs WHERE finished IS NULL LIMIT 1").fetchone():
                 return
             if not self.setting(db, "policy", DEFAULTS)["auto_worker"]:
@@ -1861,7 +1932,7 @@ class Workspace:
             if now - self.setting(db, "worker_seen", 0) < 90:
                 return
             try:
-                subprocess.Popen(
+                child = subprocess.Popen(
                     [
                         sys.executable,
                         "-B",
@@ -1882,6 +1953,9 @@ class Workspace:
             except OSError:
                 return
             self.save(db, "worker_seen", now)
+            # A failed waiter must not roll back a successful launch or invite another submission.
+            with suppress(RuntimeError):
+                threading.Thread(target=child.wait, daemon=True, name="hub-worker-wait").start()
 
 
 def endpoint(unit, port, shared):
@@ -2013,6 +2087,17 @@ def history(db, spec, config):
     return result
 
 
+def admission_preset(db, row, preset):
+    """Use the same measured limits for queue display, comparison and reservation."""
+    if preset.get("adaptive") and "_limits" not in preset:
+        suggestion = history(db, row, preset)["recommended"]
+        if suggestion:
+            req = next(iter(preset["components"].values())).get("requests", {})
+            limits = {k: max(v, req.get(k, 0)) for k, v in suggestion.items()}
+            return {**preset, "_limits": limits}
+    return preset
+
+
 def entry(row):
     prefix = hashlib.sha256(f"{row['profile']}:{row['root']}:{row['name']}".encode()).hexdigest()[
         :20
@@ -2024,17 +2109,102 @@ def entry(row):
     }
 
 
-def headroom(policy, sample, reservations, key):
-    reserves = {
-        "cpu_millicores": "cpu_reserve",
-        "memory_mib": "memory_reserve",
-        "disk_mib": "disk_reserve",
-    }
-    available = sample.get(key)
-    if available is None:
-        return None
-    reserved = sum(resource[key] for resource in reservations)
-    return max(0, min(policy[key], available - policy[reserves[key]]) - reserved)
+def headroom(policy, sample, reservations, key, active=()):
+    return workspace_pressure.headroom(policy, sample, reservations, key, active)
+
+
+def capacity_left(policy, sample, totals, active):
+    left = {key: headroom(policy, sample, totals, key, active) for key in KEYS}
+    gpu = sample.get("gpu")
+    left["gpu_slots"] = (
+        max(0, policy["gpu_slots"] - sum(t["gpu_slots"] for t in totals))
+        if type(gpu) in (int, float) and 0 <= gpu <= policy["gpu_max_busy_percent"]
+        else 0
+    )
+    return left
+
+
+def schedule_context(db, policy, *, predict=True):
+    sample = Workspace.setting(db, "capacity")
+    previous = workspace_scheduling.held(db)
+    view = {"capacity": None, "protected_job": previous.get("id")}
+    if predict and policy.get("shadow"):
+        heartbeat = Workspace.setting(db, "worker_seen", 0)
+        if not heartbeat or not 0 <= time.time() - heartbeat <= 45:
+            view["worker_inactive"] = True
+    if not sample:
+        return view
+    now = time.time()
+    capacity = {k: v for k, v in sample.items() if not k.startswith("_")}
+    if not 0 <= now - sample["sampled_at"] <= 45:
+        capacity = {
+            "sampled_at": sample["sampled_at"],
+            "error": "worker_sample_stale",
+            "gpu": "unknown",
+        }
+    if not policy.get("pressure_guard"):
+        capacity.pop("pressure_reason", None)
+        capacity.pop("pressure", None)
+    view["capacity"] = capacity
+    if capacity.get("error"):
+        return view
+    rows = db.execute(
+        "SELECT id,profile,root,name,created,started,finished,config,state,note,target "
+        "FROM jobs WHERE finished IS NULL ORDER BY created,id"
+    ).fetchall()
+    active = [r for r in rows if r["state"] in RESERVED]
+    totals = [resources(effective(json.loads(r["config"]))) for r in active]
+    left = capacity_left(policy, sample, totals, active)
+    capacity["available"] = {key: left[key] for key in KEYS}
+    visible = left.copy()
+    if type(sample.get("gpu")) not in (int, float):
+        visible["gpu_slots"] = None
+    view["available"] = visible
+    if (
+        not predict
+        or view.get("worker_inactive")
+        or not policy.get("observability")
+        or not policy.get("shadow")
+        or policy["pause_new"]
+        or capacity.get("pressure_reason")
+        or workspace_scheduling.released_since(db, previous, sample["sampled_at"])
+        or len(rows) > workspace_forecast.MAX_JOBS
+        or not any(row["state"] == "queued" for row in rows)
+    ):
+        return view
+    # A comparison may time out. It must never update queue order, limits or job state.
+    deadline = time.monotonic() + workspace_forecast.TIME_BUDGET
+    records = []
+    for row in rows:
+        if time.monotonic() > deadline:
+            return view
+        if row["state"] == "running" and Workspace.public(db, row)["note"]:
+            return view
+        timing = Workspace.setting(db, "queue:" + row["id"], {})
+        item = dict(row)
+        if row["state"] == "queued":
+            item["config"] = admission_preset(db, row, json.loads(row["config"]))
+        item.update(
+            protected=row["id"] == previous.get("id"),
+            draining=previous.get("draining") if row["id"] == previous.get("id") else None,
+            overtakes=timing.get("overtakes", 0),
+            retry_at=Workspace.setting(db, "retry:" + row["id"], 0),
+        )
+        if row["started"] is not None and "start_sleep" in timing:
+            item["elapsed_seconds"] = workspace_queue.interval(
+                row["started"], now, timing["start_sleep"], workspace_queue.asleep()
+            )[0]
+        records.append(item)
+    with suppress(sqlite3.Error, ValueError, KeyError, TypeError, TimeoutError):
+        view["predictions"] = workspace_forecast.observe(
+            policy,
+            left,
+            records,
+            workspace_queue.past(db, deadline=deadline),
+            now=now,
+            deadline=deadline,
+        )
+    return view
 
 
 def project_disk_available(root, active, totals, reserve):
@@ -2050,7 +2220,54 @@ def project_disk_available(root, active, totals, reserve):
     return available
 
 
-def candidate(db, policy, sample, projects, *, defer_fixed=False):
+def uses_project_disk(preset):
+    return any(unit.get("data_scope") == "project" for unit in preset["components"].values())
+
+
+def visible_project_disk(db, row, policy, context):
+    """Resolve a queued volume's own filesystem, once per visible project and response."""
+    root = row["root"]
+    cached = context.setdefault("project_disks", {})
+    if root not in cached:
+        active = db.execute(
+            "SELECT root,config FROM jobs WHERE state IN ('starting','running','cleaning')"
+        ).fetchall()
+        allocations = [resources(effective(json.loads(r["config"]))) for r in active]
+        try:
+            spare = project_disk_available(root, active, allocations, policy["disk_reserve"])
+            cached[root] = max(0, min(context["available"]["disk_mib"], spare))
+        except OSError:
+            cached[root] = None
+    return cached[root]
+
+
+def protect_project_disk(guard, root):
+    """A host-wide budget can be larger than the filesystem containing this volume."""
+    if not guard or not uses_project_disk(guard.preset):
+        return None
+    try:
+        device = Path(root).stat().st_dev
+        remaining = project_disk_available(
+            root,
+            guard.residents,
+            [resources(p) for p in guard.configs],
+            guard.policy["disk_reserve"],
+        )
+        return device, max(0, remaining - guard.needs["disk_mib"])
+    except OSError:
+        return None, 0
+
+
+def fits_project_disk(hold, root, needs):
+    if hold is None or needs["disk_mib"] <= hold[1]:
+        return True
+    try:
+        return hold[0] is not None and Path(root).stat().st_dev != hold[0]
+    except OSError:
+        return False
+
+
+def candidate(db, policy, sample, projects, *, defer_fixed=False, inspect_only=False):
     rows = db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY created,id").fetchall()
     active = db.execute(
         "SELECT * FROM jobs WHERE state IN ('starting','running','cleaning')"
@@ -2065,6 +2282,11 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
     }
     active_ports.update(
         port for preset in active_presets for port in preset.get("_ports", {}).values()
+    )
+    pending_fixed = any(
+        row["state"] == "starting" and isinstance(unit.get("host_port"), int)
+        for row, preset in zip(active, active_presets, strict=True)
+        for unit in preset["components"].values()
     )
     unknown_ports = any(
         u.get("host_port") == "auto"
@@ -2082,16 +2304,16 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
     }
     now = time.time()
 
-    def priority(row):
-        # Give fresh work a turn, then rotate deferred launches by the oldest retry.
-        # Overdue retries leave the lower tier even under continuous arrivals.
-        last = retries.get(row["id"], 0)
-        if last:
-            return (2 if last > now - 30 else 0, last, row["created"])
-        return (1, sum(a["profile"] == row["profile"] for a in active), row["created"])
+    progress = workspace_queue.queue_state(db)
+    previous = workspace_scheduling.held(db)
+    left = capacity_left(policy, sample, totals, active)
+    guard = None
+    disk_hold = None
 
-    rows.sort(key=priority)
-    for row in rows:
+    def healthy(service):
+        return not Workspace.public(db, service)["note"]
+
+    for row in workspace_scheduling.priority(rows, active, policy, retries, progress, now):
         approved = db.execute(
             "SELECT config FROM presets WHERE profile=? AND root=? AND name=?",
             (row["profile"], row["root"], row["name"]),
@@ -2114,16 +2336,20 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
                 (time.time(), row["id"]),
             )
             continue
+        if Workspace.queue_expired(row, policy, now):
+            db.execute(
+                "UPDATE jobs SET state='failed',note='queue_expired',finished=? WHERE id=?",
+                (now, row["id"]),
+            )
+            continue
         if retries.get(row["id"], 0) > now:
             continue
-        if preset.get("adaptive"):
-            suggestion = history(db, row, preset)["recommended"]
-            if suggestion:
-                req = next(iter(preset["components"].values())).get("requests", {})
-                preset["_limits"] = {k: max(v, req.get(k, 0)) for k, v in suggestion.items()}
+        preset = admission_preset(db, row, preset)
         needs = resources(effective(copy.deepcopy(preset)))
         reason = "paused_by_owner" if policy["pause_new"] else sample.get("error")
-        if not reason and time.time() - sample["sampled_at"] > 45:
+        if not reason and policy.get("pressure_guard"):
+            reason = sample.get("pressure_reason")
+        if not reason and not 0 <= time.time() - sample["sampled_at"] <= 45:
             reason = "worker_sample_stale"
         slot = workspace_slots.choose(
             policy,
@@ -2132,9 +2358,9 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
             needs,
             active,
             active_presets,
-            healthy=lambda service: not Workspace.public(db, service)["note"],
+            healthy=healthy,
         )
-        if not reason and not slot:
+        if not reason and not slot and policy.get("scheduling") != "protected":
             reason = "concurrency_limit"
         if not reason and any(
             isinstance(u.get("host_port"), int) for u in preset["components"].values()
@@ -2144,6 +2370,12 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
                 return None
             if unknown_ports:
                 reason = "host_port_reserved"
+        if (
+            not reason
+            and pending_fixed
+            and any(u.get("host_port") == "auto" for u in preset["components"].values())
+        ):
+            reason = "host_port_reserved"
         if not reason and any(
             unit.get("host_port") in active_ports for unit in preset["components"].values()
         ):
@@ -2155,6 +2387,8 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
             if "hostname" in unit
         ):
             reason = "host_port_reserved"
+        if not reason and not slot:
+            reason = "concurrency_limit"
         if not reason and needs["gpu_slots"]:
             if sample.get("gpu") == "unknown" or sample.get("gpu") is None:
                 reason = "gpu_capacity_unknown"
@@ -2165,16 +2399,14 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
                 reason = "gpu_budget"
         if not reason:
             for key in KEYS:
-                available = headroom(policy, sample, totals, key)
+                available = left[key]
                 if available is None:
                     reason = "capacity_unknown"
                     break
                 if needs[key] > available:
                     reason = key + "_budget"
                     break
-        if not reason and any(
-            unit.get("data_scope") == "project" for unit in preset["components"].values()
-        ):
+        if not reason and uses_project_disk(preset):
             try:
                 available = project_disk_available(
                     row["root"], active, totals, policy["disk_reserve"]
@@ -2183,10 +2415,72 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
                     reason = "project_disk_budget"
             except OSError:
                 reason = "project_disk_unknown"
-        if reason:
-            db.execute("UPDATE jobs SET note=? WHERE id=?", (reason, row["id"]))
-            continue
+        # Filesystem and slot checks may outlive the ten-second memory evidence.
+        if not reason and sample.get("_memory_usage"):
+            left["memory_mib"] = headroom(policy, sample, totals, "memory_mib", active)
+            if left["memory_mib"] is None or needs["memory_mib"] > left["memory_mib"]:
+                reason = "memory_mib_budget"
+        if (
+            reason
+            and not guard
+            and row["id"] not in retries
+            and workspace_scheduling.aged(
+                policy, now - row["created"], progress.get(row["id"], {}).get("overtakes", 0)
+            )
+            and (
+                not needs["gpu_slots"]
+                or (
+                    type(sample.get("gpu")) in (float, int)
+                    and sample["gpu"] <= policy["gpu_max_busy_percent"]
+                )
+            )
+        ):
+            guard = workspace_scheduling.protect(
+                row,
+                preset,
+                needs,
+                reason,
+                policy,
+                previous,
+                active,
+                active_presets,
+                totals,
+                left,
+                healthy,
+            )
+            disk_hold = protect_project_disk(guard, row["root"])
+        if (
+            row["id"] == previous.get("id")
+            and not guard
+            and reason in {"memory_mib_budget", "cpu_millicores_budget", "disk_mib_budget"}
+            and workspace_scheduling.released_since(db, previous, sample["sampled_at"])
+        ):
+            # Preserve priority until the worker has sampled the freed host resources.
+            db.execute("UPDATE jobs SET note='awaiting_worker' WHERE id=?", (row["id"],))
+            return None
+        if (
+            not reason
+            and guard
+            and (
+                not guard.fits(row, preset, needs, slot)
+                or not fits_project_disk(disk_hold, row["root"], needs)
+            )
+        ):
+            reason = "waiting_for_protected_job"
+        # If the final backfill check outlasts the evidence, reassess from the head.
+        if not reason and guard and sample.get("_memory_usage"):
+            if headroom(policy, sample, totals, "memory_mib", active) != left["memory_mib"]:
+                workspace_scheduling.remember(db, previous, guard)
+                return None
         start = time.time()
+        if not reason and not 0 <= start - sample["sampled_at"] <= 45:
+            reason = "worker_sample_stale"
+        if not reason and inspect_only:
+            reason = "awaiting_dispatch"
+        if reason:
+            if reason != row["note"]:
+                db.execute("UPDATE jobs SET note=? WHERE id=?", (reason, row["id"]))
+            continue
         if Workspace.queue_expired(row, policy, start):
             db.execute(
                 "UPDATE jobs SET state='failed',note='queue_expired',finished=? WHERE id=?",
@@ -2197,11 +2491,15 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False):
             "UPDATE jobs SET state='starting', started=?, note='launching' WHERE id=?",
             (start, row["id"]),
         )
+        workspace_scheduling.remember(db, previous, guard)
+        if row["id"] not in retries:
+            workspace_queue.overtake(db, rows, row, progress)
         if slot == "quick":
             preset["_quick_slot"] = True
         if "_limits" in preset or slot == "quick":
             db.execute("UPDATE jobs SET config=? WHERE id=?", (json.dumps(preset), row["id"]))
         return entry(db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone())
+    workspace_scheduling.remember(db, previous, guard)
     return None
 
 
@@ -2237,6 +2535,9 @@ def before_step(workspace, job, name):
 
 
 def record_cluster_progress(workspace, db, job):
+    if job.get("observed_oom") and workspace.setting(db, "policy", {}).get("observability"):
+        key = "queue:" + job["id"]
+        workspace.save(db, key, {**workspace.setting(db, key, {}), "oom": True})
     if "step_hint" not in job:
         return
     if job.get("exit_record"):
@@ -2310,6 +2611,7 @@ def reconcile(workspace, runtime, row):
                 )
                 target = db.execute("SELECT target FROM jobs WHERE id=?", (identity,)).fetchone()[0]
         with workspace.db(write=False) as db:
+            job["measure_outcome"] = workspace.setting(db, "policy", {}).get("observability", False)
             job["resource_ids"] = workspace.setting(db, "kuids:" + identity, {})
             if config["backend"] == "k3s":
                 job["claim_ids"] = workspace.setting(db, "claim:" + identity, {})
@@ -2505,14 +2807,27 @@ def prune_history(db):
         "'lease:%' OR key LIKE 'agent:%' OR key LIKE 'check:%' "
         "OR key LIKE 'owner:%' OR key LIKE 'start:%' OR key LIKE 'claim:%' OR key LIKE 'kuids:%' "
         "OR key LIKE 'retry:%' OR key LIKE 'clean:%' OR key LIKE 'cause:%' OR key LIKE 'phase:%' "
-        "OR key LIKE 'ended:%' OR key LIKE 'stage:%') "
+        "OR key LIKE 'ended:%' OR key LIKE 'stage:%' OR key LIKE 'queue:%') "
         "AND substr(key,7) NOT IN (SELECT id FROM jobs)"
     )
 
 
+def admission_sample(workspace, db, sample, policy):
+    """Publish the same sample used for admission, including a standalone reservation."""
+    prior = workspace.setting(db, "capacity", {})
+    if sample["sampled_at"] < prior.get("sampled_at", 0) <= time.time():
+        sample = prior
+    if "_memory_usage" in sample and not policy.get("observability"):
+        sample = sample.copy()
+        sample.pop("_memory_usage")
+    if prior != sample:
+        workspace.save(db, "capacity", sample)
+    return sample
+
+
 def tick(workspace, runtime, sample):
     with workspace.db() as db:
-        workspace.save(db, "capacity", sample)
+        sample = admission_sample(workspace, db, sample, workspace.setting(db, "policy", DEFAULTS))
         db.execute(
             "UPDATE jobs SET state='failed',note='queue_expired',finished=? "
             "WHERE state='queued' AND created<?",
@@ -2589,12 +2904,26 @@ def tick(workspace, runtime, sample):
                 running.append(launches.submit(launch, workspace, runtime, job))
         for start in running:
             start.result()
+    if len(running) == 2:
+        with workspace.db() as db:
+            if not db.execute("SELECT 1 FROM jobs WHERE state='queued' LIMIT 1").fetchone():
+                return False
+            policy = workspace.setting(db, "policy", DEFAULTS)
+            sample = admission_sample(workspace, db, sample, policy)
+            candidate(db, policy, sample, projects, inspect_only=True)
+            return bool(
+                db.execute(
+                    "SELECT 1 FROM jobs WHERE state='queued' AND note='awaiting_dispatch' LIMIT 1"
+                ).fetchone()
+            )
+    return False
 
 
 def reserve_launches(workspace, sample, projects, limit, *, defer_fixed=False):
     ready = []
     with workspace.db() as db:
         policy = workspace.setting(db, "policy", DEFAULTS)
+        sample = admission_sample(workspace, db, sample, policy)
         for _ in range(limit):
             job = candidate(db, policy, sample, projects, defer_fixed=defer_fixed)
             if not job:
@@ -2829,7 +3158,15 @@ def worker(workspace, once=False, idle_exit=False):
 
 
 def _run_worker(workspace, runtime, once, idle_exit):
+    with workspace_wakeup.listener(workspace, once) as pause:
+        _dispatch(workspace, runtime, once, idle_exit, pause)
+
+
+def _dispatch(workspace, runtime, once, idle_exit, pause):
+    cached = None
+    sampled_policy = None
     while True:
+        cpu_start = time.process_time()
         with workspace.db() as db:
             policy = workspace.setting(db, "policy", DEFAULTS)
             has_jobs = bool(
@@ -2842,22 +3179,45 @@ def _run_worker(workspace, runtime, once, idle_exit):
             if idle_exit and not has_jobs and not maintenance:
                 workspace.save(db, "worker_seen", 0)
                 return
+            if cached and workspace_scheduling.released_since(
+                db, workspace_scheduling.held(db), cached["sampled_at"]
+            ):
+                cached = None
             workspace.save(db, "worker_seen", 0 if once else time.time())
         if has_jobs or once:
             try:
-                sample = host_sample(workspace.directory, policy)
+                if (
+                    cached
+                    and policy == sampled_policy
+                    and 0 <= time.time() - cached["sampled_at"] < 5
+                ):
+                    sample = cached
+                else:
+                    sample = workspace_pressure.observe(workspace, policy, host_sample)
+                    cached = sample
+                    sampled_policy = policy
             except RUNTIME_ERRORS:
                 sample = {
                     "sampled_at": time.time(),
                     "error": "capacity_unknown",
                     "gpu": "unknown",
                 }
-            tick(workspace, runtime, sample)
+            follow_up = tick(workspace, runtime, sample)
+            if policy.get("observability"):
+                with workspace.db() as db:
+                    if workspace.setting(db, "policy", {}).get("observability"):
+                        workspace.save(
+                            db,
+                            "queue_worker",
+                            {"worker_cpu_ms": round((time.process_time() - cpu_start) * 1000, 2)},
+                        )
+        else:
+            follow_up = False
         if maintenance:
             maintain(workspace, runtime, policy["maintenance"])
         if once:
             return
-        time.sleep(5 if has_jobs else 10)
+        pause(0.1 if follow_up else (5 if has_jobs else 10))
 
 
 def maintain(workspace, runtime, configuration):

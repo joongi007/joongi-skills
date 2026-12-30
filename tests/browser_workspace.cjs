@@ -7,6 +7,7 @@ const { mkdtempSync, rmSync, writeFileSync } = require('node:fs');
 const { tmpdir } = require('node:os');
 const { join, resolve } = require('node:path');
 const { chromium } = require('playwright');
+const scheduling = require('./browser_scheduling.cjs');
 
 const directory = mkdtempSync(join(tmpdir(), 'joongi-workspace-panel-'));
 const child = spawn(
@@ -416,6 +417,7 @@ async function main() {
   const settings = page.getByText('설정과 제안', { exact: true });
   await settings.click();
   await page.getByLabel('구성 이름').fill('example');
+  assert.equal(await page.getByLabel('대기 작업 실행 순서').count(), 0);
   await settings.click();
   await settings.click();
   assert.equal(await page.getByLabel('구성 이름').inputValue(), 'example');
@@ -551,6 +553,7 @@ async function main() {
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   await page.setViewportSize({ width: 1336, height: 1000 });
   const queued = (await mcp('hub_workspace_status', {})).jobs[0];
+  await scheduling.queueView(page, queued);
   const denied = await mcp('hub_workspace_stop', { id: queued.id });
   assert(denied.code < 0, "An MCP session cannot stop the owner's job");
   await jobs.getByRole('button', { name: '작업 취소' }).click();
@@ -579,6 +582,8 @@ async function main() {
   );
   await page.getByLabel('작업 범위').selectOption('global');
   await settings.click();
+  await page.getByLabel('실행 순서 비교', { exact: true }).waitFor();
+  assert(await page.getByLabel('실행 순서 비교', { exact: true }).isDisabled());
   await page.getByLabel('세션 자동 회수', { exact: true }).check();
   assert.equal(
     JSON.parse(await page.getByLabel('설정 JSON', { exact: true }).inputValue()).policy.auto_worker,
@@ -625,6 +630,7 @@ async function main() {
     throw e;
   });
   assert.equal((await mcp('hub_workspace_capacity', {})).modules.observability.enabled, true);
+  await scheduling.policyEditor(page, mcp);
   await page.getByText('실측 통계와 공용 서비스', { exact: true }).click();
   await page.getByText('자원 실측 · 켜짐', { exact: true }).waitFor();
   if (process.env.JOONGI_MONITOR_CAPTURE)

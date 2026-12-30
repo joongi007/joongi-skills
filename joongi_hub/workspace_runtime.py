@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timezone
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlsplit
 
 from joongi_hub import (
@@ -24,6 +25,7 @@ from joongi_hub import (
     kube_volumes,
     workspace_databases,
     workspace_inputs,
+    workspace_metrics,
 )
 from joongi_hub._vendor import yaml
 from joongi_hub.workspace_volumes import checked_directory, require_ignored, volume_path
@@ -62,6 +64,8 @@ def run(args, payload=None, timeout=20, limit=256 * 1024):
             deadline = time.monotonic() + timeout
             data = bytearray()
             try:
+                if started.stdout is None:
+                    raise ValueError("런타임 응답을 읽을 수 없습니다.")
                 waiting.register(started.stdout, selectors.EVENT_READ)
                 while True:
                     remaining = deadline - time.monotonic()
@@ -268,17 +272,12 @@ def cleanup_config(runtime, entry):
     return candidate
 
 
-def host_sample(directory, policy):
+def host_sample(directory, policy, *, memory_bindings=None):
     disks = [directory, *map(Path, policy["storage_paths"])]
     linux_disk = min(shutil.disk_usage(path).free // MIB for path in disks)
     wsl = "microsoft" in os.uname().release.lower() if hasattr(os, "uname") else False
-    memory = None
-    gpu = "unknown"
-    if Path("/proc/meminfo").is_file():
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            if line.startswith("MemAvailable:"):
-                memory = int(line.split()[1]) // 1024
-                break
+    extra: dict[str, Any] = {}
+    gpu: str | int = "unknown"
     cpu = max(
         0,
         round(
@@ -299,7 +298,7 @@ def host_sample(directory, policy):
                         "-Command",
                         "$os=Get-CimInstance Win32_OperatingSystem;"
                         "$p=Get-CimInstance Win32_Processor;"
-                        "@{memory_mib=[int]($os.FreePhysicalMemory/1024);"
+                        "@{memory_mib=[long][Math]::Floor($os.FreePhysicalMemory/1024);"
                         "cpu_millicores=[int](($p|ForEach-Object{"
                         "$_.NumberOfLogicalProcessors*(100-$_.LoadPercentage)*10"
                         "}|Measure-Object -Sum).Sum);"
@@ -312,9 +311,9 @@ def host_sample(directory, policy):
             )
             volumes = {d["id"]: d["free_mib"] for d in windows["disks"]}
             linux_disk = min(linux_disk, *(volumes[d] for d in policy["windows_drives"]))
-            memory = (
-                min(memory, windows["memory_mib"]) if memory is not None else windows["memory_mib"]
-            )
+            if type(windows["memory_mib"]) is not int or windows["memory_mib"] < 0:
+                raise ValueError("Windows 메모리 상태를 확인할 수 없습니다.")
+            extra["memory_windows_mib"] = windows["memory_mib"]
             cpu = min(cpu, windows["cpu_millicores"])
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             return {
@@ -342,13 +341,29 @@ def host_sample(directory, policy):
                 gpu = max(0, min(100, int(float(busy))))
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
+    measured, memory, usage = workspace_metrics.host_memory(
+        memory_bindings if policy.get("observability") else None
+    )
+    if wsl:
+        extra["memory_linux_mib"] = memory
+        if memory is not None:
+            memory = min(memory, extra["memory_windows_mib"])
     elif memory is None and hasattr(os, "sysconf"):
         try:
             memory = os.sysconf("SC_AVPHYS_PAGES") * os.sysconf("SC_PAGE_SIZE") // MIB
         except (OSError, ValueError):
             pass
+    if usage:
+        extra["_memory_usage"] = {
+            "sampled_at": measured,
+            "scope": "wsl" if wsl else "linux",
+            "linux_mib": extra.get("memory_linux_mib", memory),
+            "windows_mib": extra.get("memory_windows_mib"),
+            "jobs": usage,
+        }
     return {
-        "sampled_at": time.time(),
+        **extra,
+        "sampled_at": measured,
         "cpu_millicores": cpu,
         "memory_mib": memory,
         "disk_mib": linux_disk,
@@ -490,7 +505,7 @@ def kubernetes_model(entry, secrets=None):
             },
             "volumeMounts": [{"name": "scratch", "mountPath": "/tmp"}],
         }
-        pod = {
+        pod: dict[str, Any] = {
             "serviceAccountName": "jh-workload",
             "terminationGracePeriodSeconds": 5,
             "automountServiceAccountToken": False,
@@ -914,10 +929,25 @@ class Runtime:
         ]
 
     @staticmethod
+    def observe_oom(entry, pods):
+        for pod in pods:
+            status = pod.get("status") or {}
+            for key in ("initContainerStatuses", "containerStatuses"):
+                for unit in status.get(key) or ():
+                    if unit.get("name") not in entry["preset"]["components"]:
+                        continue
+                    for state in ("state", "lastState"):
+                        end = (unit.get(state) or {}).get("terminated") or {}
+                        if end.get("reason") == "OOMKilled":
+                            entry["observed_oom"] = True
+                            return
+
+    @staticmethod
     def step_status(entry, pods):
         if len(pods) != 1:
             entry["waiting"] = "waiting_for_pod"
             return None
+        Runtime.observe_oom(entry, pods)
         status = pods[0].get("status", {})
         if status.get("reason") == "Evicted":
             entry["failure"] = "pod_evicted"
@@ -1038,6 +1068,18 @@ class Runtime:
             "lastTransitionTime"
         )
         if not entry["preset"].get("steps"):
+            if not success and entry.get("measure_outcome"):
+                try:
+                    self.observe_oom(entry, self.job_pods(entry, job))
+                except (
+                    OSError,
+                    KeyError,
+                    ValueError,
+                    TypeError,
+                    AttributeError,
+                    subprocess.SubprocessError,
+                ):
+                    pass
             return "succeeded" if success else "failed"
         # The Job controller can record completion after the check container exited.
         try:

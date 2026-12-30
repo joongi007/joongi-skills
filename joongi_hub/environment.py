@@ -757,6 +757,7 @@ class Environments:
                     "project": execution.binding(self.hub),
                     "owner": owner,
                     "epoch": state.get("env_epoch", 0),
+                    "review_started": time.monotonic(),
                     "deadline": time.monotonic() + 600,
                     "receipt": receipt,
                     "bindings": dict(suggested),

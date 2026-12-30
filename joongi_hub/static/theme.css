@@ -1785,6 +1785,9 @@ html:has(#notice.error:not([hidden])) {
   color: var(--muted);
   line-height: 1.65;
 }
+.job-limit {
+  max-width: none;
+}
 .job-steps,
 .job-meter,
 .job-reclaimed {
@@ -1796,6 +1799,97 @@ html:has(#notice.error:not([hidden])) {
 .job-reason {
   font-weight: 550;
   line-height: 1.6;
+}
+.job-queue,
+.queue-reset,
+.job-timeline li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+}
+.job-timeline ol {
+  padding: 0;
+  margin-bottom: 0;
+}
+.job-timeline li {
+  padding-block: var(--space-1);
+  border-bottom: 1px solid var(--border-soft);
+}
+.job-timeline time {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.job-queue strong,
+.connection .job-check {
+  color: var(--fg);
+}
+.job-queue,
+.queue-info,
+.queue-stats {
+  font-variant-numeric: tabular-nums;
+  font-size: 0.9rem;
+}
+.queue-info,
+.queue-stats {
+  min-width: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
+  background: var(--bg);
+}
+.queue-info > summary,
+.queue-stats > summary {
+  font-weight: 550;
+}
+.queue-info[open],
+.queue-stats[open] {
+  padding-bottom: var(--space-3);
+}
+.queue-comparison {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+  align-items: start;
+  gap: var(--space-3);
+  padding-inline: var(--space-3);
+}
+.queue-comparison table {
+  max-width: 32rem;
+  table-layout: fixed;
+}
+.queue-comparison :is(th, td) {
+  padding: var(--space-1) var(--space-2);
+  text-align: right;
+}
+.queue-comparison th:first-child {
+  text-align: left;
+  width: 28%;
+}
+.queue-comparison :is(p, small) {
+  display: block;
+  color: var(--muted);
+  margin-top: var(--space-1);
+}
+.queue-stats > p {
+  display: block;
+  max-width: 96ch;
+  margin: var(--space-1) var(--space-3) 0;
+  color: var(--muted);
+}
+.queue-stats .table-wrap {
+  margin: 0 var(--space-3) var(--space-3);
+  background: var(--bg);
+}
+.queue-stats :is(th, td) {
+  padding: var(--space-2) var(--space-3);
+  text-align: right;
+  white-space: nowrap;
+}
+.queue-stats th:first-child {
+  text-align: left;
+}
+.queue-reset {
+  grid-column: 1 / -1;
+  color: var(--muted);
 }
 .workspace-history > h3 {
   color: var(--muted);

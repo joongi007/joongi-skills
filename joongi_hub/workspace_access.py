@@ -1,6 +1,8 @@
 """Short owner-approved grants for one project, image, key version and caller."""
 
+import sqlite3
 import time
+from contextlib import suppress
 
 from joongi_hub import execution
 from joongi_hub.errors import RpcError
@@ -82,6 +84,14 @@ def issue(vault, state, request, key, body, ref):
         "epoch": state.get("env_epoch", 0),
         "jobs": [],
     }
+    # The first job can report review latency without retaining a receipt or identity.
+    workspace = vault.hub.workspace
+    if workspace.path.is_file() and "review_started" in request:
+        with suppress(sqlite3.Error, OSError, ValueError), workspace.db(write=False) as db:
+            if workspace.setting(db, "policy", {}).get("observability"):
+                grant["approval_seconds"] = round(
+                    max(0, time.monotonic() - request["review_started"]), 3
+                )
     grants[key] = grant
     request.update(
         status="approved", workspace=True, ref=ref, deadline=time.monotonic() + durations[lifetime]
