@@ -455,13 +455,14 @@ class RoutingScore(unittest.TestCase):
                 json.dumps(
                     {
                         "jsonrpc": "2.0",
-                        "id": index,
+                        "id": f"조회-{index}",
                         "method": method,
                         "params": {
                             **params,
                             "_meta": {"io.modelcontextprotocol/protocolVersion": MODERN},
                         },
-                    }
+                    },
+                    ensure_ascii=False,
                 )
                 + "\n"
                 for index, (method, params) in enumerate(messages)
@@ -470,14 +471,14 @@ class RoutingScore(unittest.TestCase):
                 [sys.executable, "-I", "-B", str(fixture)],
                 cwd=tmp,
                 input=stream,
-                text=True,
+                encoding="utf-8",
                 capture_output=True,
                 timeout=15,
                 check=True,
             )
-            start, listing, *responses = [
-                json.loads(line)["result"] for line in process.stdout.splitlines()
-            ]
+            frames = [json.loads(line) for line in process.stdout.splitlines()]
+            self.assertEqual([r["id"] for r in frames], [f"조회-{i}" for i in range(len(messages))])
+            start, listing, *responses = [r["result"] for r in frames]
             self.assertIn("instructions", start)
             self.assertEqual(listing["cacheScope"], "private")
             self.assertEqual({t["name"] for t in listing["tools"]}, tools)
@@ -556,7 +557,7 @@ class RoutingScore(unittest.TestCase):
                 [sys.executable, "-B", str(fixture)],
                 cwd=tmp,
                 input="\n".join(messages),
-                text=True,
+                encoding="utf-8",
                 capture_output=True,
                 check=True,
                 timeout=10,

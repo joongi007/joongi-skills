@@ -77,7 +77,7 @@ class DiskEvaluation(unittest.TestCase):
                 cwd=config["cwd"],
                 input=stream,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
                 timeout=15,
                 check=True,
             )

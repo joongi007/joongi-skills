@@ -163,7 +163,9 @@ class ContextScore(unittest.TestCase):
             ]
             if configs:
                 args = json.loads(configs[0])
-                Path(args[-1]).write_text("".join(json.dumps(a) + "\n" for a in AUDIT))
+                Path(args[-1]).write_text(
+                    "".join(json.dumps(a) + "\n" for a in AUDIT), encoding="utf-8"
+                )
             return subprocess.CompletedProcess(
                 cmd, 0, stdout="".join(json.dumps(e) + "\n" for e in events())
             )
@@ -236,7 +238,7 @@ class ContextFixture(unittest.TestCase):
                 run = subprocess.run(
                     [config["command"], *config["args"]],
                     input=stream,
-                    text=True,
+                    encoding="utf-8",
                     cwd=tmp,
                     capture_output=True,
                     check=True,
@@ -252,7 +254,7 @@ class ContextFixture(unittest.TestCase):
                 self.assertEqual("hub_secret" in names, mode == "full")
                 self.assertIn("error" if stage == "startup" else "result", read)
                 self.assertIn("error", denied)
-                log = [json.loads(line) for line in audit.read_text().splitlines()]
+                log = [json.loads(line) for line in audit.read_text(encoding="utf-8").splitlines()]
                 self.assertEqual(
                     [e["event"] for e in log], ["discovery", "listing", "call", "call"]
                 )
