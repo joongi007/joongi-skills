@@ -122,7 +122,15 @@ function selectComponents() {
   const selected = choice.value.split(',');
   for (const hint of document.querySelectorAll('#runtime-prerequisites, #windows-runtime'))
     hint.hidden = !defaultInstall && !selected.includes('runtime');
-  document.querySelector('#first-use-note').hidden = !defaultInstall;
+  document.querySelector('#first-use-note').hidden = !defaultInstall || dryRun.checked;
+  document.querySelector('#first-use-preview').hidden = !dryRun.checked;
+  document.querySelector('#first-use-title').textContent = dryRun.checked
+    ? '미리보기 중입니다'
+    : '첫 요청으로 확인하세요';
+  document.querySelector('#session-help').hidden = dryRun.checked;
+  document.querySelector('#first-use-step').textContent = dryRun.checked
+    ? '아래는 실제 설치를 마친 뒤 사용할 수 있는 요청 예시입니다.'
+    : '에이전트 대화창에 요청을 보내고 답변을 예시와 비교하세요.';
   document.querySelector('#session-help').textContent =
     choice.value === 'skills'
       ? '에이전트에서 새 세션을 열고 설치한 스킬을 이름으로 불러 보세요.'

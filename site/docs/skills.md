@@ -12,7 +12,8 @@ MCP 연결 없이 스킬만 쓰려면 [스킬 전용 설치](install.md#스킬�
 | 작업별 도구 선택, 개발 방식 비교, 세션 인계 또는 프로젝트 위키에서 설계 근거 찾기 | `development-workflows` |
 | 설계·구현·테스트·운영·보안 검토 | `engineering-playbook` |
 | 한국어 문장 다듬기와 기술 용어 선택 | `usual-korean` |
-| 화면의 정보 순서·조작 흐름·색상·글꼴·간격 점검 | `applying-design-systems` |
+| 가입 이탈, 신청·결제 중단, 승인 시점, 오류 복구 등 사용자 흐름 설계·검토 | `designing-user-flows` |
+| 디자인 토큰 선택, 화면 배치·색상·글꼴·간격·전환 효과 점검 | `applying-design-systems` |
 | 다이어그램·아이콘의 형식 선택과 렌더 확인 | `creating-diagrams` |
 | 참조 이미지로 Three.js 오브젝트 제작과 단계별 비교 | `building-procedural-3d` |
 
@@ -24,6 +25,16 @@ MCP 연결 없이 스킬만 쓰려면 [스킬 전용 설치](install.md#스킬�
 - “이 의자 사진을 Three.js로 만들어줘. 형태와 재질을 단계별로 확인해줘.”
 
 3D에서 `hub_3d_review`는 에이전트가 제출한 단계별 검토 기록을 검사합니다. 실제 화면을 렌더하고 형태나 재질을 비교하는 작업은 에이전트가 별도로 합니다.
+
+## 사용자 흐름과 화면 구성
+
+> 결제 직후 연결이 끊기면 고객이 다시 주문해. `designing-user-flows`로 앱을 다시 열었을 때 결제 결과를 확인하고 주문을 마칠 수 있게 설계해 줘.
+
+사용자가 멈춘 단계와 원인으로 추정하는 부분을 구분하고, 어떤 선택을 언제 제공할지 검토합니다. 위 예에서는 같은 주문의 결과를 먼저 확인할 방법을 정합니다. 주문이 끝난 뒤 내역을 찾았는지, 같은 주문이 중복 처리됐는지도 확인합니다.
+
+색상이나 간격만 조정할 때는 `applying-design-systems`를 쓰세요. 승인 화면 전체를 바꿀 때는 `designing-user-flows`로 결정 순서와 취소 후 복구 방법을 먼저 정한 뒤 `applying-design-systems`로 화면을 구성할 수 있습니다. 문장 교정은 `usual-korean`, 중복 실행을 막는 서버 구현은 `engineering-playbook`에서 다룹니다.
+
+처음부터 이 스킬 하나만 쓰려면 [설치 명령](install.md#스킬만-설치하기)에서 `--skill usual-korean`을 `--skill designing-user-flows`로 바꾸세요. Hub 없이도 쓸 수 있습니다. Hub의 기본 검색 출처에 포함했다면 **통합 검색**에서 ‘가입 이탈’, ‘오류에서 돌아가기’, ‘approval fatigue’ 등으로 찾을 수 있습니다.
 
 ## 에이전트에게 설치 맡기기
 

@@ -3,6 +3,7 @@
 기본 스킬 `creating-diagrams`는 도구 선택·제작·실제 렌더 검토를 안내합니다.
 diagram-design에서 참고한 단순화·시각적 위계·연결선·가독성 원칙을 Mermaid·Excalidraw·SVG·HTML에 공통 적용합니다.
 `applying-design-systems`는 제품 디자인 정책과 토큰 선택을 담당합니다.
+가입·제출·승인 과정에서 사용자가 막히는 이유와 복구 방법은 [사용자 흐름 설계](../../skills/designing-user-flows/SKILL.md)에서 다룹니다.
 외부 스킬 원문·Excalidraw 편집기·snapdom 패키지·새 MCP 서버는 포함하지 않습니다.
 
 ## 이렇게 요청하세요

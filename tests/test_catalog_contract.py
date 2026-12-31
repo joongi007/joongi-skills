@@ -86,6 +86,7 @@ def modern(method, params):
 
 
 class CatalogBoundaries(unittest.TestCase):
+    hub: hub_fixtures.Hub
     setUp = hub_fixtures.HubTest.setUp
 
     def test_app_only_actions_are_not_model_search_results(self):
@@ -323,21 +324,24 @@ class CatalogBoundaries(unittest.TestCase):
         self.assertFalse(child.catalog_server_enabled(client.config))
 
     def test_disabling_skill_or_category_hides_all_local_read_paths_and_reset_restores(self):
-        identity = "applying-design-systems"
-        self.hub.configure_catalog({"disabled": {"category": ["design"]}})
-        self.assertFalse(self.hub.search(identity))
-        self.assertNotIn(identity, [s["name"] for s in self.hub.skills.list()])
-        self.assertNotIn(Skills.uri(identity), [s["uri"] for s in self.hub.resources()])
-        for operation in [
-            lambda: self.hub.skills.read(identity),
-            lambda: self.hub.read_resource(Skills.uri(identity)),
-            lambda: self.hub.skills.read_directory(f"skill://{identity}/references"),
-            lambda: self.hub.catalog_item("skill", identity),
-        ]:
-            with self.assertRaises(RpcError):
-                operation()
-        self.hub.configure_catalog(reset=True)
-        self.assertTrue(self.hub.search(identity))
+        for identity in ("applying-design-systems", "designing-user-flows"):
+            for disabled in ({"category": ["design"]}, {"skill": [identity]}):
+                with self.subTest(identity=identity, disabled=disabled):
+                    self.hub.configure_catalog({"disabled": disabled})
+                    self.assertNotIn(identity, [item["name"] for item in self.hub.search(identity)])
+                    self.assertNotIn(identity, self.hub.bundled_guides())
+                    self.assertNotIn(identity, [s["name"] for s in self.hub.skills.list()])
+                    self.assertNotIn(Skills.uri(identity), [s["uri"] for s in self.hub.resources()])
+                    with self.assertRaises(RpcError):
+                        self.hub.skills.read(identity)
+                    with self.assertRaises(RpcError):
+                        self.hub.read_resource(Skills.uri(identity))
+                    with self.assertRaises(RpcError):
+                        self.hub.skills.read_directory(f"skill://{identity}/references")
+                    with self.assertRaises(RpcError):
+                        self.hub.catalog_item("skill", identity)
+                    self.hub.configure_catalog(reset=True)
+                    self.assertEqual(self.hub.search(identity)[0]["name"], identity)
 
     def test_builtin_names_resolve_in_every_exposure_without_remote_calls(self):
         client = seed(self.hub)
@@ -576,10 +580,7 @@ class CatalogBoundaries(unittest.TestCase):
         self.assertEqual(cache.status()["entries"], 2)
 
 
-class CatalogTransport(unittest.TestCase):
-    setUp = hub_fixtures.HttpHubTest.setUp
-    request = hub_fixtures.HttpHubTest.request
-
+class CatalogTransport(hub_fixtures.HttpHubFixture):
     def test_real_stdio_and_http_discovery_and_catalog_agree_in_every_protocol_version(self):
         seed(self.hub)
         code = (

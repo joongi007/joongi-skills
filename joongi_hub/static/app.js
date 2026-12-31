@@ -19,6 +19,7 @@ let csrfToken = '';
 let panelMode = 'persistent';
 let hasHub = true;
 let hasRuntime = true;
+let nextOverviewRefresh = 0;
 function applyComponents(components) {
   if (!Array.isArray(components)) return;
   hasHub = components.includes('hub');
@@ -117,7 +118,15 @@ const skillPresentation = {
     summary: '작업에 맞는 도구 선택과 프로젝트 인계',
   },
   'engineering-playbook': { label: '엔지니어링', summary: '개발·인프라·보안·테스트 규칙' },
-  'applying-design-systems': { label: '디자인·UX', summary: '디자인 시스템과 제품 UX 원칙' },
+  'applying-design-systems': {
+    label: '디자인·UX',
+    summary: '디자인 토큰과 화면 구성·조작·전환 효과',
+  },
+  'designing-user-flows': {
+    label: '사용자 흐름',
+    summary: '가입 이탈, 결제 중단, 승인과 오류 복구 과정 설계',
+    aliases: '오류에서 돌아가기 취소 후 복구 승인 피로 온보딩 user flow onboarding error recovery',
+  },
   'usual-korean': { label: '자연스러운 한국어', summary: '문장 교정과 기술 용어 선택' },
   'creating-diagrams': {
     label: '다이어그램·아이콘',
@@ -353,6 +362,8 @@ async function load({ quiet = false, poll = false } = {}) {
       render();
       page.dataset.profile = activeProfile;
       if (currentView === 'connections') run(refreshApprovalPanel);
+    } else if (currentView === 'overview') {
+      refreshOverviewActivity();
     } else if (currentView === 'tasks') {
       const launch = $('.workspace-launch');
       if (
@@ -360,6 +371,10 @@ async function load({ quiet = false, poll = false } = {}) {
         !$('.workspace-editor[aria-busy="true"]') &&
         launch.dataset.presets !== JSON.stringify(state.workspace_runs?.presets || [])
       ) {
+        launch
+          .closest('.workspace-panel')
+          ?.querySelector('.storage-panel')
+          ?.dispatchEvent(new Event('storage-reset'));
         delete launch.dataset.presets;
         launch.replaceChildren(
           el(
@@ -378,6 +393,9 @@ async function load({ quiet = false, poll = false } = {}) {
           ),
         );
       }
+      launch?.dispatchEvent(
+        new CustomEvent('active-jobs', { detail: state.workspace_runs?.jobs || [] }),
+      );
       const live = $('#workspace-live');
       if (live) refreshWorkspaceLive(live, state.workspace_runs);
       const tasks = $('#mcp-task-list');
@@ -560,14 +578,65 @@ function discardDraft(identity) {
       delete node.dataset.keepDraft;
     }
 }
+function showRecommendedConnections() {
+  navigate('connections');
+  const panel = page.querySelector('[data-disclosure="recommended-connections"]');
+  if (panel) {
+    panel.open = true;
+    panel.querySelector('summary')?.focus({ preventScroll: true });
+    panel.scrollIntoView({ block: 'start' });
+  }
+}
+function refreshOverviewActivity() {
+  const working = state.tasks.filter((t) =>
+    ['working', 'input_required'].includes(t.status),
+  ).length;
+  nextOverviewRefresh = performance.now() + 15000;
+  const counter = $('#mcp-working');
+  if (counter.textContent !== String(working)) counter.textContent = String(working);
+  const work = state.workspace_runs;
+  const local = $('#local-activity');
+  if (!local) return;
+  const active = work?.jobs?.filter((job) => job.finished == null) || [];
+  const counts = work?.active_counts || {};
+  const count = (key) => counts[key] ?? active.filter((job) => job.state === key).length;
+  const stages = [
+    ['running', '실행 중'],
+    ['starting', '준비 중'],
+    ['queued', '대기 중'],
+    ['cleaning', '정리 중'],
+  ];
+  const labels = stages
+    .filter(([key]) => count(key))
+    .map(([key, name]) => name + ' ' + count(key) + '건');
+  const warning = work?.capacity?.disk_watch;
+  const status = labels.join(' · ') || (work?.jobs ? '현재 접수된 작업 없음' : '확인 전');
+  const latest = active[0];
+  const note = latest
+    ? latest.profile +
+      ' / ' +
+      latest.name +
+      (latest.allocation?.disk_mib
+        ? ' · 디스크 예약 ' + latest.allocation.disk_mib.toLocaleString('ko-KR') + ' MiB'
+        : '')
+    : '';
+  const heading = local.querySelector('strong');
+  const title = '로컬 작업 · ' + status;
+  if (heading.textContent !== title) heading.textContent = title;
+  const detail = local.querySelector('p');
+  const message = warning?.next || note;
+  if (detail.textContent !== message) detail.textContent = message;
+  detail.hidden = !detail.textContent;
+  const intro = $('.intro-panel');
+  if (intro) intro.hidden = Boolean(warning || labels.length);
+  local.hidden = !warning && !labels.length && Boolean(intro);
+}
 function renderOverview() {
   const connected = state.servers.filter((s) =>
     ['connected', 'ready', 'online', 'ok'].includes(s.status),
   ).length;
   const toolCount = state.servers.reduce((n, server) => n + (server.tools?.length || 0), 0);
-  const working = state.tasks.filter((t) =>
-    ['working', 'input_required'].includes(t.status),
-  ).length;
+  const hasSkills = state.skills.length > 0;
   const skillRows = state.skills.slice(0, 4).map((skill) =>
     el(
       'div',
@@ -612,12 +681,12 @@ function renderOverview() {
           button('승인 요청 보기', () => navigate('connections')),
         )
       : null,
-    state.tasks.some((t) => ['working', 'input_required'].includes(t.status))
+    hasRuntime
       ? el(
           'section',
-          { class: 'attention-line' },
-          el('strong', {}, '진행 중인 작업이 있습니다'),
-          button('작업 확인', () => navigate('tasks')),
+          { class: 'attention-line', id: 'local-activity' },
+          el('div', { role: 'status' }, el('strong'), el('p', { class: 'hint' })),
+          button('실행 작업 보기 →', () => navigate('tasks')),
         )
       : null,
     state.servers.some((server) => server.error || server.auth_status?.login_required)
@@ -636,20 +705,15 @@ function renderOverview() {
             'div',
             {},
             el('div', { class: 'eyebrow' }, 'YOUR LOCAL WORKSPACE'),
-            el('h2', {}, '스킬부터 써 보세요'),
+            el('h2', {}, hasSkills ? '스킬부터 써 보세요' : '먼저 MCP를 연결하세요'),
             el(
               'p',
               {},
-              '에이전트에서 “Hub에 있는 스킬을 보여 줘”라고 요청하세요. Notion이나 GitHub 자료도 쓸 때는 MCP를 추가하세요.',
+              hasSkills
+                ? '에이전트에서 “Hub에 있는 스킬을 보여 줘”라고 요청하세요. Notion이나 GitHub 자료도 쓸 때는 MCP를 추가하세요.'
+                : 'Notion이나 GitHub를 쓰려면 추천 목록에서 골라 등록하세요. 등록 후 계정에 로그인하거나 필요한 키를 연결합니다.',
             ),
-            button(
-              state.servers.length ? '연결 관리 →' : '첫 MCP 연결하기 →',
-              () => {
-                navigate('connections');
-                if (!state.servers.length) openConnectionForm();
-              },
-              'primary',
-            ),
+            button('추천 MCP 보기 →', showRecommendedConnections, 'primary'),
           ),
           el(
             'div',
@@ -666,7 +730,7 @@ function renderOverview() {
             el(
               'div',
               { class: 'flow-tail' },
-              el('div', { class: 'flow-node' }, '스킬 · 작업 지침'),
+              hasSkills ? el('div', { class: 'flow-node' }, '스킬 · 작업 지침') : null,
               el('div', { class: 'flow-node' }, 'MCP · 실행 도구'),
             ),
           ),
@@ -676,9 +740,19 @@ function renderOverview() {
       'div',
       { class: 'summary-line' },
       el('span', {}, el('strong', {}, `${state.skills.length}`), '스킬'),
-      el('span', {}, el('strong', {}, `${connected}/${state.servers.length}`), 'MCP 연결됨'),
+      el(
+        'span',
+        {},
+        el('strong', {}, state.servers.length ? `${connected}/${state.servers.length}` : '0'),
+        'MCP 연결됨',
+      ),
       el('span', {}, el('strong', {}, `${toolCount}`), '도구 발견됨'),
-      el('span', {}, el('strong', {}, `${working}`), '진행 중인 작업'),
+      el(
+        'button',
+        { type: 'button', class: 'summary-tasks', onClick: () => navigate('tasks') },
+        el('strong', { id: 'mcp-working' }, '0'),
+        'MCP 백그라운드 작업 →',
+      ),
     ),
     el(
       'div',
@@ -696,7 +770,12 @@ function renderOverview() {
           ? skillRows
           : empty(
               '아직 등록된 스킬이 없습니다',
-              'skills/ 디렉터리에 SKILL.md가 포함된 스킬을 추가하세요.',
+              activeProfile === 'global'
+                ? '스킬 폴더를 출처로 등록하거나 스킬을 설치한 뒤 다시 확인하세요.'
+                : '프로젝트 설정에서 사용할 공용 스킬을 선택하거나 프로젝트에 스킬을 추가하세요.',
+              button(activeProfile === 'global' ? '스킬 관리' : '프로젝트 보기', () =>
+                navigate(activeProfile === 'global' ? 'catalog' : 'projects'),
+              ),
             ),
       ),
       el(
@@ -713,14 +792,12 @@ function renderOverview() {
           : empty(
               '첫 연결을 기다리고 있어요',
               '사용하는 MCP 서버를 등록하고 도구를 확인하세요.',
-              button('MCP 등록', () => {
-                navigate('connections');
-                openConnectionForm();
-              }),
+              button('추천 목록 보기', showRecommendedConnections),
             ),
       ),
     ),
   );
+  refreshOverviewActivity();
 }
 function hubSearch() {
   const input = el('input', {
@@ -1537,8 +1614,10 @@ function renderCatalogSettings() {
 function matchingSkills() {
   const query = searchQuery.trim().toLowerCase();
   return [...state.skills, ...(remoteSkill ? [remoteSkill] : [])].filter((skill) => {
-    const { label, summary } = skillCopy(skill);
-    return `${label} ${summary} ${skill.name} ${skill.description}`.toLowerCase().includes(query);
+    const { label, summary, aliases = '' } = skillCopy(skill);
+    return `${label} ${summary} ${aliases} ${skill.name} ${skill.description}`
+      .toLowerCase()
+      .includes(query);
   });
 }
 function openSkill(name) {
@@ -3168,21 +3247,26 @@ const renderSecrets = window.createSecretView({
   replacePage,
   getProfile: () => activeProfile,
 });
-const { workspaceRuns, workspaceLaunch, refreshWorkspaceLive, renderProjectContext } =
-  window.createProjectViews({
-    el,
-    badge,
-    button,
-    api,
-    run,
-    load,
-    showNotice,
-    title,
-    replacePage,
-    getProfile: () => activeProfile,
-    hasHub: () => hasHub,
-    getProjects: () => projects.map((p) => ({ ...p, name: projectLabel(p) })),
-  });
+const {
+  workspaceRuns,
+  workspaceLaunch,
+  clearDiskDraft,
+  refreshWorkspaceLive,
+  renderProjectContext,
+} = window.createProjectViews({
+  el,
+  badge,
+  button,
+  api,
+  run,
+  load,
+  showNotice,
+  title,
+  replacePage,
+  getProfile: () => activeProfile,
+  hasHub: () => hasHub,
+  getProjects: () => projects.map((p) => ({ ...p, name: projectLabel(p) })),
+});
 
 function renderTasks() {
   const globalRuns = hasRuntime && activeProfile === 'global';
@@ -3409,6 +3493,11 @@ const statePoll = setInterval(() => {
     workspaceStatus === 'ready' &&
     !document.hidden &&
     (currentView === 'tasks' ||
+      (currentView === 'overview' &&
+        hasRuntime &&
+        (performance.now() >= nextOverviewRefresh ||
+          state.workspace_runs?.jobs?.some((j) => j.finished == null) ||
+          state.workspace_runs?.capacity?.disk_watch)) ||
       state.tasks.some((task) => ['working', 'input_required'].includes(task.status)))
   )
     load({ quiet: true, poll: true });
@@ -3451,6 +3540,7 @@ function resetProfile(profile) {
   workspaceError = '';
   state = { skills: [], servers: [], tasks: [], compatibility: {} };
   viewDrafts.clear();
+  clearDiskDraft();
   viewDisclosures.clear();
   renderedView = '';
   ++loadCounter;

@@ -87,7 +87,7 @@ def descriptor(*, with_runtime=True):
         "For API key registration or inventory use only hub_secret. "
         "To check variable bindings inspect once for names only. "
         "Never read files or ask for values. "
-        "prepare opens owner review. Bind variables to input, dotenv-live, "
+        "일괄 입력은 prepare 한 번으로 검토 요청. Bind each variable to input, dotenv-live, "
         "hub://project/db/password or hub://global/billing/key. "
         "Only if requested, ?fallback=dotenv reads .env at launch when the alias was absent "
         "at approval. Key changes need new approval. No values in MCP. "

@@ -151,6 +151,39 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(after["bundled_source"], [])
             self.manage("uninstall")
 
+    def test_user_flows_can_be_installed_read_and_removed_without_hub(self):
+        name = "designing-user-flows"
+        before = self.config.read_bytes()
+        self.manage("install", "--skills-only", "--skill", name)
+        self.manage("update")
+        state = self.manager().status()
+        self.assertEqual(state["native_copies"], {"codex": [name]})
+        self.assertEqual(state["bundled_source"], [])
+        self.assertFalse(self.manager().hub_installed())
+        self.assertEqual(before, self.config.read_bytes())
+        dest = self.home / ".agents/skills" / name
+        source = ROOT / "skills" / name
+        for path in source.rglob("*.md"):
+            self.assertEqual((dest / path.relative_to(source)).read_bytes(), path.read_bytes())
+        self.manage("uninstall")
+        self.assertFalse(dest.exists())
+        self.assertEqual(before, self.config.read_bytes())
+
+    def test_explicit_prior_selection_excludes_new_guide_until_reset(self):
+        all_names = sorted(path.parent.name for path in (ROOT / "skills").glob("*/SKILL.md"))
+        previous = [name for name in all_names if name != "designing-user-flows"]
+        args = [option for name in previous for option in ("--skill", name)]
+        self.manage("install", "--components", "skills,hub", *args)
+        self.manage("update")
+        state = self.manager().status()
+        self.assertEqual(state["native_copies"]["codex"], previous)
+        self.assertEqual(state["bundled_source"], previous)
+        self.manage("install", "--reset-skill-selection")
+        state = self.manager().status()
+        self.assertIn("designing-user-flows", all_names)
+        self.assertEqual(state["native_copies"]["codex"], all_names)
+        self.assertEqual(state["bundled_source"], all_names)
+
     def test_web_native_choices_use_same_inventory_and_defaults_as_cli(self):
         (self.home / ".claude").mkdir()
         self.manage("install", "--components", "skills,hub", "--agent", "claude")
@@ -481,7 +514,7 @@ class SelectionTests(unittest.TestCase):
                 self.assertTrue(self.manager().registration_matches("claude"))
                 self.manage("uninstall")
 
-    def downgrade_selection(self, *, standalone=False):
+    def downgrade_selection(self, *, standalone=False, verified_release=False):
         manager = self.manager()
         state = manager.manifest
         for field in (
@@ -497,8 +530,40 @@ class SelectionTests(unittest.TestCase):
                 state.pop(field, None)
         else:
             state["skill_selection_version"] = 1
+        if verified_release:
+            # Current skill files no longer match the frozen pre-component checkout.
+            state["release_revision"] = "a" * 40
         state["agents"] = sorted(state.get("configs", {}))
         manager._apply(record_source=False)
+
+    def test_legacy_checkout_recovers_only_the_original_public_skill_inventory(self):
+        self.manage("install", "--agent", "codex", "--skill", "usual-korean")
+        manager = self.manager()
+        self.downgrade_selection()
+        # The previous installer recorded file hashes. Replay the public LF inventory
+        # from ca40930 without requiring Git history or trusting a current checkout.
+        record = manager.manifest_path
+        state = json.loads(record.read_text(encoding="utf-8"))
+        self.assertNotIn("release_revision", state)
+        runtime = manager.runtime.relative_to(self.home).as_posix()
+        inventory = ROOT / "tests/fixtures/skills_ca40930.sha256"
+        checksums = inventory.read_text(encoding="ascii").splitlines()
+        original = {path: digest for digest, path in (line.split("  ", 1) for line in checksums)}
+        copy = ".agents/skills/usual-korean"
+        prefix = "skills/usual-korean/"
+        entries = state["entries"]
+        entries[runtime]["files"].update(original)
+        entries[copy]["files"] = {
+            path.removeprefix(prefix): value
+            for path, value in original.items()
+            if path.startswith(prefix)
+        }
+        record.write_text(json.dumps(state), encoding="utf-8")
+        self.assertNotIn(copy, self.manager().manifest.get("custom_skills", {}))
+        # Even if this copy matches, an unrelated file change makes the fork unverified.
+        entries[runtime]["files"]["skills/engineering-playbook/SKILL.md"] = "0" * 64
+        record.write_text(json.dumps(state), encoding="utf-8")
+        self.assertIn(copy, self.manager().manifest["custom_skills"])
 
     def test_legacy_web_connection_and_single_copy_remain_distinct(self):
         from joongi_hub.updates import apply_release
@@ -545,7 +610,7 @@ class SelectionTests(unittest.TestCase):
         skills = hub.skill_manager
         skills.home = self.home
         skills.apply(skills.plan("install", names, ["codex"])["id"])
-        self.downgrade_selection()
+        self.downgrade_selection(verified_release=True)
         self.manage("update")
         self.manage("update")
         for name in names:
@@ -616,7 +681,7 @@ class SelectionTests(unittest.TestCase):
         target = self.home / ".agents/skills/usual-korean"
         manager._stage(target, custom / "usual-korean", "tree")
         manager._apply()
-        self.downgrade_selection()
+        self.downgrade_selection(verified_release=True)
         self.assertFalse(self.manager().manifest.get("skill_overrides"))
         self.manage("update")
         self.assertIn("team version", (target / "SKILL.md").read_text())

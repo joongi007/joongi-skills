@@ -5,6 +5,47 @@
 최신 원격 검증은 [GitHub Actions](https://github.com/joongi007/joongi-skills/actions)를 기준으로 확인하세요.
 개인 컴퓨터의 설치·연결 기록은 새 설치의 기본 연결 목록이 아닙니다.
 
+## 2026-12-31 저장 공간과 도구 선택 검증
+
+[저장 공간 정책](../operations/18-local-workspaces.md)과 [설계 근거](../../refs/research/2026-12-30-disk-admission.md)를 함께 보세요.
+로컬 테스트는 임시 프로젝트에서 디스크 측정값과 빌더를 모의합니다. 실제 PC를 가득 채우거나 WSL을 종료하지 않습니다.
+
+```bash
+python3 -B -m unittest tests.test_workspace_disks tests.test_workspace_storage \
+  tests.test_workspace_build_cache tests.test_workspace_retention tests.test_evaluate_disk
+```
+
+- 고정 한도 초과, 일시 부족, 측정 실패를 구분합니다. 실행 중인 작업과 승인된 작업의 재요청, 승인 철회, 종료 후 재측정, 정리 중단을 포함합니다.
+- 브라우저 검사는 `tests/fixtures/storage_reports.py`로 실제 조회 응답을 만들고, 변경 요청은 가로채 전송된 항목을 검사합니다. 개발 장비의 빌더에서 삭제를 시도하지 않습니다.
+- 대기 작업을 조회한 직후 다른 워커가 실행을 시작해도 `if_state`가 `queued`인 취소 요청은 해당 작업을 중지하지 않습니다. 취소 전 상태 조회 누락, 조건 누락, 다른 작업의 변경은 각각 따로 판정합니다.
+- 천만 행 조회와 적재, 천만 번의 API 요청은 입력 단위와 계산값을 검증합니다. 처리 속도나 실제 최대 점유량을 측정하는 시험은 아닙니다.
+
+### 도구 목록 크기와 모델이 실제로 읽는 양
+
+`python3 -B scripts/measure_hub_payload.py`는 별도 개발 도구 `tiktoken`이 필요합니다. 첫 사용 시 인코딩 표를 내려받을 수 있습니다.
+빈 전역·프로젝트 설정에 대해 `o200k_base`로 응답 JSON을 셉니다. `--legacy`를 붙이면 `initialize` 경로를 비교합니다.
+`startup_catalog`에는 초기 응답과 도구 목록이, `discovery_results`에는 프롬프트 목록까지 들어갑니다.
+지침·설명·스키마는 이미 전체에 포함됩니다. 개별 수치를 다시 더하지 마세요.
+검색을 거쳐 필요한 도구만 읽는 클라이언트에서는 실제 입력량과 차이가 납니다.
+
+아래 명령은 로그인한 Codex CLI를 통해 실제 모델을 호출하므로 비용이 발생할 수 있습니다.
+신뢰하는 소스에서만 실행하고 모델 및 추론 수준을 기록하세요. 기본 CI에는 포함하지 않습니다.
+
+```bash
+python3 -B scripts/evaluate_hub.py --disk --natural --model gpt-5.6-luna --effort low
+python3 -B scripts/measure_hub_context.py --profile project --stage startup --samples 2
+python3 -B scripts/measure_hub_context.py --profile project --stage discovery --samples 2
+```
+
+`--disk`는 독립된 stdio 서버에서 질문별로 최초 요청의 필드, 조회 횟수, 응답 수치와 단위, 상태 변경 여부를 검사합니다.
+`--compact`로 같은 질문을 반복할 수 있습니다. `--disk` 대신 `--scheduling`을 쓰면 대기·실패 사유와 두 가지 취소 요청, 예산 초과를 점검합니다. 자동 채점은 표현 차이를 놓칠 수 있으므로 오답과 모호한 답변을 원문으로 다시 검토하세요.
+
+`startup`은 도구를 쓰지 않는 질문으로 Hub가 없는 경우와 연결 모드별 입력량을 대조합니다.
+`discovery`는 도구 한 번을 찾고 호출하는 턴의 누적 입력량을 측정합니다. 누적값은 이전 입력을 여러 번 포함할 수 있습니다.
+실제 점유율을 보려면 [Codex App Server](https://developers.openai.com/codex/app-server/)에서
+`thread/tokenUsage/updated`의 마지막 `last.inputTokens`를 `modelContextWindow`로 나눕니다.
+캐시된 입력도 포함합니다. 서버 연결, 도구 조회 단계 수와 답변의 정확도를 함께 기록합니다.
+
 ## 2026-12-30 대기 정책과 실행 순서 비교
 
 [작업 관리자의 대기 정책](../operations/18-local-workspaces.md)은 기본 순서(`fair`)를 유지합니다.

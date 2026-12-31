@@ -7,7 +7,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from joongi_hub import workspace_metrics, workspace_runtime
+from joongi_hub import workspace_disk_budget, workspace_metrics, workspace_runtime
 
 PROC = Path("/proc")
 RESERVES = {
@@ -85,6 +85,8 @@ def headroom(policy, sample, reservations, key, active=()):
     if available is None:
         return None
     reserved = sum(resource[key] for resource in reservations)
+    if key == "disk_mib":
+        return workspace_disk_budget.room(policy, sample, reserved)
     budget = policy[key] - reserved
     physical = available - policy[RESERVES[key]] - reserved
     if key == "memory_mib" and policy.get("observability") and active:

@@ -16,6 +16,8 @@
 
 | 날짜 | 문서 | 주제 |
 |------|------|------|
+| 2026-12-30 | [research/2026-12-30-disk-admission.md](research/2026-12-30-disk-admission.md) | 개인 PC의 디스크 예약, WSL 드라이브 보호, 캐시 정리와 실측 한계 |
+| 2026-12-30 | [research/2026-12-30-user-flows.md](research/2026-12-30-user-flows.md) | 사용자 흐름 설계·승인·오류 복구·접근성과 사용성 검증에 관한 자료 50건과 적용 범위 |
 | 2026-11-19 | [research/2026-11-19-search-first-evaluation.md](research/2026-11-19-search-first-evaluation.md) | 검색 전처리 cold/warm·3단계 응답 크기·5,000개 캐시 우회 후속 실측과 한계 |
 | 2026-11-18 | [research/2026-11-18-visual-workflows-and-image-bombs.md](research/2026-11-18-visual-workflows-and-image-bombs.md) | 이미지 압축 폭탄·디자인 정책·Excalidraw·diagram-design·anatomy·snapdom 선택과 등록 비용 |
 | 2026-11-07 | [research/2026-11-07-gtmux-ux-and-skill-language.md](research/2026-11-07-gtmux-ux-and-skill-language.md) | GTMUX에서 추출한 공통 UX 원칙과 스킬 작성 언어의 선택 기준 |

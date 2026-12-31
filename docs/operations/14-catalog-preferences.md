@@ -10,7 +10,8 @@
 현재 작업 범위에서 개발·문서·디자인·도구 묶음, 개별 스킬·MCP, 출처를 선택한 뒤 저장합니다.
 묶음 선택은 현재 범위의 모든 출처에 적용됩니다. 회사 출처도 디자인 분류라면 디자인 묶음을 끌 때 함께 제외됩니다.
 기본 디자인만 끄고 회사 디자인을 남기려면 개별 기본 스킬을 끄고 회사 출처를 켜세요.
-여러 묶음에 속한 항목은 그 중 하나를 끄면 제외됩니다. 예를 들어 engineering-playbook은 개발·문서,
+사용자 흐름을 설계하는 `designing-user-flows`와 화면을 구성하는 `applying-design-systems`는 디자인 묶음에 속합니다.
+여러 묶음에 속한 항목은 그중 하나를 끄면 제외됩니다. 예를 들어 engineering-playbook은 개발·문서,
 creating-diagrams는 디자인·문서, building-procedural-3d는 디자인·개발에 속합니다.
 
 선택을 끈 스킬은 검색·상세·본문·resource·native Skills 목록에서 제외됩니다.
@@ -55,7 +56,7 @@ HTTP MCP로는 상태·상세·통계를 조회할 수 있고, 변경은 인증�
 
 ```text
 hub_catalog_status()
-hub_catalog_configure(patch={"disabled":{"skill":["applying-design-systems","creating-diagrams","building-procedural-3d"]}})
+hub_catalog_configure(patch={"disabled":{"skill":["applying-design-systems","designing-user-flows","creating-diagrams","building-procedural-3d"]}})
 ```
 
 묶음 전체를 끄는 예시는 `patch={"disabled":{"category":["design"]}}`입니다.

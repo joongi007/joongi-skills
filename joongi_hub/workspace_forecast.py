@@ -343,6 +343,12 @@ class Queue:
                     None,
                 )
             )
+            if not reason and (limit := self.policy.get("project_disk_mib")):
+                held = sum(
+                    r.work.needs["disk_mib"] for r in self.active if r.work.profile == work.profile
+                )
+                if held + work.needs["disk_mib"] > limit:
+                    reason = "disk_mib_budget"
             if reason:
                 if not guard and self._protected(work, now):
                     guard = workspace_scheduling.protect(

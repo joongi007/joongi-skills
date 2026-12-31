@@ -79,12 +79,16 @@ class Protection:
     residents: list
     configs: list
     remaining: dict
+    project_remaining: int
     policy: dict
     healthy: object
 
     def fits(self, row=None, preset=None, needs=None, slot=None):
         rows = self.residents
         configs = self.configs
+        extra = needs["disk_mib"] if row is not None and self.profile == row["profile"] else 0
+        if extra + self.needs["disk_mib"] > self.project_remaining:
+            return False
         if row is not None:
             if conflict(preset, *connections(self.preset)):
                 return False
@@ -116,6 +120,7 @@ def protect(
         "gpu_budget",
         "project_disk_budget",
         "project_disk_unknown",
+        "wsl_disk_budget",
     }:
         return None
     if any(available.get(k) is None for k in needs):
@@ -126,6 +131,7 @@ def protect(
     draining, residents, peers = [], [], []
     remaining = available.copy()
     budget = {key: policy[key] for key in remaining}
+    project_remaining = policy.get("project_disk_mib") or policy["disk_mib"]
     for member, config, allocation in zip(active, configs, totals, strict=True):
         if (config["kind"] == "job" or member["state"] == "cleaning") and (
             prior is None or member["id"] in prior
@@ -134,6 +140,8 @@ def protect(
             for key, amount in allocation.items():
                 remaining[key] += amount
         else:
+            if member["profile"] == row["profile"]:
+                project_remaining -= allocation["disk_mib"]
             residents.append(member)
             peers.append(config)
             for key, amount in allocation.items():
@@ -155,6 +163,7 @@ def protect(
         residents,
         peers,
         remaining,
+        project_remaining,
         policy,
         healthy,
     )
@@ -191,6 +200,12 @@ def current_reason(note, policy, capacity):
     """Hide obsolete holds between a policy change and the next worker tick."""
     if policy["pause_new"]:
         return "paused_by_owner"
+    if (
+        capacity.get("error") == "disk_measurement_pending"
+        and capacity.get("disk_on_hold")
+        and note == "disk_pressure"
+    ):
+        return note
     if capacity.get("error"):
         return capacity["error"]
     if policy.get("pressure_guard") and capacity.get("pressure_reason"):
@@ -208,6 +223,10 @@ def current_reason(note, policy, capacity):
 
 
 def next_check(note):
+    from joongi_hub.workspace_disk_budget import WAIT
+
+    if note in WAIT:
+        return WAIT[note]
     if note == "paused_by_owner":
         return "소유자가 새 작업 실행을 재개하면 확인합니다."
     if note == "waiting_for_protected_job":

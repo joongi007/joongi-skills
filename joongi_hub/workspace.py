@@ -13,9 +13,11 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import NoReturn
 
 from joongi_hub import (
     environment,
@@ -26,6 +28,9 @@ from joongi_hub import (
     workspace_access,
     workspace_claims,
     workspace_databases,
+    workspace_disk_watch,
+    workspace_disks,
+    workspace_footprint,
     workspace_forecast,
     workspace_inputs,
     workspace_metrics,
@@ -36,6 +41,9 @@ from joongi_hub import (
     workspace_slots,
     workspace_wakeup,
     worktrees,
+)
+from joongi_hub import (
+    workspace_disk_budget as disk,
 )
 from joongi_hub.catalog_preferences import safe_path
 from joongi_hub.credential_lock import CredentialLock
@@ -69,6 +77,7 @@ ITEM = r"[0-9a-f]{20}"
 RUNTIME_ERRORS = (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError)
 DEFAULTS = {
     **workspace_scheduling.OPTIONS,
+    **disk.OPTIONS,
     "cpu_millicores": 4000,
     "memory_mib": 4096,
     "disk_mib": 20480,
@@ -84,6 +93,7 @@ DEFAULTS = {
     "storage_paths": [],
     "windows_drives": [],
     "maintenance": None,
+    "cache_preview": True,
     "pause_new": False,
     "auto_worker": False,
     "agent_sessions": False,
@@ -100,7 +110,7 @@ NAMES = (
 )
 
 
-def fail(message):
+def fail(message) -> NoReturn:
     raise RpcError(-32602, message)
 
 
@@ -151,6 +161,16 @@ def get_policy(value):
         fail("대기 정책은 fair 또는 protected 중에서 선택하세요.")
     if policy["shadow"] and not policy["observability"]:
         fail("정책을 비교하려면 실측을 켜세요. 실행 순서는 바뀌지 않습니다.")
+    for name in (
+        "workspace_state_mib",
+        "project_disk_mib",
+        "wsl_limit_mib",
+        "wsl_vhd_limit_mib",
+        "disk_resume_mib",
+    ):
+        integer(policy[name], 0, 2**24)
+    if type(policy["require_disk_quota"]) is not bool:
+        fail("쓰기 상한 검증 여부를 true 또는 false로 지정하세요.")
     integer(policy["gpu_slots"], 0, 1)
     integer(policy["gpu_max_busy_percent"], 0, 95)
     if any(
@@ -163,6 +183,7 @@ def get_policy(value):
             "shadow",
             "agent_sessions",
             "auto_modules",
+            "cache_preview",
             "observability",
             "routing",
             "infrastructure",
@@ -187,6 +208,7 @@ def get_policy(value):
                 "builder",
                 "cache_mib",
                 "images_after_days",
+                "cache_days",
             ),
             ("docker_socket",),
         )
@@ -194,6 +216,7 @@ def get_policy(value):
         if "builder" in cleanup:
             identifier(cleanup["builder"], r"joongi-[a-z0-9][a-z0-9-]{0,39}")
             integer(cleanup.get("cache_mib", 8192), 512, 2**20)
+            integer(cleanup.get("cache_days", 7), 1, 365)
         if "images_after_days" in cleanup:
             integer(cleanup["images_after_days"], 1, 365)
     return policy
@@ -223,6 +246,7 @@ def get_preset(value, root):
             "kind",
             "components",
             "keep_running",
+            "stop_on_disk_pressure",
             "seconds",
             "disk_mib",
             "level",
@@ -553,6 +577,12 @@ def get_preset(value, root):
         fail("자동 할당은 단일 구성요소만 지원합니다.")
     if preset.get("share_with") and not all("host_port" in unit for unit in components.values()):
         fail("공유 서비스에 로컬 포트를 지정하세요.")
+    if type(raw.get("stop_on_disk_pressure", False)) is not bool:
+        fail("stop_on_disk_pressure는 true 또는 false여야 합니다.")
+    if raw.get("stop_on_disk_pressure"):
+        if not workspace_disk_watch.disposable(preset):
+            fail("디스크 부족 시 자동 중지는 데이터 볼륨과 DB 연결이 없는 단일 검사만 지원합니다.")
+        preset["stop_on_disk_pressure"] = True
     if type(raw.get("keep_running", False)) is not bool:
         fail("keep_running은 true 또는 false여야 합니다.")
     if raw.get("keep_running"):
@@ -589,9 +619,7 @@ def descriptors(*, with_hub=True):
         job_id + "Returns immediately. Read state, note, schedule.next_check. "
         "Only forecast gives a start range. "
     )
-    wait_hint = (
-        "Check existing jobs with hub_workspace_status(id). Queued = accepted. Never resubmit."
-    )
+    wait_hint = "Queued = accepted. Never resubmit. Check hub_workspace_status(id)."
     fields: list[tuple[str, dict, list]] = [
         (
             status_hint + "{} lists jobs. For active URLs use hub_workspace_capacity. "
@@ -600,17 +628,14 @@ def descriptors(*, with_hub=True):
             [],
         ),
         (
-            "Call hub_workspace_capacity FIRST, even after approval or for reuse. "
-            "실행·재사용 권장 인수: preset, revision from capacity, new request_id. "
-            "All three required for steps, credentials, scripts and DB clients. "
-            "Submit one preset once for ALL steps including the final test. "
-            "Full jobs need a reason. Reuse request_id on retry. "
-            "Use script only for script_language presets, without secrets. "
-            "If credential_scope, call hub_environment(action=prepare,"
-            "preset) once without bindings. "
-            "Wait up to 15s for ports. Reduce CPU and RAM via limits only if limits_supported. "
-            "Check session_cleanup and keep_running. Never guess endpoints. "
-            "Stop only on request. " + wait_hint,
+            "제출은 hub_workspace_capacity({}) 후 한 번만. "
+            "Use preset, capacity revision and fresh request_id, "
+            "even for reuse. One submit covers ALL steps including tests. Full jobs need reason. "
+            "If credential_scope, first call hub_environment(action=prepare,preset) "
+            "once without bindings. "
+            "Only script_language accepts script. Only limits_supported accepts limits. "
+            "Wait up to 15s for ports. Check session_cleanup, keep_running and actual endpoints. "
+            + wait_hint,
             {
                 "preset": {"type": "string"},
                 "revision": {"type": "string", "pattern": "^[a-f0-9]{24}$"},
@@ -618,19 +643,25 @@ def descriptors(*, with_hub=True):
                 "request_id": {
                     "type": "string",
                     "pattern": "^[a-zA-Z0-9_.-]{1,80}$",
-                    "description": "REQUIRED for steps, credentials, DB clients and scripts. "
-                    "Generate a new ASCII job ID even for an approved app. Not the permit.",
+                    "description": "New ASCII job ID, distinct from permit. "
+                    "Reuse on identical retry.",
+                },
+                "additional_after": {
+                    "type": "string",
+                    "pattern": "^" + ITEM + "$",
+                    "description": "Explicit parallel check only. "
+                    "Latest active job ID for this preset. New request_id.",
                 },
                 "permit": {
                     "type": "string",
-                    "description": "Omit for repeated use in this session. "
-                    "For an explicit approval, pass its hub_environment request_id. "
-                    "Use a separate job request_id.",
+                    "description": "Explicit approval: hub_environment request_id. "
+                    "Omit for session grants.",
                 },
                 "script": {
                     "type": "string",
                     "maxLength": 32768,
-                    "description": "Standalone keyless check. No secrets. No network or mounts.",
+                    "description": "Omit unless script_language is set. "
+                    "No secrets, network or mounts.",
                 },
                 "wait_seconds": {"type": "integer", "minimum": 0, "maximum": 15},
                 "limits": {
@@ -646,10 +677,10 @@ def descriptors(*, with_hub=True):
             ["preset"],
         ),
         (
-            "Only on request, cancel queued jobs or stop environments. "
-            + job_id
-            + "Persistent data is retained.",
-            {"id": {"type": "string"}},
+            "Only on request. Check hub_workspace_status(id) first. "
+            "대기 중일 때만 취소하려면 if_state='queued'. "
+            "Send id only for unconditional stops. Keeps persistent data.",
+            {"id": {"type": "string"}, "if_state": {"type": "string", "enum": ["queued"]}},
             ["id"],
         ),
         ("Show this project's workspace storage, including inactive persistent volumes.", {}, []),
@@ -664,9 +695,9 @@ def descriptors(*, with_hub=True):
         props.pop("permit")
         props["request_id"]["description"] = "New ASCII request ID. Reuse for identical retries."
         fields[1] = (
-            "Start an approved project service or test. Check hub_workspace_capacity once "
-            "for revision and budget. One submission includes all dependencies. For full jobs "
-            "give a reason. No credentials. Use script only for script_language. " + wait_hint,
+            "Submit approved work once using hub_workspace_capacity revision. Covers all steps. "
+            "Full jobs need reason. No credentials. Only script_language accepts script. "
+            + wait_hint,
             props,
             ["preset", "revision", "request_id"],
         )
@@ -688,6 +719,12 @@ def descriptors(*, with_hub=True):
     ]
 
 
+class WorkspaceConnection(workspace_inputs.ReceiptConnection):
+    """Finalize any external approval only after all SQLite writes have succeeded."""
+
+    reserve_credential: Callable[[], None] | None = None
+
+
 class Workspace:
     def __init__(self, directory):
         self.directory = Path(directory) / "workspace"
@@ -706,6 +743,7 @@ class Workspace:
             self.path if write else self.path.absolute().as_uri() + "?mode=ro",
             uri=not write,
             timeout=10,
+            factory=WorkspaceConnection,
         )
         db.row_factory = sqlite3.Row
         try:
@@ -736,14 +774,22 @@ class Workspace:
                 with db:
                     events = workspace_queue.watch(db)
                     yield db
+                    disk.mark_release(db, events)
                     signal = workspace_queue.record(db, events)
                     token = self.setting(db, "worker_wake") if signal else None
+                    if db.reserve_credential is not None:
+                        db.reserve_credential()
+                db.new_inputs = None
                 workspace_wakeup.notify(token)
             finally:
                 # A queued script can be cancelled without ever starting a worker.
-                if db.total_changes:
+                if db.total_changes or db.new_inputs:
                     with suppress(sqlite3.Error), db:
                         db.execute("BEGIN IMMEDIATE")
+                        # Reattach only our own file identities after an aborted job insert.
+                        pending_inputs: dict[str, list] = db.new_inputs or {}
+                        for identity, stamp in pending_inputs.items():
+                            workspace_queue.save(db, "spool:" + identity, stamp)
                         try:
                             workspace_inputs.sweep(self, db)
                         except (OSError, RpcError):
@@ -785,6 +831,7 @@ class Workspace:
                         self.save(db, key, remaining)
                         if not remaining:
                             finish_lease(db, row)
+            disk.invalidate(db, project["id"])
             db.execute("DELETE FROM presets WHERE profile=?", scope)
             db.execute("DELETE FROM reuses WHERE profile=?", scope)
             db.execute("DELETE FROM setting WHERE key=?", ("workspace-review:" + project["id"],))
@@ -825,6 +872,20 @@ class Workspace:
     @staticmethod
     def save(db, key, value):
         if key == "policy":
+            previous_policy = Workspace.setting(db, "policy", DEFAULTS)
+            if value != previous_policy:
+                db.execute("DELETE FROM setting WHERE key='cache_auto'")
+                Workspace.save(db, "cache_generation", uuid.uuid4().hex)
+                key_global = "workspace-review:@global"
+                review = Workspace.setting(db, key_global, {})
+                if "cleanup" in review and review.get("status") == "pending":
+                    Workspace.save(db, key_global, {**review, "status": "expired"})
+            if disk.signature(previous_policy) != disk.signature(value):
+                disk.invalidate(db)
+                db.execute(
+                    "DELETE FROM setting WHERE key IN ("
+                    "'disk_pressure','pressure_checked_at','disk_observation','disk_critical')"
+                )
             if value.get("scheduling") != "protected":
                 db.execute("DELETE FROM setting WHERE key='protected_job'")
             if not value.get("observability"):
@@ -928,6 +989,12 @@ class Workspace:
                         require_ignored(root, target)
                     except ValueError as exc:
                         raise RpcError(-32602, str(exc)) from exc
+        before = {r["name"]: json.loads(r["config"]) for r in previous}
+        after = {**before, **configs} if merge else configs
+        if after != before:
+            disk.invalidate(
+                db, project["id"], changed={k for k in before if before[k] != after.get(k)}
+            )
         if merge:
             if len({row["name"] for row in previous} | configs.keys()) > 24:
                 fail("프로젝트마다 최대 24개까지 등록할 수 있습니다.")
@@ -1034,15 +1101,17 @@ class Workspace:
         root = Path(project["root"])
         profile = project["id"]
         scope = (profile, str(root))
-        with self.db() as db:
-            presets = db.execute(
-                "SELECT name,config FROM presets WHERE profile=? AND root=?", scope
-            ).fetchall()
-            jobs = db.execute(
-                "SELECT name,config,state FROM jobs WHERE profile=? AND root=? "
-                "ORDER BY finished IS NULL DESC, created DESC LIMIT 128",
-                scope,
-            ).fetchall()
+        presets, jobs = [], []
+        if self.path.is_file():
+            with self.db(write=False) as db:
+                presets = db.execute(
+                    "SELECT name,config FROM presets WHERE profile=? AND root=?", scope
+                ).fetchall()
+                jobs = db.execute(
+                    "SELECT name,config,state FROM jobs WHERE profile=? AND root=? "
+                    "ORDER BY finished IS NULL DESC, created DESC LIMIT 128",
+                    scope,
+                ).fetchall()
         records: dict = {}
         held = set()
         for row in [*presets, *jobs]:
@@ -1077,6 +1146,12 @@ class Workspace:
             records, key=lambda key: (key not in held, key)
         )[:128]:
             item = {
+                "protected": True,
+                "owner": "project",
+                "regenerable": False,
+                "last_used": None,
+                "expires": None,
+                "measured_at": time.time(),
                 "preset": preset_name,
                 "component": component,
                 "storage": storage,
@@ -1179,6 +1254,18 @@ class Workspace:
                     if "port" in unit
                 ]
             )
+        if config.get("stop_on_disk_pressure"):
+            item["stop_on_disk_pressure"] = True
+        if row["state"] == "running":
+            sample = (
+                context.get("_disk_sample")
+                if context is not None
+                else Workspace.setting(db, "capacity")
+            )
+            if sample and "_disks" in sample:
+                workspace_disk_watch.observe_job(
+                    Workspace, db, item, sample, Workspace.setting(db, "policy", DEFAULTS)
+                )
         if row["state"] == "cleaning":
             item["cleanup"] = "pending"
             if cause := Workspace.setting(db, "cause:" + row["id"]):
@@ -1242,8 +1329,11 @@ class Workspace:
                 and (context.get("available") or {}).get("disk_mib") is not None
             ):
                 available = context["available"].copy()
+                project_free = None if replaced else visible_project_disk(db, row, policy, context)
                 available["disk_mib"] = (
-                    None if replaced else visible_project_disk(db, row, policy, context)
+                    None
+                    if project_free is None
+                    else max(0, min(available["disk_mib"], project_free))
                 )
                 context = {**context, "available": available}
             item["schedule"] = workspace_queue.live(db, row, policy, item["note"], context)
@@ -1258,6 +1348,53 @@ class Workspace:
             ).fetchone()[0]
         if hint := workspace_slots.guidance(item["note"], grouped="steps" in config):
             item["guidance"] = hint
+        if row["state"] == "queued" and not replaced and context.get("available") is not None:
+            active = context.get("_disk_reservations")
+            if active:
+                rows, allocations, raw = active
+                grant = disk.granted_job(db, row, policy)
+                project_free = (
+                    context.get("project_disks", {}).get(row["root"])
+                    if uses_project_disk(config)
+                    else None
+                )
+                view = disk.for_job(
+                    policy,
+                    raw,
+                    rows,
+                    allocations,
+                    row["profile"],
+                    grant,
+                    requested=item["allocation"]["disk_mib"],
+                    project_free=project_free,
+                )
+                schedule = item["schedule"]
+                if view and schedule.get("available") is not None:
+                    visible = schedule["available"].copy()
+                    if not uses_project_disk(config) or project_free is not None:
+                        visible["disk_mib"] = view["available_mib"]
+                        if view.get("shortfall_mib"):
+                            schedule["disk_shortfall_mib"] = view["shortfall_mib"]
+                        if view.get("resume_shortfall_mib"):
+                            schedule["resume_shortfall_mib"] = view["resume_shortfall_mib"]
+                    schedule["available"] = visible
+        if (
+            row["state"] == "queued"
+            and (item["schedule"].get("available") or {}).get("disk_mib") is None
+        ):
+            item["schedule"]["disk_status"] = (
+                "미측정 · 부족량 미확인. 재제출하지 마세요. "
+                f"hub_workspace_capacity(storage={{preset:'{row['name']}'}})로 조회하세요."
+            )
+        if item["note"] in disk.WAIT:
+            item["guidance"] = disk.WAIT[item["note"]]
+        if item["note"] in (
+            "disk_limit_exceeded",
+            "disk_quota_unverified",
+            "disk_approval_expired",
+            "wsl_limit_exceeded",
+        ):
+            item["guidance"] = "작업을 시작하지 않았습니다. 디스크 상한과 일회성 승인을 확인하세요."
         if details:
             if Workspace.setting(db, "policy", {}).get("observability"):
                 observed = Workspace.setting(db, "queue:" + row["id"])
@@ -1338,7 +1475,13 @@ class Workspace:
                     "credential_delivery": row["name"] in linked,
                     **{
                         k: spec[k]
-                        for k in ("script_language", "database", "database_client", "rls")
+                        for k in (
+                            "script_language",
+                            "database",
+                            "database_client",
+                            "rls",
+                            "stop_on_disk_pressure",
+                        )
                         if k in spec
                     },
                     "limits_supported": row["name"] not in linked
@@ -1361,9 +1504,18 @@ class Workspace:
             jobs = db.execute(
                 "SELECT * FROM jobs "
                 + condition
-                + " ORDER BY finished IS NULL DESC, created DESC, id LIMIT 120",
+                + " ORDER BY finished IS NULL DESC, rowid DESC LIMIT 120",
                 scope,
             ).fetchall()
+            counts = dict(
+                db.execute(
+                    "SELECT state,count(*) FROM jobs "
+                    + condition
+                    + (" AND " if condition else " WHERE ")
+                    + "finished IS NULL GROUP BY state",
+                    scope,
+                )
+            )
             policy = self.setting(db, "policy", DEFAULTS)
             context = schedule_context(
                 db, policy, predict=any(j["state"] == "queued" for j in jobs)
@@ -1376,7 +1528,9 @@ class Workspace:
             return {
                 "enabled": bool(choices),
                 **({"queue_stats": stats} if stats else {}),
-                "input_cleanup_pending": self.setting(db, "input_cleanup_pending", False),
+                "cache_in_progress": bool(self.setting(db, "cache_in_progress")),
+                "input_cleanup_pending": self.setting(db, "input_cleanup_pending", False)
+                or workspace_inputs.unverified(self, db),
                 **(
                     {
                         "namespace_owner": kube_guard.identity(project, registration),
@@ -1401,12 +1555,17 @@ class Workspace:
                 **({"requires_hub": blocked} if blocked else {}),
                 "policy": {
                     key: value
-                    for key, value in {**workspace_scheduling.OPTIONS, **policy}.items()
+                    for key, value in {
+                        **workspace_scheduling.OPTIONS,
+                        **disk.OPTIONS,
+                        **policy,
+                    }.items()
                     if key not in {"storage_paths", "windows_drives", "maintenance"}
                 },
                 "capacity": sample,
+                "active_counts": counts,
                 "hub_memory": self.hub_memory.sample(policy.get("observability", False)),
-                "maintenance": self.setting(db, "maintenance"),
+                "maintenance": self.setting(db, "maintenance") if not project else None,
                 "jobs": [
                     {
                         **self.public(db, row, context=context),
@@ -1442,6 +1601,33 @@ class Workspace:
             fail("이 범위에서 해당 실행 작업을 찾을 수 없습니다.")
         return row
 
+    @staticmethod
+    def check_parallel(db, scope, preset, additional_after):
+        """Serialize an extra public job against the active request the caller actually saw."""
+        current = db.execute(
+            "SELECT id,state,config FROM jobs WHERE profile=? AND root=? AND name=? "
+            "AND finished IS NULL ORDER BY rowid DESC LIMIT 1",
+            (*scope, preset),
+        ).fetchone()
+        if current is None:
+            if additional_after is not None:
+                fail("앞선 검사가 끝났습니다. 목록을 확인하고 새로 요청하세요.")
+            return
+        if json.loads(current["config"])["kind"] != "job":
+            fail("같은 이름의 서비스가 남아 있습니다. 종료와 정리가 끝난 뒤 검사하세요.")
+        if additional_after != current["id"]:
+            raise RpcError(
+                -32602,
+                f"{preset} 검사가 이미 접수되었습니다({current['id']}). "
+                "새 요청은 접수하지 않았습니다. hub_workspace_status로 상태를 확인하세요.",
+                {
+                    "reason": "already_active",
+                    "execution": "not_started",
+                    "existing_id": current["id"],
+                    "existing_state": current["state"],
+                },
+            )
+
     def submit(
         self,
         project,
@@ -1457,6 +1643,8 @@ class Workspace:
         script=None,
         task_id=None,
         worktree=None,
+        check_existing=False,
+        additional_after=None,
     ):
         worktrees.ensure_scope(project, requested=worktree)
         identifier(preset)
@@ -1484,6 +1672,10 @@ class Workspace:
                 and config["checkout_id"] != worktrees.identity(project["root"])
             ):
                 fail(worktrees.MESSAGE)
+            if additional_after is not None:
+                identifier(additional_after, ITEM)
+                if config["kind"] != "job" or not request_id or not revision:
+                    fail("추가 검사에는 최신 revision과 새로운 request_id가 필요합니다.")
             if config.get("steps") and (not request_id or not revision):
                 fail("단계별 검사에는 최신 revision과 요청별 request_id를 지정하세요.")
             if config.get("project_registration", registration) != registration:
@@ -1573,6 +1765,9 @@ class Workspace:
                     (request_id, *scope, request_id),
                 ).fetchone()
                 if previous:
+                    once = self.setting(db, "donce:" + previous["id"])
+                    if once and once.get("requester") != disk.requester(actor):
+                        fail("일회성 예산은 제안한 연결에서만 사용할 수 있습니다.")
                     reused = previous["reused_why"] is not None
                     expected_limits = (
                         json.loads(previous["requested_limits"])
@@ -1581,6 +1776,7 @@ class Workspace:
                     )
                     if (
                         previous["name"] != preset
+                        or self.setting(db, "after:" + previous["id"]) != additional_after
                         or previous["reused_why" if reused else "why"] != reason
                         or any(
                             json.loads(previous["config"]).get(k) != config.get(k)
@@ -1609,6 +1805,21 @@ class Workspace:
                             self, db, previous, project, policy, task_id=task_id
                         )
                     return self.public(db, previous)
+            if config["kind"] == "job" and (check_existing or additional_after is not None):
+                self.check_parallel(db, scope, preset, additional_after)
+            if not (consumer and action == "release"):
+                if issue := workspace_footprint.guard(self, policy):
+                    fail(disk.WAIT[issue])
+            if request_id and (approval := self.setting(db, disk.approved_key(project))):
+                if (
+                    approval["request_id"] == request_id
+                    and approval["expires"] > time.time()
+                    and (
+                        approval["preset"] != preset
+                        or approval["requester"] != disk.requester(actor)
+                    )
+                ):
+                    fail("이 요청 ID는 다른 실행 구성 또는 세션의 일회성 예산에 연결돼 있습니다.")
             if (
                 actor is not None
                 and (config.get("database") or config.get("database_client"))
@@ -1634,6 +1845,8 @@ class Workspace:
                     (*scope, preset),
                 ).fetchone()
                 if previous:
+                    if json.loads(previous["config"])["kind"] != "service":
+                        fail("같은 이름의 검사가 남아 있습니다. 종료와 정리가 끝난 뒤 시작하세요.")
                     if any(
                         config.get(k) != json.loads(previous["config"]).get(k)
                         for k in ("_holder", "_provider")
@@ -1689,14 +1902,35 @@ class Workspace:
                             (*scope, request_id, previous["id"], reason, json.dumps(limits)),
                         )
                     workspace_sessions.attach(self, db, previous, project, policy, task_id=task_id)
+                    if request_id and (issue := workspace_footprint.guard(self, policy, db=db)):
+                        fail(disk.WAIT[issue])
                     return self.public(db, previous)
             if consumer and action == "release":
                 fail("사용 중인 공유 서비스가 없습니다.")
             policy = self.setting(db, "policy", DEFAULTS)
+            requested = resources(effective(copy.deepcopy(config)))
+            disk_grant = disk.match_grant(
+                self,
+                db,
+                project,
+                registration,
+                preset,
+                revision,
+                request_id,
+                requested["disk_mib"],
+                policy,
+                bool(limits or script or consumer),
+                actor,
+            )
+            blocked = disk.fixed(
+                policy, requested["disk_mib"], disk_grant, platform=workspace_disks.platform_name()
+            )
+            if blocked:
+                raise RpcError(-32602, blocked["guidance"], blocked)
             exceeded = [
                 f"{key} {amount} > {policy[key]}"
-                for key, amount in resources(effective(copy.deepcopy(config))).items()
-                if amount > policy[key]
+                for key, amount in requested.items()
+                if key != "disk_mib" and amount > policy[key]
             ]
             if exceeded:
                 hint = workspace_scheduling.adjustment(config, policy)
@@ -1714,12 +1948,10 @@ class Workspace:
             if ref and actor is not None:
                 with vault.lock:
                     state = vault.state()
-                    grant = workspace_access.permission(
-                        vault, state, preset, actor, ref[0], proof, job=identity
-                    )
+                    grant = workspace_access.permission(vault, state, preset, actor, ref[0], proof)
                     if grant and policy.get("observability"):
                         terms = state["execution_grants"][grant]
-                        if terms["jobs"] == [identity] and "approval_seconds" in terms:
+                        if not terms["jobs"] and "approval_seconds" in terms:
                             self.save(
                                 db,
                                 "queue:" + identity,
@@ -1737,8 +1969,12 @@ class Workspace:
                         "Use the returned approval ID as permit after approval. " + execution.HOLD,
                     }
                 config["_grant"] = grant
+            if disk_grant:
+                disk.consume(db, disk_grant, identity)
+            if additional_after is not None:
+                self.save(db, "after:" + identity, additional_after)
             if script is not None:
-                workspace_inputs.save(self, identity, script)
+                workspace_inputs.save(self, db, identity, script)
             db.execute(
                 "INSERT INTO jobs(id,profile,root,name,config,request,why,state,note,created) "
                 "VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -1756,11 +1992,33 @@ class Workspace:
             )
             row = self.find(db, project, identity)
             if consumer:
-                return self.update_lease(db, row, peer, action, new=True)
+                result = self.update_lease(db, row, peer, action, new=True)
+                if issue := workspace_footprint.guard(self, policy, db=db):
+                    fail(disk.WAIT[issue])
+                return result
             if actor == "cli" and not workspace_sessions.current.get():
                 self.save(db, "start:" + identity, "cli")
             workspace_sessions.attach(self, db, row, project, policy, new=True, task_id=task_id)
-            return self.public(db, row)
+            if issue := workspace_footprint.guard(self, policy, db=db):
+                fail(disk.WAIT[issue])
+            result = self.public(db, row)
+            if ref and actor is not None:
+                expected = config["_grant"]
+                reference = ref[0]
+
+                def reserve_credential():
+                    # A failed final COMMIT is ambiguous. Do not restore a consumed approval.
+                    if issue := workspace_footprint.guard(self, policy, db=db):
+                        fail(disk.WAIT[issue])
+                    with vault.lock:
+                        reserved = workspace_access.permission(
+                            vault, vault.state(), preset, actor, reference, expected, job=identity
+                        )
+                        if reserved != expected:
+                            fail("인증정보 승인이 변경됐습니다. 작업을 접수하지 않았습니다.")
+
+                db.reserve_credential = reserve_credential
+            return result
 
     def update_lease(self, db, row, peer, action, new=False):
         key = "lease:" + row["id"]
@@ -1837,9 +2095,18 @@ class Workspace:
             )
         return self.public(db, self.find(db, project, identity))
 
-    def stop(self, project, identity):
+    def request_stop(self, project, arguments):
+        args = shape(arguments, ("id", "if_state"), ("id",))
+        if "if_state" in args and args["if_state"] != "queued":
+            fail("대기 중인 작업만 취소하려면 if_state에 queued를 지정하세요.")
+        return self.stop(project, args["id"], queued_only="if_state" in args)
+
+    def stop(self, project, identity, *, queued_only=False):
         with self.db() as db:
             row = self.find(db, project, identity)
+            # Recheck under the writer lock before releasing even a single session's lease.
+            if queued_only and row["state"] != "queued":
+                fail("이미 대기 상태를 벗어났습니다. 중지하지 않았습니다. 상태를 다시 확인하세요.")
             session = workspace_sessions.current.get()
             if session:
                 key = "agent:" + identity
@@ -1876,6 +2143,7 @@ class Workspace:
                         "preset",
                         "reason",
                         "request_id",
+                        "additional_after",
                         "wait_seconds",
                         "limits",
                         "revision",
@@ -1885,14 +2153,17 @@ class Workspace:
                     ("preset",) if self.with_hub else ("preset", "request_id", "revision"),
                 )
             )
-            if any(key in args and args[key] is None for key in ("revision", "request_id")):
+            if any(
+                key in args and args[key] is None
+                for key in ("revision", "request_id", "additional_after")
+            ):
                 fail("실행 구성의 revision과 고유한 request_id를 확인하세요.")
             if not self.with_hub and "permit" in args:
                 fail("인증정보를 사용하는 실행은 Hub를 함께 설치하세요.")
             wait = integer(args.pop("wait_seconds", 0), 0, 15)
             if active and not active(task_id):
                 fail("이미 종료된 작업입니다.")
-            job = self.submit(project, **args, task_id=task_id, actor=actor)
+            job = self.submit(project, **args, task_id=task_id, actor=actor, check_existing=True)
             if job.get("status") in ("approval_required", "owner_required"):
                 return job
             if active and not active(task_id):
@@ -1919,7 +2190,7 @@ class Workspace:
         if tool == NAMES[3]:
             shape(arguments, ())
             return self.volumes(project)
-        return self.stop(project, shape(arguments, ("id",), ("id",))["id"])
+        return self.request_stop(project, arguments)
 
     def wake(self):
         with self.db() as db:
@@ -2142,19 +2413,37 @@ def schedule_context(db, policy, *, predict=True):
             "error": "worker_sample_stale",
             "gpu": "unknown",
         }
+    if "_disks" in sample and workspace_disk_watch.can_observe(capacity):
+        capacity.update(
+            disk_on_hold=Workspace.setting(db, "disk_pressure", False),
+            disk_platform=sample["_disks"]["platform"],
+        )
+        if disk.obsolete(db, sample) or not disk.fresh(sample["_disks"]):
+            capacity["error"] = "disk_measurement_pending"
+        elif sample.get("_disk_policy") != disk.signature(policy):
+            capacity["error"] = "disk_location_changed"
     if not policy.get("pressure_guard"):
         capacity.pop("pressure_reason", None)
         capacity.pop("pressure", None)
     view["capacity"] = capacity
-    if capacity.get("error"):
+    if not workspace_disk_watch.can_observe(capacity):
         return view
     rows = db.execute(
-        "SELECT id,profile,root,name,created,started,finished,config,state,note,target "
+        "SELECT id,profile,root,name,created,started,finished,config,state,note,target,request "
         "FROM jobs WHERE finished IS NULL ORDER BY created,id"
     ).fetchall()
     active = [r for r in rows if r["state"] in RESERVED]
     totals = [resources(effective(json.loads(r["config"]))) for r in active]
+    if "_disks" in sample:
+        view["_disk_sample"] = sample
+        if alert := workspace_disk_watch.warning(
+            *disk.physical(policy, sample["_disks"]), sum(t["disk_mib"] for t in totals)
+        ):
+            capacity["disk_watch"] = alert
+    if capacity.get("error"):
+        return view
     left = capacity_left(policy, sample, totals, active)
+    view["_disk_reservations"] = (active, totals, sample)
     capacity["available"] = {key: left[key] for key in KEYS}
     visible = left.copy()
     if type(sample.get("gpu")) not in (int, float):
@@ -2167,6 +2456,8 @@ def schedule_context(db, policy, *, predict=True):
         or not policy.get("shadow")
         or policy["pause_new"]
         or capacity.get("pressure_reason")
+        or capacity.get("disk_on_hold")
+        or Workspace.setting(db, "cache_in_progress")
         or workspace_scheduling.released_since(db, previous, sample["sampled_at"])
         or len(rows) > workspace_forecast.MAX_JOBS
         or not any(row["state"] == "queued" for row in rows)
@@ -2179,6 +2470,9 @@ def schedule_context(db, policy, *, predict=True):
         if time.monotonic() > deadline:
             return view
         if row["state"] == "running" and Workspace.public(db, row)["note"]:
+            return view
+        if Workspace.setting(db, "donce:" + row["id"]):
+            # The shadow simulation cannot promise start times for expiring exceptions.
             return view
         timing = Workspace.setting(db, "queue:" + row["id"], {})
         item = dict(row)
@@ -2207,12 +2501,18 @@ def schedule_context(db, policy, *, predict=True):
     return view
 
 
-def project_disk_available(root, active, totals, reserve):
+def project_disk_available(root, active, totals, reserve, *, measured=False):
     device = Path(root).stat().st_dev
     available = shutil.disk_usage(root).free // 1024**2 - reserve
     for row, allocation in zip(active, totals, strict=True):
+        # With independent host evidence, only project mounts consume this extra boundary.
+        # Older aggregate samples cannot distinguish the runtime volume from this device.
+        if measured and "config" in row.keys() and not uses_project_disk(json.loads(row["config"])):
+            continue
+        proof = row["disk_proof"] if "disk_proof" in row.keys() else None
+        mounted = json.loads(proof).get("root") if proof else None
         try:
-            if Path(row["root"]).stat().st_dev != device:
+            if (mounted if mounted is not None else Path(row["root"]).stat().st_dev) != device:
                 continue
         except OSError:
             pass
@@ -2229,19 +2529,20 @@ def visible_project_disk(db, row, policy, context):
     root = row["root"]
     cached = context.setdefault("project_disks", {})
     if root not in cached:
-        active = db.execute(
-            "SELECT root,config FROM jobs WHERE state IN ('starting','running','cleaning')"
-        ).fetchall()
+        active = disk.residents(db)
         allocations = [resources(effective(json.loads(r["config"]))) for r in active]
         try:
-            spare = project_disk_available(root, active, allocations, policy["disk_reserve"])
-            cached[root] = max(0, min(context["available"]["disk_mib"], spare))
+            raw = context.get("_disk_reservations", (None, None, {}))[2]
+            spare = project_disk_available(
+                root, active, allocations, policy["disk_reserve"], measured=bool(raw.get("_disks"))
+            )
+            cached[root] = spare
         except OSError:
             cached[root] = None
     return cached[root]
 
 
-def protect_project_disk(guard, root):
+def protect_project_disk(guard, root, *, measured=False):
     """A host-wide budget can be larger than the filesystem containing this volume."""
     if not guard or not uses_project_disk(guard.preset):
         return None
@@ -2252,6 +2553,7 @@ def protect_project_disk(guard, root):
             guard.residents,
             [resources(p) for p in guard.configs],
             guard.policy["disk_reserve"],
+            measured=measured,
         )
         return device, max(0, remaining - guard.needs["disk_mib"])
     except OSError:
@@ -2269,9 +2571,7 @@ def fits_project_disk(hold, root, needs):
 
 def candidate(db, policy, sample, projects, *, defer_fixed=False, inspect_only=False):
     rows = db.execute("SELECT * FROM jobs WHERE state='queued' ORDER BY created,id").fetchall()
-    active = db.execute(
-        "SELECT * FROM jobs WHERE state IN ('starting','running','cleaning')"
-    ).fetchall()
+    active = disk.residents(db)
     active_presets = [effective(json.loads(row["config"])) for row in active]
     totals = [resources(preset) for preset in active_presets]
     active_ports = {
@@ -2303,8 +2603,14 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False, inspect_only=F
         for row in db.execute("SELECT key,value FROM setting WHERE key LIKE 'retry:%'")
     }
     now = time.time()
+    for queued in rows:
+        identity = queued["id"]
+        if identity in retries and retries[identity] <= now and queued["note"] in disk.RETRYABLE:
+            del retries[identity]
+            db.execute("DELETE FROM setting WHERE key=?", ("retry:" + identity,))
 
     progress = workspace_queue.queue_state(db)
+    sweeping = Workspace.setting(db, "cache_in_progress")
     previous = workspace_scheduling.held(db)
     left = capacity_left(policy, sample, totals, active)
     guard = None
@@ -2346,7 +2652,23 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False, inspect_only=F
             continue
         preset = admission_preset(db, row, preset)
         needs = resources(effective(copy.deepcopy(preset)))
+        grant = disk.granted_job(db, row, policy)
+        blocked = disk.fixed(
+            policy,
+            needs["disk_mib"],
+            grant,
+            platform=sample.get("_disks", {}).get("platform") or workspace_disks.platform_name(),
+        )
+        if blocked or grant is False:
+            note = "disk_approval_expired" if grant is False else blocked["reason"]
+            db.execute(
+                "UPDATE jobs SET state='failed',note=?,finished=? WHERE id=?",
+                (note, time.time(), row["id"]),
+            )
+            continue
         reason = "paused_by_owner" if policy["pause_new"] else sample.get("error")
+        if not reason and sweeping:
+            reason = "cache_cleanup"
         if not reason and policy.get("pressure_guard"):
             reason = sample.get("pressure_reason")
         if not reason and not 0 <= time.time() - sample["sampled_at"] <= 45:
@@ -2399,6 +2721,13 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False, inspect_only=F
                 reason = "gpu_budget"
         if not reason:
             for key in KEYS:
+                if key == "disk_mib":
+                    if not 0 <= time.time() - sample["sampled_at"] <= 45:
+                        reason = "worker_sample_stale"
+                        break
+                    spare = disk.available(policy, sample, active, totals, row["profile"], grant)
+                    reason = disk.deferred(policy, sample, needs[key], spare)
+                    break
                 available = left[key]
                 if available is None:
                     reason = "capacity_unknown"
@@ -2409,7 +2738,11 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False, inspect_only=F
         if not reason and uses_project_disk(preset):
             try:
                 available = project_disk_available(
-                    row["root"], active, totals, policy["disk_reserve"]
+                    row["root"],
+                    active,
+                    totals,
+                    policy["disk_reserve"],
+                    measured=bool(sample.get("_disks")),
                 )
                 if needs["disk_mib"] > available:
                     reason = "project_disk_budget"
@@ -2440,7 +2773,11 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False, inspect_only=F
                 preset,
                 needs,
                 reason,
-                policy,
+                {
+                    **policy,
+                    "disk_mib": disk.ceiling(policy, grant),
+                    "project_disk_mib": disk.project_limit(policy, grant),
+                },
                 previous,
                 active,
                 active_presets,
@@ -2448,7 +2785,9 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False, inspect_only=F
                 left,
                 healthy,
             )
-            disk_hold = protect_project_disk(guard, row["root"])
+            disk_hold = protect_project_disk(
+                guard, row["root"], measured=bool(sample.get("_disks"))
+            )
         if (
             row["id"] == previous.get("id")
             and not guard
@@ -2463,7 +2802,10 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False, inspect_only=F
             and guard
             and (
                 not guard.fits(row, preset, needs, slot)
-                or not fits_project_disk(disk_hold, row["root"], needs)
+                or (
+                    uses_project_disk(preset)
+                    and not fits_project_disk(disk_hold, row["root"], needs)
+                )
             )
         ):
             reason = "waiting_for_protected_job"
@@ -2475,6 +2817,16 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False, inspect_only=F
         start = time.time()
         if not reason and not 0 <= start - sample["sampled_at"] <= 45:
             reason = "worker_sample_stale"
+        location = None
+        if not reason and "_disks" in sample:
+            try:
+                location = disk.proof(
+                    sample, row["root"] if uses_project_disk(preset) else None, policy
+                )
+                if not disk.fresh(sample["_disks"]):
+                    reason = "disk_measurement_pending"
+            except OSError:
+                reason = "project_disk_unknown"
         if not reason and inspect_only:
             reason = "awaiting_dispatch"
         if reason:
@@ -2498,7 +2850,11 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False, inspect_only=F
             preset["_quick_slot"] = True
         if "_limits" in preset or slot == "quick":
             db.execute("UPDATE jobs SET config=? WHERE id=?", (json.dumps(preset), row["id"]))
-        return entry(db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone())
+        job = entry(db.execute("SELECT * FROM jobs WHERE id=?", (row["id"],)).fetchone())
+        if location is not None:
+            job["disk_proof"] = location
+            Workspace.save(db, "ddisk:" + row["id"], location)
+        return job
     workspace_scheduling.remember(db, previous, guard)
     return None
 
@@ -2612,6 +2968,8 @@ def reconcile(workspace, runtime, row):
                 target = db.execute("SELECT target FROM jobs WHERE id=?", (identity,)).fetchone()[0]
         with workspace.db(write=False) as db:
             job["measure_outcome"] = workspace.setting(db, "policy", {}).get("observability", False)
+            if proof := workspace.setting(db, "ddisk:" + identity):
+                job["disk_proof"] = proof
             job["resource_ids"] = workspace.setting(db, "kuids:" + identity, {})
             if config["backend"] == "k3s":
                 job["claim_ids"] = workspace.setting(db, "claim:" + identity, {})
@@ -2804,7 +3162,8 @@ def prune_history(db):
     db.execute("DELETE FROM reuses WHERE job NOT IN (SELECT id FROM jobs)")
     db.execute(
         "DELETE FROM setting WHERE (key LIKE 'stats:%' OR key LIKE "
-        "'lease:%' OR key LIKE 'agent:%' OR key LIKE 'check:%' "
+        "'lease:%' OR key LIKE 'agent:%' OR key LIKE 'check:%' OR key LIKE 'donce:%' "
+        "OR key LIKE 'ddisk:%' OR key LIKE 'after:%' "
         "OR key LIKE 'owner:%' OR key LIKE 'start:%' OR key LIKE 'claim:%' OR key LIKE 'kuids:%' "
         "OR key LIKE 'retry:%' OR key LIKE 'clean:%' OR key LIKE 'cause:%' OR key LIKE 'phase:%' "
         "OR key LIKE 'ended:%' OR key LIKE 'stage:%' OR key LIKE 'queue:%') "
@@ -2820,6 +3179,9 @@ def admission_sample(workspace, db, sample, policy):
     if "_memory_usage" in sample and not policy.get("observability"):
         sample = sample.copy()
         sample.pop("_memory_usage")
+    sample = disk.refresh(db, policy, sample)
+    if issue := workspace_footprint.guard(workspace, policy):
+        sample = {**sample, "error": issue}
     if prior != sample:
         workspace.save(db, "capacity", sample)
     return sample
@@ -2827,7 +3189,9 @@ def admission_sample(workspace, db, sample, policy):
 
 def tick(workspace, runtime, sample):
     with workspace.db() as db:
-        sample = admission_sample(workspace, db, sample, workspace.setting(db, "policy", DEFAULTS))
+        policy = workspace.setting(db, "policy", DEFAULTS)
+        sample = admission_sample(workspace, db, sample, policy)
+        workspace_disk_watch.respond(workspace, db, policy, sample)
         db.execute(
             "UPDATE jobs SET state='failed',note='queue_expired',finished=? "
             "WHERE state='queued' AND created<?",
@@ -2904,6 +3268,9 @@ def tick(workspace, runtime, sample):
                 running.append(launches.submit(launch, workspace, runtime, job))
         for start in running:
             start.result()
+    with workspace.db(write=False) as db:
+        if disk.obsolete(db, sample):
+            return bool(db.execute("SELECT 1 FROM jobs WHERE state='queued' LIMIT 1").fetchone())
     if len(running) == 2:
         with workspace.db() as db:
             if not db.execute("SELECT 1 FROM jobs WHERE state='queued' LIMIT 1").fetchone():
@@ -2940,6 +3307,44 @@ def delegated_database_allowed(workspace, project, initiator):
     return True
 
 
+@contextmanager
+def preflight_disk(workspace, job):
+    """Probe outside the lock, then read the reservation and its observation together."""
+    if "disk_proof" not in job:
+        with workspace.db(write=False) as db:
+            yield db, None
+        return
+    with workspace.db(write=False) as db:
+        current = workspace.setting(db, "policy", DEFAULTS)
+    # Concurrent workers can finish probes out of order. Never retry a create command.
+    for _ in range(3):
+        try:
+            evidence = {"_disks": workspace_disks.probe(workspace.directory, current)}
+            with workspace.db() as db:
+                if disk.signature(workspace.setting(db, "policy", DEFAULTS)) != disk.signature(
+                    current
+                ):
+                    issue = "disk_location_changed"
+                # Coarse clocks can assign the same timestamp to conflicting probes.
+                elif disk.obsolete(db, evidence, include_ties=True):
+                    if not disk.equivalent(db, current, evidence["_disks"]):
+                        continue
+                    issue = None
+                else:
+                    # Commit pressure before a wait or rejection can roll back the hold.
+                    issue = disk.refresh(db, current, evidence).get("error")
+        except RUNTIME_ERRORS:
+            raise kube_resources.AdmissionError("disk_measurement_pending") from None
+        if issue:
+            raise kube_resources.AdmissionError(issue)
+        with workspace.db(write=False) as db:
+            if not disk.equivalent(db, current, evidence["_disks"]):
+                continue
+            yield db, evidence["_disks"]
+            return
+    raise kube_resources.AdmissionError("disk_measurement_pending")
+
+
 def before_create(workspace, job):
     """Revalidate after cluster admission and again after reading ephemeral inputs."""
     cfg = job["preset"]
@@ -2951,20 +3356,53 @@ def before_create(workspace, job):
         kube_resources.require(
             delegated_database_allowed(workspace, project, initiator), "manual_database"
         )
-    with workspace.db(write=False) as db:
+    with preflight_disk(workspace, job) as (db, disk_evidence):
         record = workspace.find(db, project, job["id"])
         policy = workspace.setting(db, "policy", DEFAULTS)
+        grant = disk.granted_job(db, record, policy)
         present = db.execute(
             "SELECT config FROM presets WHERE profile=? AND root=? AND name=?",
             (job["profile"], job["root"], job["name"]),
         ).fetchone()
-        active = db.execute(
-            "SELECT profile,config FROM jobs WHERE state IN ('starting','running','cleaning')"
-        ).fetchall()
+        active = disk.residents(db)
         allocations = [resources(effective(json.loads(r["config"]))) for r in active]
+        kube_resources.require(grant is not False, "disk_approval_expired")
+        reserved = sum(alloc["disk_mib"] for alloc in allocations)
+        kube_resources.require(
+            not policy.get("require_disk_quota")
+            and reserved <= disk.ceiling(policy, grant)
+            and disk.project_reserved(active, allocations, job["profile"])
+            <= disk.project_limit(policy, grant),
+            "disk_limit_exceeded",
+        )
+        if issue := workspace_footprint.guard(workspace, policy):
+            raise kube_resources.AdmissionError(issue)
+        if disk_evidence:
+            issue = disk.recheck(
+                job["disk_proof"],
+                policy,
+                disk_evidence,
+                reserved,
+                job["root"],
+                held=workspace.setting(db, "disk_pressure", False),
+            )
+            kube_resources.require(not issue, issue or "disk_measurement_pending")
+            if uses_project_disk(cfg):
+                try:
+                    spare = project_disk_available(
+                        job["root"], active, allocations, policy["disk_reserve"], measured=True
+                    )
+                except OSError:
+                    kube_resources.require(False, "project_disk_unknown")
+                else:
+                    kube_resources.require(spare >= 0, "project_disk_budget")
         kube_resources.require(
             workspace_slots.within_limit(policy, active, job["profile"])
-            and all(sum(alloc[k] for alloc in allocations) <= policy[k] for k in resources(cfg))
+            and all(
+                sum(alloc[k] for alloc in allocations) <= policy[k]
+                for k in resources(cfg)
+                if k != "disk_mib"
+            )
             and record["state"] == "starting"
             and not record["target"]
             and present
@@ -3104,11 +3542,20 @@ def launch(workspace, runtime, work):
             reason = "step_start_failed:" + step
         with workspace.db() as db:
             if (
-                cfg["backend"] == "k3s"
-                and not work.get("admitted")
+                not work.get("admitted")
                 and isinstance(exc, kube_resources.AdmissionError)
-                and reason in kube_resources.RETRYABLE
-                and not workspace.setting(db, "kuids:" + work["id"])
+                and (
+                    (
+                        cfg["backend"] == "k3s"
+                        and reason in kube_resources.RETRYABLE
+                        and not workspace.setting(db, "kuids:" + work["id"])
+                    )
+                    or (
+                        reason in disk.RETRYABLE
+                        and "disk_proof" in work
+                        and not work.get("creation_started")
+                    )
+                )
             ):
                 fresh = json.loads(row["config"])
                 fresh.pop("_quick_slot", None)
@@ -3118,6 +3565,11 @@ def launch(workspace, runtime, work):
                     (reason, json.dumps(fresh), work["id"]),
                 )
                 if changed.rowcount:
+                    if reason in disk.RETRYABLE:
+                        if cfg["backend"] == "k3s":
+                            db.execute("DELETE FROM setting WHERE key=?", ("kuids:" + work["id"],))
+                        workspace.save(db, "disk_released_at", time.time())
+                        db.execute("DELETE FROM setting WHERE key=?", ("ddisk:" + work["id"],))
                     workspace.save(db, "retry:" + work["id"], time.time() + 5)
                     return
             if work.get("admitted") or (
@@ -3163,6 +3615,8 @@ def _run_worker(workspace, runtime, once, idle_exit):
 
 
 def _dispatch(workspace, runtime, once, idle_exit, pause):
+    from joongi_hub import workspace_retention as retention
+
     cached = None
     sampled_policy = None
     while True:
@@ -3173,17 +3627,28 @@ def _dispatch(workspace, runtime, once, idle_exit, pause):
                 db.execute("SELECT 1 FROM jobs WHERE finished IS NULL LIMIT 1").fetchone()
             )
             last = workspace.setting(db, "maintenance", {}).get("checked_at", 0)
-            maintenance = policy["maintenance"] and time.time() - last > 3600
+            interrupted = bool(workspace.setting(db, "cache_in_progress"))
+            maintenance = (
+                not interrupted
+                and retention.auto_enabled(workspace, db, policy)
+                and time.time() - last > 3600
+                and retention.eligible(db)
+            )
             if not has_jobs:
                 prune_history(db)
-            if idle_exit and not has_jobs and not maintenance:
+            if idle_exit and not has_jobs and not maintenance and not interrupted:
                 workspace.save(db, "worker_seen", 0)
                 return
-            if cached and workspace_scheduling.released_since(
-                db, workspace_scheduling.held(db), cached["sampled_at"]
+            if cached and (
+                disk.obsolete(db, cached)
+                or workspace_scheduling.released_since(
+                    db, workspace_scheduling.held(db), cached["sampled_at"]
+                )
             ):
                 cached = None
             workspace.save(db, "worker_seen", 0 if once else time.time())
+        if interrupted:
+            retention.recover(workspace)
         if has_jobs or once:
             try:
                 if (
@@ -3194,6 +3659,8 @@ def _dispatch(workspace, runtime, once, idle_exit, pause):
                     sample = cached
                 else:
                     sample = workspace_pressure.observe(workspace, policy, host_sample)
+                    if "_disks" in sample:
+                        sample["_disk_policy"] = disk.signature(policy)
                     cached = sample
                     sampled_policy = policy
             except RUNTIME_ERRORS:
@@ -3214,37 +3681,12 @@ def _dispatch(workspace, runtime, once, idle_exit, pause):
         else:
             follow_up = False
         if maintenance:
-            maintain(workspace, runtime, policy["maintenance"])
+            with suppress(RpcError, OSError, sqlite3.Error):
+                retention.execute(workspace, runtime)
+            cached = None
         if once:
             return
         pause(0.1 if follow_up else (5 if has_jobs else 10))
-
-
-def maintain(workspace, runtime, configuration):
-    with workspace.db() as db:
-        if (
-            not configuration
-            or workspace.setting(db, "policy", DEFAULTS)["maintenance"] != configuration
-        ):
-            return
-        if db.execute(
-            "SELECT 1 FROM jobs WHERE started IS NOT NULL AND finished IS NULL"
-        ).fetchone():
-            return
-        protected = {
-            unit["image"]
-            for row in db.execute(
-                "SELECT config FROM presets UNION SELECT config FROM jobs WHERE finished IS NULL"
-            )
-            for unit in json.loads(row["config"])["components"].values()
-        }
-    try:
-        removed = runtime.clean(configuration, protected)
-        report = {"checked_at": time.time(), "removed_images": removed, "state": "completed"}
-    except RUNTIME_ERRORS:
-        report = {"checked_at": time.time(), "state": "failed"}
-    with workspace.db() as db:
-        workspace.save(db, "maintenance", report)
 
 
 def register(subparsers, state_dir):
@@ -3258,7 +3700,11 @@ def register(subparsers, state_dir):
     )
     register_project.add_argument("project")
     register_project.add_argument("root", type=Path)
-    operations.add_parser("capacity").add_argument("--project")
+    capacity = operations.add_parser("capacity")
+    capacity.add_argument("--project")
+    capacity.add_argument(
+        "--storage", help='Read-only storage query as JSON, e.g. {"requested_mib":128}'
+    )
     submit = operations.add_parser(
         "submit", help="Queue one reviewed preset. Use capacity to get revision."
     )
@@ -3266,6 +3712,9 @@ def register(subparsers, state_dir):
     submit.add_argument("preset")
     submit.add_argument("--revision", required=True)
     submit.add_argument("--request-id", required=True)
+    submit.add_argument(
+        "--additional-after", help="Latest active job ID for an explicit extra check"
+    )
     submit.add_argument("--reason", default="")
     submit.add_argument("--wait-seconds", default=0, type=int)
     submit.add_argument("--cpu-millicores", type=int)
@@ -3293,7 +3742,9 @@ def register(subparsers, state_dir):
     claim.add_argument("component")
     claim.add_argument("--release-uid")
     claim.add_argument("--revision")
-    operations.add_parser("stop").add_argument("id")
+    stop = operations.add_parser("stop")
+    stop.add_argument("id")
+    stop.add_argument("--if-state", choices=["queued"])
     work = operations.add_parser("worker")
     work.add_argument("--once", action="store_true")
     work.add_argument("--idle-exit", action="store_true", help=argparse.SUPPRESS)
@@ -3322,8 +3773,15 @@ def cli(args):
 
             project = projects.get(args.project) if args.project else None
             if args.operation == "capacity":
+                storage = getattr(args, "storage", None)
+                query = {}
+                if storage is not None:
+                    try:
+                        query["storage"] = json.loads(storage)
+                    except (ValueError, RecursionError):
+                        fail("--storage에는 JSON 객체를 입력하세요.")
                 response = workspace_modules.invoke(
-                    workspace, project, workspace_modules.CAPACITY, {}
+                    workspace, project, workspace_modules.CAPACITY, query
                 )
             elif args.operation == "lease":
                 response = workspace_modules.invoke(
@@ -3350,6 +3808,11 @@ def cli(args):
                         "preset": args.preset,
                         "revision": args.revision,
                         "request_id": args.request_id,
+                        **(
+                            {"additional_after": args.additional_after}
+                            if getattr(args, "additional_after", None) is not None
+                            else {}
+                        ),
                         "reason": args.reason,
                         "wait_seconds": args.wait_seconds,
                         **({"limits": limits} if limits else {}),
@@ -3383,7 +3846,9 @@ def cli(args):
         elif args.operation == "policy":
             response = workspace.apply_policy(json.loads(load_small(args.file)))
         elif args.operation == "stop":
-            response = workspace.stop(None, args.id)
+            response = workspace.stop(
+                None, args.id, queued_only=getattr(args, "if_state", None) == "queued"
+            )
         elif args.operation == "volumes":
             response = workspace.volumes(projects.get(args.project))
         else:

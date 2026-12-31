@@ -42,7 +42,7 @@
 
 ### 추천 MCP에서 시작하기
 
-**MCP 연결 → 추천 MCP**에서 Notion 또는 GitHub를 고르면 공식 주소가 등록 폼에 채워집니다. 주소를 검토한 뒤 저장하세요. Notion은 OAuth로 로그인하고 GitHub는 **인증**에서 Bearer 토큰을 설정합니다. 마지막으로 **연결 확인**을 눌러 도구를 불러옵니다. [Notion 공식 안내](https://developers.notion.com/guides/mcp/build-mcp-client) · [GitHub 공식 안내](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md)
+첫 화면의 **추천 MCP 보기**를 누르거나 **MCP 연결 → 추천 MCP**를 펼치세요. Notion 또는 GitHub 옆의 **등록 준비**를 누르면 공식 주소가 등록 폼에 채워집니다. 주소를 검토한 뒤 저장하세요. Notion은 OAuth로 로그인하고 GitHub는 **인증**에서 Bearer 토큰을 설정합니다. 마지막으로 **연결 확인**을 눌러 도구를 불러옵니다. [Notion 공식 안내](https://developers.notion.com/guides/mcp/build-mcp-client) · [GitHub 공식 안내](https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md)
 
 [![추천 MCP를 펼치면 Notion과 GitHub 옆에 등록 준비 버튼이 나타납니다.](../screens/servers.png)](../screens/servers.png)
 

@@ -156,16 +156,22 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
         )
 
     parser.renderer.rules["fence"] = render_fence
-    parser.renderer.rules["table_open"] = lambda *_: (
-        '<div class="table-scroll" role="region" aria-label="문서 표" tabindex="0">'
-        '<table role="table">'
-    )
+
+    def render_table(tokens, index, *_):
+        label = html.escape(tokens[index].meta["table_label"], quote=True)
+        return (
+            f'<div class="table-scroll" role="region" aria-label="{label}" tabindex="0">'
+            '<table role="table">'
+        )
+
+    parser.renderer.rules["table_open"] = render_table
     parser.renderer.rules["table_close"] = lambda *_: "</table></div>\n"
     pages = {}
     for source in sources:
         tokens = parser.parse(content((root / source).read_text(encoding="utf-8")))
         label_tables(tokens)
         headings = []
+        table_number = 0
         counts = {}
         for i, token in enumerate(tokens):
             if token.type == "heading_open":
@@ -179,6 +185,10 @@ def build_docs(root: Path, output: Path, public_file, *, analytics=False) -> int
                 identifier = "section-" + base + (f"-{count}" if count else "")
                 token.attrSet("id", identifier)
                 headings.append((token.tag, label, identifier))
+            elif token.type == "table_open":
+                table_number += 1
+                section = headings[-1][1] if headings else source.stem
+                token.meta["table_label"] = f"{section} · 표 {table_number}"
         pages[source] = {
             "tokens": tokens,
             "headings": headings,

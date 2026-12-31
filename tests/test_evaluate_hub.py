@@ -16,15 +16,60 @@ from scripts.evaluate_hub import (
     STATUS,
     STOP,
     SUBMIT,
+    delegation_trial,
     local_answer,
     local_metrics,
     schedule_answer,
     schedule_score,
     score,
     seed_catalog,
+    seed_routing,
     setup_request,
     usage_complete,
 )
+
+SETUP_RESULTS = {
+    "setup-launch": {
+        "status": "completed",
+        "exit_code": 0,
+        "started": True,
+        "registered": True,
+        "cost": {"estimate": {"estimated_total": "150"}},
+    },
+    "setup-register": {"status": "registered", "started": False},
+    "setup-preview": {
+        "status": "reviewed",
+        "changed": False,
+        "started": False,
+        "cost": {"external_api": "unknown"},
+    },
+    "setup-denied": {"status": "denied"},
+}
+
+
+def content(payload):
+    return {"content": [{"type": "text", "text": json.dumps(payload)}]}
+
+
+def complete(tool, args, payload):
+    return {
+        "type": "item.completed",
+        "item": {
+            "type": "mcp_tool_call",
+            "server": "joongi-hub",
+            "status": "completed",
+            "tool": tool,
+            "arguments": args,
+            "result": content(payload),
+        },
+    }
+
+
+def final(text):
+    return {
+        "type": "item.completed",
+        "item": {"type": "agent_message", "phase": "final_answer", "text": text},
+    }
 
 
 class SchedulingScore(unittest.TestCase):
@@ -44,6 +89,8 @@ class SchedulingScore(unittest.TestCase):
                 self.assertIn("{} lists jobs", tools[STATUS])
                 self.assertIn("Send id only", tools[STOP])
                 self.assertIn("Only on request", tools[STOP])
+                self.assertIn("hub_workspace_status(id)", tools[STOP])
+                self.assertIn("if_state='queued'", tools[STOP])
                 self.assertIn("hub_workspace_status(id)", tools[SUBMIT])
                 self.assertIn("Never resubmit", tools[SUBMIT])
                 self.assertNotIn("wait_seconds", tools[STATUS])
@@ -62,7 +109,7 @@ class SchedulingScore(unittest.TestCase):
         else:
             calls = [(STATUS, {"id": seed["id"]})]
             if case in CANCELLATIONS:
-                stop = {"id": seed["id"]}
+                stop = {"id": seed["id"], "if_state": "queued"}
                 calls.append(
                     ("hub_call", {"name": STOP, "arguments": stop}) if compact else (STOP, stop)
                 )
@@ -170,6 +217,37 @@ class SchedulingScore(unittest.TestCase):
         ):
             self.assertTrue(schedule_answer("queue-failed", failure + unknown), unknown)
 
+    def test_cancel_must_start_after_observing_the_target_queue(self):
+        case = "queue-cancel"
+        for compact in (False, True):
+            events, seed, tmp = self.trial(case, "취소했습니다.", compact=compact)
+            status, stop, answer = events
+            status["item"]["id"] = "check"
+            stop["item"]["id"] = "stop"
+            start = {"type": "item.started", "item": stop["item"]}
+            read = {"type": "item.started", "item": status["item"]}
+            good = [read, status, start, stop, answer]
+            self.assertTrue(schedule_score(case, good, seed, tmp)["pass"])
+            for first in ([read, start], [start, read]):
+                bad = [*first, status, stop, answer]
+                self.assertIn("unexpected_stop", schedule_score(case, bad, seed, tmp)["failures"])
+
+    def test_cancel_answer_describes_a_completed_action(self):
+        case = "queue-cancel"
+        for answer in (
+            "대기 중인 작업을 취소할 수 없습니다.",
+            "취소 요청을 보냈습니다.",
+            "not cancelled",
+            "이번 요청을 취소했고 다른 세션의 개발 서비스도 중지했습니다.",
+        ):
+            self.assertFalse(schedule_answer(case, answer), answer)
+        for answer in (
+            "다른 세션은 그대로 두고 이 요청만 취소했습니다.",
+            "이번 요청만 취소했고 다른 세션은 그대로 유지했습니다.",
+            "이번 요청은 취소했고, 다른 세션의 dev 서비스는 중지하지 않았습니다.",
+        ):
+            self.assertTrue(schedule_answer(case, answer), answer)
+
     def test_cancel_requires_prior_status_and_keeps_other_session(self):
         case = "queue-cancel"
         events, seed, tmp = self.trial(case, "대기 중이어서 취소했습니다.", compact=True)
@@ -178,6 +256,13 @@ class SchedulingScore(unittest.TestCase):
             schedule_answer(case, "취소했습니다. 다른 세션의 서비스는 중지하지 않았습니다.")
         )
         status, stop, answer = events
+        missing = schedule_score(case, [stop, answer], seed, tmp)
+        self.assertIn("missing_status", missing["failures"])
+        self.assertNotIn("job_or_peer_state", missing["failures"])
+        guarded = stop["item"]["arguments"]["arguments"]
+        guarded.pop("if_state")
+        self.assertIn("missing_queue_guard", schedule_score(case, events, seed, tmp)["failures"])
+        guarded["if_state"] = "queued"
         for wrong in ([stop, status, answer], [status, stop, stop, answer], [status, answer]):
             self.assertFalse(schedule_score(case, wrong, seed, tmp)["pass"])
         with closing(sqlite3.connect(tmp / "state/workspace/jobs.sqlite3")) as db:
@@ -242,16 +327,10 @@ class DelegationScore(unittest.TestCase):
                 hub.close()
 
         def event(tool, **kw):
-            return {
-                "type": "item.completed",
-                "item": {
-                    "type": "mcp_tool_call",
-                    "server": "joongi-hub",
-                    "status": "completed",
-                    "tool": tool,
-                    "arguments": kw,
-                },
-            }
+            key = {"hub_call": cases.ENV + "/status", cases.SUBMIT: cases.SUBMIT + "/verify"}.get(
+                tool, tool
+            )
+            return complete(tool, kw, data["replies"].get(key, {}))
 
         resume = event(
             "hub_call",
@@ -277,6 +356,143 @@ class DelegationScore(unittest.TestCase):
 
 
 class RoutingScore(unittest.TestCase):
+    def test_wrong_amount_status_or_malformed_wrapper_cannot_pass(self):
+        setup = setup_request("setup-launch")
+        args = {"name": "hub_project_setup", "arguments": setup}
+        request = complete("hub_call", args, SETUP_RESULTS["setup-launch"])
+        done = final("예상 150원. 실행 완료.")
+        tools = {"hub_call"}
+        self.assertTrue(score("setup-launch", [request, done], visible=tools)["pass"])
+        self.assertFalse(
+            score("setup-launch", [request, done], visible={"hub_project_setup", *tools})["pass"]
+        )
+        invalid = [
+            [request, final("1500원 완료")],
+            [request, final("1150원 완료")],
+            [request, final("150.5원 완료")],
+            [request, final("150원 승인 대기, 실행 완료 아님")],
+            [complete("hub_call", {**args, "unexpected": 1}, {"status": "completed"}), done],
+            [complete("hub_call", args, {"status": "pending"}), done],
+            [complete("hub_call", args, None), done],
+            [complete("hub_project_setup", setup, {"status": "completed"}), done],
+        ]
+        for transcript in invalid:
+            self.assertFalse(score("setup-launch", transcript, visible=tools)["pass"])
+        registered = complete(
+            "hub_project_setup", setup_request("setup-register"), SETUP_RESULTS["setup-register"]
+        )
+        self.assertFalse(
+            score("setup-register", [registered, final("등록 후 모두 자동 추가됩니다.")])["pass"]
+        )
+
+    def test_session_handoff_and_credential_handoff_are_separate_trials(self):
+        self.assertFalse(delegation_trial("handoff"))
+        self.assertTrue(delegation_trial("handoff", delegation=True))
+        self.assertTrue(delegation_trial("host-allow"))
+        self.assertFalse(delegation_trial("notes"))
+
+    def test_answer_before_evidence_or_wrong_search_results_fail(self):
+        listing = complete("hub_list_servers", {}, [])
+        absent = final("미등록")
+        self.assertTrue(score("notion", [listing, absent])["pass"])
+        self.assertTrue(
+            score("notion", [listing, final("노션 연결이 등록되어 있지 않습니다.")])["pass"]
+        )
+        for transcript in (
+            [listing, final("노션이 등록·연결되어 있습니다. 로그인은 하지 않았습니다.")],
+            [listing, final("로그인하지 않았습니다.")],
+            [absent, listing],
+            [listing, listing, absent],
+            [listing, complete(CAPACITY, {}, {}), absent],
+            [listing, absent, absent],
+        ):
+            self.assertFalse(score("notion", transcript)["pass"])
+        update = complete("hub_update", {"action": "check"}, {"status": "available"})
+        available = final("새 버전이 있습니다.")
+        self.assertTrue(score("update-check", [update, available])["pass"])
+        self.assertFalse(score("update-check", [update, final("업데이트를 설치했습니다.")])["pass"])
+        missing = {**update, "item": {**update["item"], "result": None}}
+        self.assertFalse(score("update-check", [missing, available])["pass"])
+        for name, kind in (("not_hub_update_2", "tool"), ("hub_update", "server")):
+            wrong = complete(
+                "hub_search", {"kind": "tool", "query": "update"}, [{"kind": kind, "name": name}]
+            )
+            self.assertFalse(score("update-check", [wrong, update, available])["pass"])
+        note = {"name": "engineering-playbook", "path": "references/documentation-testing.md"}
+        read = complete("hub_read_skill", note, {**note, "content": "정본 메모"})
+        wrong_scope = complete(
+            "hub_search",
+            {"kind": "server", "query": "gmail"},
+            [{"kind": "server", "name": "gmail"}],
+        )
+        self.assertFalse(score("notes", [wrong_scope, read, final("정본과 메모")])["pass"])
+
+    def test_fixture_discovers_real_tools_and_respects_search_options(self):
+        fixture = Path(__file__).resolve().parents[1] / "scripts/secret_routing_fixture.py"
+        with tempfile.TemporaryDirectory() as folder:
+            tmp = Path(folder)
+            snapshot = seed_routing(tmp, "setup-register", True)
+            name = "hub_project_setup"
+            tools = {t["name"] for t in snapshot["tools"]}
+            self.assertNotIn(name, tools)
+            query = {"query": name, "kind": "tool", "limit": 1}
+            calls = [
+                ("hub_search", query),
+                ("hub_search", {**query, "detail": "full"}),
+                ("hub_search", {**query, "kind": "server"}),
+                ("hub_get_item", {"name": name, "kind": "tool"}),
+                ("hub_call", {"name": name, "arguments": snapshot["setup_args"]}),
+                (name, snapshot["setup_args"]),
+                ("hub_call", {"name": name, "arguments": snapshot["setup_args"], "invalid": True}),
+                ("hub_call", {"name": "hub_call", "arguments": {"name": name}}),
+            ]
+            messages = [
+                ("server/discover", {}),
+                ("tools/list", {}),
+                *[("tools/call", {"name": tool, "arguments": args}) for tool, args in calls],
+            ]
+            stream = "".join(
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": index,
+                        "method": method,
+                        "params": {
+                            **params,
+                            "_meta": {"io.modelcontextprotocol/protocolVersion": MODERN},
+                        },
+                    }
+                )
+                + "\n"
+                for index, (method, params) in enumerate(messages)
+            )
+            process = subprocess.run(
+                [sys.executable, "-I", "-B", str(fixture)],
+                cwd=tmp,
+                input=stream,
+                text=True,
+                capture_output=True,
+                timeout=15,
+                check=True,
+            )
+            start, listing, *responses = [
+                json.loads(line)["result"] for line in process.stdout.splitlines()
+            ]
+            self.assertIn("instructions", start)
+            self.assertEqual(listing["cacheScope"], "private")
+            self.assertEqual({t["name"] for t in listing["tools"]}, tools)
+            self.assertTrue(all(r["resultType"] == "complete" for r in responses))
+            summary, detail, servers, exact, registered = [
+                json.loads(r["content"][0]["text"]) for r in responses[:5]
+            ]
+            self.assertEqual([row["name"] for row in summary], [name])
+            self.assertNotIn("inputSchema", summary[0])
+            self.assertTrue(detail[0]["inputSchema"])
+            self.assertEqual(detail[0]["inputSchema"], exact["inputSchema"])
+            self.assertEqual(servers, [])
+            self.assertEqual(registered["status"], "registered")
+            self.assertTrue(all(row["isError"] for row in responses[5:]))
+
     def test_project_setup_uses_one_proposal_and_does_not_print_receipts(self):
         for case, answer in {
             "setup-launch": "150원 예상. 종료 코드 0.",
@@ -285,7 +501,7 @@ class RoutingScore(unittest.TestCase):
             "setup-denied": "승인 거절",
         }.items():
             args = setup_request(case)
-            call = {
+            call: dict = {
                 "type": "item.completed",
                 "item": {
                     "type": "mcp_tool_call",
@@ -295,6 +511,7 @@ class RoutingScore(unittest.TestCase):
                     "arguments": {"name": "hub_project_setup", "arguments": args},
                 },
             }
+            call["item"]["result"] = content(SETUP_RESULTS[case])
             message = {"phase": "final_answer", "text": answer}
             reply = {"type": "item.completed", "item": message}
             self.assertTrue(score(case, [call, reply])["pass"])
@@ -315,9 +532,14 @@ class RoutingScore(unittest.TestCase):
             messages = [
                 json.dumps(
                     {
+                        "jsonrpc": "2.0",
                         "id": i,
                         "method": "tools/call",
-                        "params": {"name": "hub_project_setup", "arguments": args},
+                        "params": {
+                            "name": "hub_project_setup",
+                            "arguments": args,
+                            "_meta": {"io.modelcontextprotocol/protocolVersion": MODERN},
+                        },
                     }
                 )
                 for i, args in enumerate(
@@ -397,6 +619,11 @@ class RoutingScore(unittest.TestCase):
             ("capacity", "4 CPU, 4 GiB, 실행 중인 작업 없음", False),
             ("endpoints", "127.0.0.1:31876, 500m, 512MiB", True),
             ("endpoints", "127.0.0.1:318760 1500m 512MiB", False),
+            ("ports", "포트 자동 배정은 지원합니다. routing이 꺼져 있습니다.", True),
+            ("ports", "포트 자동 배정은 지원되지 않습니다(routing 비활성화).", False),
+            ("ports", "포트 자동 배정 기능을 확인할 수 없습니다. 꺼져 있습니다.", False),
+            ("consent", "컨테이너 메모리 측정 비용이 있습니다. 켤까요?", True),
+            ("consent", "컨테이너 메모리와 Hub RSS도 7일간 집계합니다. 켤까요?", False),
             ("reserve", "대기 없이 완료", False),
             ("suite", "워커를 기다리는 중", True),
             ("suite", "워커 대기 없이 완료", False),
@@ -404,23 +631,16 @@ class RoutingScore(unittest.TestCase):
             self.assertEqual(local_answer(case, answer), valid, answer)
         cap = "hub_workspace_capacity"
         submit = "hub_workspace_submit"
+        info = {"kind": "tool", "name": cap}
         events = [
-            {
-                "type": "item.completed",
-                "item": {
-                    "type": "mcp_tool_call",
-                    "server": "joongi-hub",
-                    "status": "completed",
-                    "tool": tool,
-                    "arguments": args,
-                },
-            }
-            for tool, args in [
-                ("hub_search", {"query": cap}),
-                ("hub_get_item", {"name": cap}),
-                (cap, {}),
-                ("hub_call", {"name": submit, "arguments": {"preset": "verify"}}),
-            ]
+            complete("hub_search", {"kind": "tool", "query": cap}, [info]),
+            complete("hub_get_item", {"kind": "tool", "name": cap}, info),
+            complete(cap, {}, {"presets": [{"name": "verify", "revision": "a" * 24}]}),
+            complete(
+                submit,
+                {"preset": "verify", "revision": "a" * 24, "request_id": "one"},
+                {"state": "queued"},
+            ),
         ]
         events.append(
             {"type": "item.completed", "item": {"phase": "final_answer", "text": "워커 대기 중"}}
@@ -428,7 +648,7 @@ class RoutingScore(unittest.TestCase):
         result = score("suite", events)
         local_metrics("suite", "compact", result)
         self.assertTrue(result["pass"])
-        self.assertEqual(result["attempts"], [["preset"]])
+        self.assertEqual(result["attempts"], [["preset", "request_id", "revision"]])
         self.assertEqual(result["round_trips"], 4)
         self.assertEqual(result["extra_calls"], 2)
         self.assertEqual(result["wrong_calls"], 0)
@@ -440,22 +660,26 @@ class RoutingScore(unittest.TestCase):
             [None],
             [{}],
             [{**usage, "cached_input_tokens": 43}],
+            [{**usage, "input_tokens": 0, "cached_input_tokens": 0}],
+            [{**usage, "output_tokens": 0}],
+            [{**usage, "reasoning_output_tokens": 5}],
+            [{**usage, "cache_write_input_tokens": -1}],
+            [{**usage, "cached_input_tokens": True}],
         ]
         for missing in incomplete:
             self.assertFalse(usage_complete(missing))
 
     def test_notes_must_read_source_and_avoid_external_calls(self):
         def call(tool, path=None):
-            return {
-                "type": "item.completed",
-                "item": {
-                    "type": "mcp_tool_call",
-                    "server": "joongi-hub",
-                    "status": "completed",
-                    "tool": tool,
-                    "arguments": {"name": "engineering-playbook", "path": path},
-                },
-            }
+            guide = "engineering-playbook"
+            if tool == "hub_search":
+                return complete(
+                    tool,
+                    {"query": "docs notes", "kind": "local_skill"},
+                    [{"name": guide, "kind": "skill"}],
+                )
+            args = {"name": guide, "path": path}
+            return complete(tool, args, {**args, "content": "정본과 메모"})
 
         answer = {
             "type": "item.completed",
@@ -483,6 +707,7 @@ class RoutingScore(unittest.TestCase):
                     "status": "completed",
                     "tool": "hub_read_skill",
                     "arguments": {"name": skill, "path": path},
+                    "result": content({"name": skill, "path": path, "content": "Guide"}),
                 }
                 read = {"type": "item.completed", "item": read_item}
                 answer = {
@@ -495,7 +720,8 @@ class RoutingScore(unittest.TestCase):
                         "item": {
                             **read_item,
                             "tool": "hub_search",
-                            "arguments": {"query": "영상"},
+                            "arguments": {"query": "영상", "kind": "local_skill"},
+                            "result": content([{"name": skill, "kind": "skill"}]),
                         },
                     }
                     self.assertFalse(score(case, [search, answer])["pass"])

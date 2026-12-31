@@ -1060,10 +1060,9 @@ class WorkspaceTests(unittest.TestCase):
             {"memory_mib": 6000, "cpu_millicores": 3000, "disks": [{"id": "D:", "free_mib": 7}]}
         )
         with (
-            patch("joongi_hub.workspace_runtime.os.uname", create=True) as uname,
+            patch("joongi_hub.workspace_disks.platform_name", return_value="wsl"),
             patch("joongi_hub.workspace_runtime.run", return_value=response) as probe,
         ):
-            uname.return_value.release = "test-microsoft"
             result = host_sample(self.root, {**DEFAULTS, "windows_drives": ["D:"]})
             self.assertEqual(result["disk_mib"], 7)
             self.assertEqual(result["gpu"], "unknown")

@@ -68,9 +68,14 @@ class SiteDocsTests(unittest.TestCase):
             self.assertNotIn("@DOCUMENT_CSP@", guide)
             self.assertNotIn("@ANALYTICS@", guide)
             skills = (output / "docs/skills.html").read_text(encoding="utf-8")
-            for source in (ROOT / "skills").glob("*/SKILL.md"):
+            sources = sorted((ROOT / "skills").glob("*/SKILL.md"))
+            for source in sources:
                 self.assertIn(f"<code>{source.parent.name}</code>", skills)
                 self.assertNotIn(f"<code>{source.parent.name}</code>", guide)
+            for filename in ("site/index.html", "README.md"):
+                self.assertIn(
+                    f"기본 스킬 {len(sources)}개", (ROOT / filename).read_text(encoding="utf-8")
+                )
             self.assertIn("docs/skills.html#section-기본-스킬", parsed.links)
             pages = {
                 p.resolve(): Links(p.read_text(encoding="utf-8")) for p in output.rglob("*.html")
@@ -142,6 +147,7 @@ class SiteDocsTests(unittest.TestCase):
             (docs / "links.md").write_text(
                 "# 안내\n<!-- contract: hidden -->\n## 한글 제목\n## 한글 제목\n"
                 '| 열 | 값 | "따옴표" <설명> |\n| --- | --- | --- |\n| a | b | c |\n'
+                '\n## 설정 "예시"\n| 열 | 값 |\n| --- | --- |\n| 예 | 값 |\n\n'
                 "```html\n<script>example</script>\n```\n"
                 "<script>alert(1)</script>\n\n[bad](javascript:alert(1))\n"
                 "[처음](start.md)\n[파일](../../LICENSE)\n",
@@ -156,6 +162,8 @@ class SiteDocsTests(unittest.TestCase):
             self.assertNotIn("contract: hidden", page)
             self.assertIn("&lt;script&gt;example&lt;/script&gt;", page)
             self.assertIn("table", parsed.tags)
+            self.assertIn('aria-label="한글 제목 · 표 1"', page)
+            self.assertIn('aria-label="설정 &quot;예시&quot; · 표 2"', page)
             self.assertIn('scope="col"', page)
             self.assertIn('data-column="&quot;따옴표&quot; &lt;설명&gt;"', page)
             self.assertIn("section-한글-제목", parsed.ids)

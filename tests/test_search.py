@@ -82,6 +82,48 @@ class CatalogSearchTests(unittest.TestCase):
         self.assertTrue(all(i["kind"] == "skill" and "server" not in i for i in local))
         self.assertIn("kind=local_skill", self.hub.session_instructions())
 
+    def test_user_flow_discovery_and_adjacent_specialties(self):
+        for query in (
+            "가입 이탈",
+            "취소 후 복구",
+            "오류에서 돌아가기",
+            "user flow",
+            "onboarding",
+            "approval fatigue",
+            "게임 조작",
+        ):
+            with self.subTest(query=query):
+                hit = self.hub.search(query, kind="local_skill", detail="summary")[0]
+                self.assertEqual(hit["name"], "designing-user-flows")
+                self.assertEqual(hit["categories"], ["design"])
+        for query, expected in (
+            ("버튼 간격", "applying-design-systems"),
+            ("문장 교정", "usual-korean"),
+            ("백엔드 구현", "engineering-playbook"),
+            ("체크포인트 복구", "engineering-playbook"),
+            ("게임 엔진", "development-workflows"),
+        ):
+            with self.subTest(query=query):
+                self.assertEqual(self.hub.search(query, kind="local_skill")[0]["name"], expected)
+
+    def test_flow_summary_leads_to_full_original_and_individual_references(self):
+        name = "designing-user-flows"
+        source = ROOT / "skills" / name
+        details = self.hub.catalog_item("skill", name)
+        index = (source / "SKILL.md").read_text(encoding="utf-8")
+        self.assertEqual(details["description"], index.split("description: ")[1].splitlines()[0])
+        self.assertEqual(self.hub.read_skill(name)["content"], index)
+        references = sorted((source / "references").glob("*.md"))
+        self.assertTrue(references)
+        for file in references:
+            path = file.relative_to(source).as_posix()
+            with self.subTest(path=path):
+                self.assertIn(path, index)
+                self.assertIn(path, details["files"])
+                self.assertEqual(
+                    self.hub.read_skill(name, path)["content"], file.read_text(encoding="utf-8")
+                )
+
     def test_specialist_guides_are_local_and_point_to_the_original_project(self):
         from scripts.evaluate_hub import CASES, GUIDES, REFERENCES
 

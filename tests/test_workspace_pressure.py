@@ -9,7 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from joongi_hub import workspace_metrics, workspace_pressure, workspace_runtime
+from joongi_hub import workspace_disks, workspace_metrics, workspace_pressure, workspace_runtime
 from joongi_hub.workspace import DEFAULTS, Workspace, candidate, schedule_context
 from joongi_hub.workspace_metrics import MIB
 from joongi_hub.workspace_pressure import headroom, observe
@@ -31,8 +31,13 @@ class AdmissionSamples(unittest.TestCase):
         stack.enter_context(patch.object(workspace_metrics, "CGROUP", self.group))
         stack.enter_context(patch.object(workspace_metrics, "MEMINFO", meminfo))
         stack.enter_context(patch.object(workspace_pressure, "PROC", self.root))
+        self.disk_space = SimpleNamespace(free=32768 * MIB, used=8192 * MIB)
+        stack.enter_context(
+            patch("joongi_hub.workspace_disks.shutil.disk_usage", return_value=self.disk_space)
+        )
         self.clock = stack.enter_context(patch("time.time", return_value=100))
         self.kernel = SimpleNamespace(release="linux")
+        stack.enter_context(patch.object(workspace_disks, "sys", SimpleNamespace(platform="linux")))
         stack.enter_context(patch("os.uname", create=True, return_value=self.kernel))
         self.probe = stack.enter_context(patch.object(workspace_runtime, "run"))
         self.probe.side_effect = AssertionError("unexpected external probe")
@@ -175,6 +180,7 @@ class AdmissionSamples(unittest.TestCase):
 
     def test_concurrent_new_reservations_and_non_memory_costs_stay_fully_charged(self):
         self.cgroup()
+        self.disk_space.free = 11500 * MIB
         sample = self.sample()
         active = [self.job, {"id": "new", "state": "starting"}]
         self.assertEqual(
@@ -183,11 +189,20 @@ class AdmissionSamples(unittest.TestCase):
             ),
             512,
         )
-        sample.update(cpu_millicores=2500, disk_mib=11500)
+        self.assertEqual(sample["disk_mib"], 11500)
+        sample["cpu_millicores"] = 2500
         for key, expected in (("cpu_millicores", 500), ("disk_mib", 260)):
             self.assertEqual(
                 headroom(self.policy, sample, self.reserved, key, [self.job]), expected
             )
+
+    def test_lower_disk_reading_wins_when_aggregate_and_device_differ(self):
+        self.disk_space.free = 11488 * MIB
+        sample = self.sample()
+        for aggregate, expected in ((11500, 248), (11400, 160)):
+            with self.subTest(aggregate=aggregate):
+                sample["disk_mib"] = aggregate
+                self.assertEqual(headroom(self.policy, sample, self.reserved, "disk_mib"), expected)
 
     def test_late_growth_is_covered_and_file_cache_never_receives_credit(self):
         group = self.cgroup(used=128)

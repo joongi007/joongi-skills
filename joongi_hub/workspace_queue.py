@@ -28,6 +28,11 @@ REASONS = kube_resources.RETRYABLE | {
     "waiting_for_protected_job",
     "windows_capacity_unknown",
     "worker_sample_stale",
+    "disk_measurement_pending",
+    "disk_location_changed",
+    "disk_pressure",
+    "wsl_capacity_unknown",
+    "wsl_disk_budget",
 }
 
 

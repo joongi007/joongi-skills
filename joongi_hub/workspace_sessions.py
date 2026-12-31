@@ -7,7 +7,7 @@ import time
 import uuid
 from contextvars import ContextVar
 
-current = ContextVar("workspace_session", default=None)
+current: ContextVar["Session | None"] = ContextVar("workspace_session", default=None)
 TTL = 120
 
 
@@ -105,8 +105,8 @@ def identity(policy, project, holders=None):
 
 def holder(policy, project, holders=None, *, activate=True):
     who = identity(policy, project, holders)
-    if activate and ":" in who:
-        current.get().activate()
+    if activate and ":" in who and (session := current.get()):
+        session.activate()
     return who
 
 

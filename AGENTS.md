@@ -52,6 +52,23 @@ Bundled files:
 - `skills/creating-diagrams/references/diagrams.md`
 - `skills/creating-diagrams/references/illustrations-icons.md`
 
+### designing-user-flows
+
+`skills/designing-user-flows/SKILL.md`
+
+사용자가 과업을 마치는 흐름(user flow)을 설계하거나 평가할 때만 쓴다. 가입 이탈과 온보딩, 권한 요청 시점, 신청·결제 중단, 대기 이유와 취소 후 복구, AI 제안과 승인 피로, 운영자의 일괄 선택, 게임·모바일 조작에서 막힌 단계와 재개 방법을 다룬다. 글만 다듬거나 외관이나 서버 내부 로직만 바꾸는 요청이면 단독 설치 환경에서도 선택하지 않는다.
+
+Bundled files:
+
+- `skills/designing-user-flows/references/approvals.md`
+- `skills/designing-user-flows/references/dashboard.md`
+- `skills/designing-user-flows/references/evaluation.md`
+- `skills/designing-user-flows/references/input.md`
+- `skills/designing-user-flows/references/onboarding.md`
+- `skills/designing-user-flows/references/recovery.md`
+- `skills/designing-user-flows/references/submission.md`
+- `skills/designing-user-flows/references/waiting.md`
+
 ### development-workflows
 
 `skills/development-workflows/SKILL.md`

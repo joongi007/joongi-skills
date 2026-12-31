@@ -58,7 +58,7 @@ def review_fixture(case, *tools):
     return approvals
 
 
-class HubTest(unittest.TestCase):
+class HubFixture(unittest.TestCase):
     def setUp(self):
         if os.name == "nt":
             from tests.fixtures.protocol_execution import ProtocolExecution
@@ -73,6 +73,8 @@ class HubTest(unittest.TestCase):
         self.hub = Hub(ROOT / "skills", self.directory)
         self.addCleanup(self.hub.close)
 
+
+class HubTest(HubFixture):
     def register(self, version=MODERN, server_id="fixture"):
         self.hub.register(
             {
@@ -428,7 +430,39 @@ class HubTest(unittest.TestCase):
         self.assertIn("engineering-playbook", responses[-1]["result"]["content"][0]["text"])
 
 
-class HttpHubTest(unittest.TestCase):
+class HttpHubFixture(HubFixture):
+    def setUp(self):
+        HubFixture.setUp(self)
+        self.server = HubServer(("127.0.0.1", 0), self.hub)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def request(self, method="GET", path="/api/v1/state", body=None, headers=None):
+        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        data = json.dumps(body).encode() if body is not None else None
+        from joongi_hub.local_auth import local_token
+
+        auth = (
+            {"Authorization": "Bearer " + local_token(self.hub.state_dir)}
+            if path == "/mcp"
+            else ({"X-Hub-Token": self.server.token} if method == "GET" else {})
+        )
+        connection.request(
+            method,
+            path,
+            body=data,
+            headers={"Content-Type": "application/json", **auth, **(headers or {})},
+        )
+        response = connection.getresponse()
+        raw = response.read()
+        result = (response.status, dict(response.getheaders()), raw)
+        connection.close()
+        return result
+
+
+class HttpHubTest(HttpHubFixture):
     def test_connection_transfer_is_local_scoped_inactive_and_excludes_credentials(self):
         endpoint = "https://portable.example.invalid/mcp"
         original = {
@@ -566,36 +600,6 @@ class HttpHubTest(unittest.TestCase):
             status, _, body = self.request(path="/api/v1/search?" + query)
             self.assertEqual(status, 400)
             self.assertEqual(json.loads(body)["code"], -32602)
-
-    def setUp(self):
-        HubTest.setUp(self)
-        self.server = HubServer(("127.0.0.1", 0), self.hub)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
-        self.thread.start()
-        self.addCleanup(self.server.server_close)
-        self.addCleanup(self.server.shutdown)
-
-    def request(self, method="GET", path="/api/v1/state", body=None, headers=None):
-        connection = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
-        data = json.dumps(body).encode() if body is not None else None
-        from joongi_hub.local_auth import local_token
-
-        auth = (
-            {"Authorization": "Bearer " + local_token(self.hub.state_dir)}
-            if path == "/mcp"
-            else ({"X-Hub-Token": self.server.token} if method == "GET" else {})
-        )
-        connection.request(
-            method,
-            path,
-            body=data,
-            headers={"Content-Type": "application/json", **auth, **(headers or {})},
-        )
-        response = connection.getresponse()
-        raw = response.read()
-        result = (response.status, dict(response.getheaders()), raw)
-        connection.close()
-        return result
 
     def test_http_panel_and_security_boundaries(self):
         status, headers, body = self.request(path="/")
