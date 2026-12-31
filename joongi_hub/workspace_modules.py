@@ -1,23 +1,24 @@
 """Discovery is always available. Only the owner can change global policy."""
 
-from joongi_hub import workspace_sessions, workspace_settings
+from joongi_hub import workspace_disk_budget as disk
+from joongi_hub import workspace_disks, workspace_sessions, workspace_settings, workspace_storage
 from joongi_hub.workspace import DEFAULTS, fail, shape
 
 MODULES = {
     "observability": (
-        "상태 조회 시 현재 Hub의 RSS도 읽습니다. "
-        "Compose·k3s의 CPU와 메모리, Compose 디스크 I/O를 측정해 최근 7일치를 "
-        "집계합니다. 대기 사유와 배정 시각도 기록합니다. 로컬 저장·측정 비용이 듭니다. "
-        "JVM 힙이나 개별 프로세스는 "
-        "측정하지 않습니다. k3s에서는 Pod별 사용량도 봅니다."
+        "측정 단위는 Compose 컨테이너와 k3s Pod입니다. "
+        "JVM 힙·개별 프로세스는 측정하지 않습니다. "
+        "컨테이너 CPU·메모리와 Compose 디스크 I/O를 최근 7일간 집계합니다. "
+        "대기·배정 기록과 로컬 측정·저장 비용이 생깁니다. "
+        "Hub 자체 RSS는 상태 조회 때 별도로 읽으며 이 집계에서 제외합니다."
     ),
     "infrastructure": (
         "승인한 프로젝트끼리 Compose 또는 k3s 서비스를 공유합니다. CPU·메모리·포트를 "
         "사용하며 데이터 접근 권한은 서비스에서 별도로 설정해야 합니다."
     ),
     "routing": (
-        "Compose·k3s 서비스에 루프백 포트와 .localhost 주소를 "
-        "제공합니다. 로컬의 다른 프로세스도 접속할 수 있습니다."
+        "로컬 포트 자동 배정(host_port=auto)을 지원합니다. 사용하려면 routing을 켜야 합니다. "
+        "Compose·k3s의 루프백 포트와 .localhost 주소에는 다른 로컬 프로세스도 접속할 수 있습니다."
     ),
 }
 
@@ -49,41 +50,30 @@ def descriptor(name, text, keywords, read, props=None, required=()):
 def catalog(workspace, project, *, with_hub=True):
     yield descriptor(
         CAPACITY,
-        (
-            "기존 작업 조회는 hub_workspace_status(id)만 호출. "
-            "등록한 개발 환경이나 DB·API·통합 테스트를 시작할 때 이 도구부터 호출. "
-            "프로젝트 등록·첫 실행 비용·호스트 명령·키 등록에는 사용하지 마세요. "
-            "승인 ID를 확인할 때는 hub_environment status가 먼저입니다. "
-            "Before starting a job, check once and pass its preset revision "
-            "to hub_workspace_submit. "
-            "When explaining monitoring mention Compose totals and k3s pods, not JVM heap, "
-            "storage cost and consent. "
-            "Use next_tool and session_cleanup. Reports Hub RSS, not proof of a leak. "
-            "First call for JVM sizing, monitoring, automatic ports or shared DB requests. "
-            "Check shared CPU, memory, "
-            "GPU and disk limits, measured "
-            "availability and optional modules. Null capacity means no live "
-            "measurement. Queued = accepted. Read only."
-        )
-        if with_hub
-        else (
-            "Existing job? Use hub_workspace_status(id) only. "
-            "First call for new jobs, services, shared DBs, ports and resource limits. "
-            "Read presets, revision, active endpoints, auto_enable and session_cleanup. "
-            "Global scope only manages policy. Null availability means unknown."
+        "디스크·WSL·적재 예측은 storage 안에 한 종류만. 고정 한도는 대기로 해결 불가. "
+        '등록명 {"preset":"NAME"} / 추가량 {"requested_mib":512} / '
+        '정리 후보 {"cleanup":true,"goal_mib":1024}. 셋 모두 scenario 생략. '
+        "{}: CPU·메모리·포트·공유 DB·모니터링. Container totals, no JVM heap. "
+        + (
+            "실행은 {}의 revision으로 hub_workspace_submit. "
+            "Approved app ID: hub_environment status first. "
+            "Skip for setup, host and keys."
+            if with_hub
+            else ""
         ),
         (
             "공용 자원 상한 모니터링 모듈 활성화 PostgreSQL Valkey Redis port "
             "포트 자동 배정 포트 관리 자원 관리 메모리 사용량 세션 자동 회수 실측 공유 DB "
-            "routing monitoring metrics"
+            "routing monitoring metrics disk storage cleanup 디스크 용량 WSL 정리"
         ),
         True,
+        {"storage": workspace_storage.SCHEMA},
     )
     yield descriptor(
         PLAN,
         (
             "Check hub_workspace_capacity first. Enable delegated modules on demand "
-            "only if listed in auto_enable. Otherwise explain costs and "
+            "only if listed in auto_enable. Otherwise explain costs, privacy and "
             "alternatives, ask and wait. The owner reviews in 공용 → 실행 작업 "
             "→ 설정과 제안. Poll by proposal_id only. Pending is not active."
         ),
@@ -132,7 +122,7 @@ def catalog(workspace, project, *, with_hub=True):
         )
 
 
-def invoke(workspace, project, name, args, *, actor=None):
+def invoke(workspace, project, name, args, *, actor=None, panel=False):
     if name == PLAN:
         if "proposal_id" in args:
             shape(args, ("proposal_id",))
@@ -178,14 +168,28 @@ def invoke(workspace, project, name, args, *, actor=None):
     if name == LEASE:
         shape(args, ("service", "action", "revision"), ("service", "action"))
         return workspace.lease(project, **args, actor=actor)
+    if name == CAPACITY and "storage" in args:
+        shape(args, ("storage",))
+        report = workspace_storage.inspect(workspace, project, args["storage"])
+        if panel or not args["storage"]:
+            return report
+        return workspace_storage.brief_report(report)
     shape(args, ())
     status = workspace_settings.request(workspace, project, {})
     if status.get("capacity") is None:
         status["capacity_note"] = (
-            "No worker sample yet. Host capacity is separate from optional per-job metrics. "
-            "Report unavailable. Do not enable modules to get this sample."
+            "No worker sample yet. 실측값 없음. policy.memory_mib는 공용 상한, "
+            "memory_reserve는 사용자에게 남길 여유입니다. 실제 메모리 총량·사용량과 다릅니다. "
+            "디스크는 미측정입니다. disk_reserve는 보호 여유입니다. storage로 조회하세요. "
+            "Do not enable modules to get this sample."
         )
     policy = status["policy"]
+    if name == CAPACITY:
+        platform = workspace_disks.platform_name()
+        for preset in status.get("presets", []):
+            blocked = disk.fixed(policy, preset["resources"]["disk_mib"], platform=platform)
+            if blocked:
+                preset["disk_limit_note"] = "기본 정책 기준 · " + blocked["guidance"]
     if name == INSIGHTS:
         if not project or not policy.get("observability"):
             fail("실측을 켜고 프로젝트를 선택하세요.")
@@ -209,6 +213,8 @@ def invoke(workspace, project, name, args, *, actor=None):
                     "note",
                     "endpoints",
                     "allocation",
+                    "disk_watch",
+                    "stop_on_disk_pressure",
                     "guidance",
                     "queued_before",
                     "schedule",
@@ -247,6 +253,11 @@ def invoke(workspace, project, name, args, *, actor=None):
                     and any(p.get("credential_delivery") for p in status["presets"])
                     else ""
                 )
+            )
+        elif status["presets"]:
+            status["submit_hint"] = (
+                "Basic request: preset, revision, fresh request_id only. "
+                "Omit script. Full jobs also need reason."
             )
         if actor == "http-local":
             from joongi_hub.execution import connection_required

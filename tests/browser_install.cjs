@@ -179,6 +179,17 @@ async function main() {
       await page.locator('#dry-run').setChecked(preview);
       const suffix = flags + (preview ? ' --dry-run' : '');
       assert.equal(await page.locator('#preview-note').isVisible(), preview);
+      assert.equal(await page.locator('#first-use-preview').isVisible(), preview);
+      assert.equal(await page.locator('#session-help').isVisible(), !preview);
+      assert.equal(
+        (await page.locator('#first-use-title').innerText()).includes('미리보기'),
+        preview,
+      );
+      if (preview)
+        assert.match(
+          await page.locator('#first-use-preview').innerText(),
+          /해제한 뒤 명령을 다시 복사/,
+        );
       assert.equal(await page.locator('[data-copy="shell-command"]').textContent(), '명령 복사');
       for (const os of ['windows', 'shell']) {
         await page.locator('#tab-' + os).click();
@@ -238,6 +249,7 @@ async function main() {
     'shell-verified-command',
     'windows-verified-command',
   ]) {
+    assert.equal(await page.locator('#' + id).getAttribute('role'), 'group');
     assert.match(await page.locator('#' + id).textContent(), / install --hub-only --dry-run/);
   }
   // Browsers can restore form controls without firing a change event.

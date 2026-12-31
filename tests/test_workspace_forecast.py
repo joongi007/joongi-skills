@@ -188,6 +188,15 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(result["confidence"], "high")
         self.assertNotIn("estimated_memory_mib", result)
 
+    def test_projection_does_not_offer_a_slot_blocked_by_the_project_disk_cap(self):
+        running = dict(job(), state="running", created=NOW - 10, started=NOW - 10)
+        waiting = job(2)
+        records = completed(running) + completed(waiting)
+        policy = dict(POLICY, project_disk_mib=400)
+        result = forecast.observe(policy, policy, [running, waiting], records, now=NOW)
+        self.assertGreater(result[waiting["id"]]["earliest_seconds"], 0)
+        self.assertGreater(result[waiting["id"]]["shadow_wait_seconds"], 0)
+
     def test_running_reservation_waits_for_release_and_accounts_for_sleep(self):
         running = dict(job(memory=4096), state="running", created=NOW - 90, started=NOW - 90)
         waiting = job(2)

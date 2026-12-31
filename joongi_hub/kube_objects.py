@@ -46,7 +46,6 @@ def create(runtime, work, objects, verify):
     work["resource_ids"] = ids
     remember = work.get("record_objects", lambda _: None)
     remember(ids)
-    work["admitted"] = True
     for item in sorted(objects, key=lambda i: i["kind"] == "Secret"):
         kind = item["kind"]
         meta = item["metadata"]
@@ -67,6 +66,7 @@ def create(runtime, work, objects, verify):
             ]
         if verify:
             verify()
+        work["admitted"] = True
         uid = runtime.kube(
             work, "create", "-f", "-", "-o", "jsonpath={.metadata.uid}", payload=item
         )

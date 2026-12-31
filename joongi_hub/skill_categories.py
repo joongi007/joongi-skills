@@ -6,13 +6,21 @@ BUILTIN_CATEGORIES = {
     "development-workflows": ("development", "documentation"),
     "usual-korean": ("documentation",),
     "applying-design-systems": ("design",),
+    "designing-user-flows": ("design",),
     "creating-diagrams": ("design", "documentation"),
     "building-procedural-3d": ("design", "development"),
 }
 BUILTIN_SEARCH_ALIASES = {
     "applying-design-systems": (
         "transitions.dev CSS transition motion UI 모션 전환 효과 패널 열기 닫기 "
-        "저장 완료 애니메이션 모션 축소 prefers-reduced-motion 한글 줄바꿈 한영 혼용 조판 행 길이"
+        "저장 완료 애니메이션 모션 축소 prefers-reduced-motion 한글 줄바꿈 한영 혼용 조판 행 길이 "
+        "버튼 간격 배경색"
+    ),
+    "designing-user-flows": (
+        "사용자 흐름 UX 가입 이탈 온보딩 권한 요청 승인 피로 AI 제안 "
+        "신청 수정 결제 실패 취소 후 복구 오류에서 돌아가기 작업 대기 재개 "
+        "운영 대시보드 일괄 선택 게임 조작 모바일 입력 사용성 시험 "
+        "user flow onboarding approval fatigue checkout error recovery usability"
     ),
     "engineering-playbook": (
         "NVIDIA garak LLM AI 신뢰성 정보 노출 환각 에이전트 도구 선택 권한 "
@@ -25,9 +33,9 @@ BUILTIN_SEARCH_ALIASES = {
         "Semgrep Gitleaks Trivy Cloudflare security-audit-skill 보안 검수 "
         "PostgreSQL advisory lock Hexagonal Architecture 헥사고날 아키텍처 Spamhaus DROP "
         "MSA microservices HMAC REST AWS API security ML-KEM PQC 양자내성암호 "
-        "mutation testing 뮤테이션 테스트"
+        "mutation testing 뮤테이션 테스트 백엔드 구현 API 계약 DB 동시성"
     ),
-    "usual-korean": "메일 이메일 email 문구 문맥 소설 쓰기 번역투 대명사 한국어 글쓰기",
+    "usual-korean": "메일 이메일 email 문구 문맥 소설 쓰기 번역투 대명사 한국어 글쓰기 문장 교정",
     "building-procedural-3d": "이미지 기반 3D 모델링 Three.js procedural geometry",
     "development-workflows": (
         "notes 메모 노트 세션 기록 LLM Wiki provenance session history "

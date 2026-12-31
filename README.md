@@ -10,7 +10,7 @@
 | 글쓰기·리뷰 지침을 에이전트에서 바로 쓰기 | `--skills-only` | 새 대화에서 `usual-korean`으로 문장을 다듬어 보세요. |
 | 내 지침과 외부 도구만 연결하기 | `--hub-only` | 기본 스킬과 등록된 외부 서버가 없습니다. 내장 도구로 스킬 폴더나 서버를 추가합니다. |
 | 여러 프로젝트의 테스트와 개발 서버 관리 | `--runtime-only` | Linux·WSL에 프로젝트를 등록하고 [작업을 하나 실행](docs/operations/20-workload-runs.md)합니다. |
-| 세 가지를 함께 쓰기 | 옵션 생략 | 기본 스킬 6개와 `joongi-hub` MCP 연결을 확인합니다. |
+| 세 가지를 함께 쓰기 | 옵션 생략 | 기본 스킬 7개와 `joongi-hub` MCP 연결을 확인합니다. |
 
 둘만 골라도 됩니다. 예를 들어 `--components 'hub,runtime'`은 기본 스킬 없이 MCP와 실행 관리를 설치합니다. 기존 설치를 바꾸기 전에는 [변경되는 범위](docs/installation/00-index.md#설치-구성-선택)를 확인하세요. 옵션 없이 다시 설치하면 기존 선택을 유지합니다.
 
@@ -79,7 +79,8 @@ Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설
 | [development-workflows](skills/development-workflows/SKILL.md) | [작업별 도구 선택](skills/development-workflows/references/toolkits.md), 개발 방식 선택, 프로젝트 위키 검색, 이전 작업 이어받기 |
 | [engineering-playbook](skills/engineering-playbook/SKILL.md) | 개발 전반의 판단 기준과 Codex Security CLI 검수 절차 |
 | [usual-korean](skills/usual-korean/SKILL.md) | 자연스러운 한국어와 기술 용어 선택 |
-| [applying-design-systems](skills/applying-design-systems/SKILL.md) | 기존 토큰 활용·디자인 명세 선택·UX 검토 |
+| [designing-user-flows](skills/designing-user-flows/SKILL.md) | 가입 이탈, 신청·결제 중단, 승인과 오류 복구 등 [사용자 흐름 설계와 검토](site/docs/skills.md#사용자-흐름과-화면-구성) |
+| [applying-design-systems](skills/applying-design-systems/SKILL.md) | 디자인 토큰과 명세 선택, 화면 배치·조판·컨트롤·전환 효과 검토 |
 | [creating-diagrams](skills/creating-diagrams/SKILL.md) | Mermaid·Excalidraw·SVG 다이어그램, 아이콘·캡처 선택 |
 | [building-procedural-3d](skills/building-procedural-3d/SKILL.md) | 이미지 기반 Three.js 제작과 단계별 렌더 비교 |
 

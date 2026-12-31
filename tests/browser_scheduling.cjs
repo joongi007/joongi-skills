@@ -3,19 +3,23 @@
 
 const assert = require('node:assert/strict');
 const { join } = require('node:path');
+const storage = require('./browser_storage.cjs');
 
 async function layout(page, name, focus) {
   const initial = page.viewportSize();
-  for (const width of [320, 390, 1560]) {
+  for (const width of [320, 390, 780, 1560]) {
     await page.setViewportSize({ width, height: width > 1000 ? 1120 : 844 });
     await page.evaluate(() => document.fonts.ready);
     assert(
       await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1),
       name + ' overflows at ' + width,
     );
-    if (process.env.JOONGI_SCHEDULE_CAPTURE && width !== 320) {
+    if (process.env.JOONGI_SCHEDULE_CAPTURE && width !== 320 && width !== 780) {
       await page.mouse.move(1, 1);
-      await focus.evaluate((node) => node.scrollIntoView({ block: 'center' }));
+      await focus.evaluate(
+        (node, block) => node.scrollIntoView({ block }),
+        name.startsWith('storage-') && name !== 'storage-policy' ? 'start' : 'center',
+      );
       await page.screenshot({
         path: join(process.env.JOONGI_SCHEDULE_CAPTURE, name + '-' + width + '.png'),
         animations: 'disabled',
@@ -78,6 +82,7 @@ async function queueView(page, job) {
     estimated_seconds: 72,
     estimated_memory_mib: 2950,
   };
+  let simulatedState = 'queued';
   const simulate = async (route) => {
     const response = await route.fetch();
     const json = await response.json();
@@ -101,6 +106,7 @@ async function queueView(page, job) {
       {
         ...job,
         name: 'build',
+        state: simulatedState,
         created: job.created - 695,
         kind: 'job',
         note: 'memory_mib_budget',
@@ -211,6 +217,47 @@ async function queueView(page, job) {
     await poll();
     assert.match(await stats.innerText(), /예약된 작업 없음/);
     assert.match(await stats.innerText(), /—/);
+
+    // The same button label can have a different safety condition after a poll.
+    const stop = row.getByRole('button', { name: '작업 취소' });
+    const path = '**/api/v1/workspace/stop';
+    const posts = [];
+    let held;
+    const trap = async (route) => {
+      posts.push(route.request().postDataJSON());
+      if (held) await held;
+      await route.fulfill({ json: {} });
+    };
+    await page.route(path, trap);
+    let release;
+    try {
+      await stop.focus();
+      simulatedState = 'starting';
+      await poll();
+      assert(await row.evaluate((node) => node === document.activeElement));
+      await stop.focus();
+      simulatedState = 'queued';
+      await poll();
+      assert(await row.evaluate((node) => node === document.activeElement));
+      held = new Promise((resolve) => {
+        release = resolve;
+      });
+      const sent = page.waitForRequest(path);
+      const returned = page.waitForResponse(path);
+      await stop.click();
+      await sent;
+      simulatedState = 'starting';
+      await poll();
+      assert(await stop.isDisabled(), 'No duplicate submission when the job changes state');
+      release();
+      await returned;
+      await row.locator('button[data-live-control^="stop:"]:enabled').waitFor();
+      await page.waitForFunction(() => loadingId === null);
+      assert.deepEqual(posts, [{ id: job.id, if_state: 'queued' }]);
+    } finally {
+      release?.();
+      await page.unroute(path, trap);
+    }
   } finally {
     await page.unroute(state, simulate);
     await page.setViewportSize({ width: 1336, height: 1000 });
@@ -226,6 +273,7 @@ async function queueView(page, job) {
   assert((await row.innerText()).includes(job.schedule.next_check));
   assert((await row.innerText()).includes(job.schedule.forecast_reason));
   assert.equal(await page.locator('.queue-stats').count(), 0);
+  await storage(page, layout, false);
 }
 
 async function policyEditor(page, mcp) {
@@ -318,6 +366,7 @@ async function policyEditor(page, mcp) {
   assert.doesNotMatch(await timeline.innerText(), /예약 확정|자원 반환/);
   await layout(page, 'history', timeline);
   await row.getByText('실행 기록', { exact: true }).click();
+  await storage(page, layout, true);
 }
 
 module.exports = { queueView, policyEditor };

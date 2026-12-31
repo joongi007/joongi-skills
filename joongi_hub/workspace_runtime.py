@@ -5,12 +5,11 @@ import json
 import os
 import re
 import selectors
-import shutil
 import socket
 import subprocess
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from hashlib import sha256
 from pathlib import Path
 from typing import Any
@@ -24,6 +23,8 @@ from joongi_hub import (
     kube_resources,
     kube_volumes,
     workspace_databases,
+    workspace_disk_budget,
+    workspace_disks,
     workspace_inputs,
     workspace_metrics,
 )
@@ -273,10 +274,13 @@ def cleanup_config(runtime, entry):
 
 
 def host_sample(directory, policy, *, memory_bindings=None):
-    disks = [directory, *map(Path, policy["storage_paths"])]
-    linux_disk = min(shutil.disk_usage(path).free // MIB for path in disks)
-    wsl = "microsoft" in os.uname().release.lower() if hasattr(os, "uname") else False
-    extra: dict[str, Any] = {}
+    signature = workspace_disk_budget.signature(policy)
+    try:
+        disks, windows = workspace_disks.sample(directory, policy, resources=True)
+    except workspace_disks.WindowsCapacityError:
+        return {"sampled_at": time.time(), "error": "windows_capacity_unknown", "gpu": "unknown"}
+    wsl = disks["platform"] == "wsl"
+    extra: dict[str, Any] = {"_disks": disks, "_disk_policy": signature}
     gpu: str | int = "unknown"
     cpu = max(
         0,
@@ -286,41 +290,8 @@ def host_sample(directory, policy, *, memory_bindings=None):
         ),
     )
     if wsl:
-        try:
-            if not policy["windows_drives"]:
-                raise ValueError("확인할 Windows 드라이브가 비어 있습니다.")
-            windows = json.loads(
-                run(
-                    [
-                        "powershell.exe",
-                        "-NoProfile",
-                        "-NonInteractive",
-                        "-Command",
-                        "$os=Get-CimInstance Win32_OperatingSystem;"
-                        "$p=Get-CimInstance Win32_Processor;"
-                        "@{memory_mib=[long][Math]::Floor($os.FreePhysicalMemory/1024);"
-                        "cpu_millicores=[int](($p|ForEach-Object{"
-                        "$_.NumberOfLogicalProcessors*(100-$_.LoadPercentage)*10"
-                        "}|Measure-Object -Sum).Sum);"
-                        "disks=@(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=3' |"
-                        "ForEach-Object{@{id=$_.DeviceID;free_mib=[long]($_.FreeSpace/1MB)}})"
-                        "}|ConvertTo-Json -Depth 4 -Compress",
-                    ],
-                    timeout=8,
-                )
-            )
-            volumes = {d["id"]: d["free_mib"] for d in windows["disks"]}
-            linux_disk = min(linux_disk, *(volumes[d] for d in policy["windows_drives"]))
-            if type(windows["memory_mib"]) is not int or windows["memory_mib"] < 0:
-                raise ValueError("Windows 메모리 상태를 확인할 수 없습니다.")
-            extra["memory_windows_mib"] = windows["memory_mib"]
-            cpu = min(cpu, windows["cpu_millicores"])
-        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-            return {
-                "sampled_at": time.time(),
-                "error": "windows_capacity_unknown",
-                "gpu": "unknown",
-            }
+        extra["memory_windows_mib"] = windows["memory_mib"]
+        cpu = min(cpu, windows["cpu_millicores"])
         if policy["gpu_slots"]:
             try:
                 busy = run(
@@ -366,7 +337,7 @@ def host_sample(directory, policy, *, memory_bindings=None):
         "sampled_at": measured,
         "cpu_millicores": cpu,
         "memory_mib": memory,
-        "disk_mib": linux_disk,
+        "disk_mib": min(device["free_mib"] for device in disks["devices"]),
         "gpu": gpu,
     }
 
@@ -823,21 +794,25 @@ class Runtime:
                 entry["resource_ids"] = {"cleanup": saved}
                 if remember := entry.get("record_objects"):
                     remember(entry["resource_ids"])
-            if verify:
-                verify()
+        if verify:
+            verify()
         for name, unit in preset["components"].items():
             if preset["backend"] == "k3s" and unit.get("data"):
+                entry["creation_started"] = True
                 kube_volumes.ensure(self, entry, name, unit)
             elif unit.get("data_scope") == "project":
                 root = Path(entry["root"])
                 target = volume_path(root, entry["profile"], entry["name"], name)
                 require_ignored(root, target)
+                entry["creation_started"] = True
                 checked_directory(root, target, create=True)
         if verify:
             verify()
         if callable(secrets):
+            entry["creation_started"] = True
             secrets = secrets()
         if preset.get("database"):
+            entry["creation_started"] = True
             secrets = workspace_databases.prepare(entry)
         if verify and secrets:
             verify()
@@ -1228,62 +1203,3 @@ class Runtime:
             "--limit-bytes=4096",
             *(["-c", entry["preset"]["steps"][-1]] if entry["preset"].get("steps") else []),
         )
-
-    def clean(self, config, protected):
-        docker = ["docker", "--host", "unix://" + config["docker_socket"]]
-        if builder := config.get("builder"):
-            info = self.command([*docker, "buildx", "inspect", builder])
-            if not any(
-                line.split() == ["Driver:", "docker-container"] for line in info.splitlines()
-            ):
-                raise ValueError("전용 docker-container BuildKit 빌더를 확인하세요.")
-            self.command(
-                [
-                    *docker,
-                    "buildx",
-                    "--builder",
-                    builder,
-                    "prune",
-                    "--force",
-                    "--max-used-space",
-                    f"{config.get('cache_mib', 8192)}MiB",
-                ],
-                timeout=45,
-            )
-        if not config.get("images_after_days"):
-            return 0
-        images = self.command(
-            [
-                *docker,
-                "image",
-                "ls",
-                "--quiet",
-                "--no-trunc",
-                "--filter",
-                "dangling=true",
-                "--filter",
-                f"label={LABEL}.prunable=true",
-            ]
-        ).splitlines()
-        removed = 0
-        cutoff = time.time() - config["images_after_days"] * 86400
-        for identity in sorted(set(images))[:32]:
-            detail = json.loads(self.command([*docker, "image", "inspect", identity]))[0]
-            labels = detail.get("Config", {}).get("Labels") or {}
-            if (
-                labels.get(LABEL + ".prunable") != "true"
-                or detail.get("RepoTags")
-                or detail.get("RepoDigests")
-            ):
-                continue
-            if identity in protected or identity.removeprefix("sha256:") in protected:
-                continue
-            created = datetime.fromisoformat(detail["Created"][:19]).replace(tzinfo=timezone.utc)
-            if created.timestamp() < cutoff:
-                try:
-                    self.command([*docker, "image", "rm", identity])
-                except subprocess.CalledProcessError:
-                    # The daemon rejects deletion if another workload began using the image.
-                    continue
-                removed += 1
-        return removed

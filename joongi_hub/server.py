@@ -596,6 +596,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.path
                 in {
                     "/api/v1/workspace/submit",
+                    "/api/v1/workspace/storage",
                     "/api/v1/workspace/lease",
                     "/api/v1/workspace/settings",
                     "/api/v1/workspace/stop",
@@ -679,13 +680,24 @@ class Handler(BaseHTTPRequestHandler):
                         hub.workspace, hub.project, workspace_modules.LEASE, body
                     ),
                 )
+            elif self.path == "/api/v1/workspace/storage":
+                self.send_data(
+                    200,
+                    workspace_modules.invoke(
+                        hub.workspace,
+                        hub.project,
+                        workspace_modules.CAPACITY,
+                        {"storage": body},
+                        panel=True,
+                    ),
+                )
             elif self.path == "/api/v1/workspace/settings":
                 self.send_data(200, workspace_settings.owner(hub.workspace, hub.project, body))
             elif self.path == "/api/v1/workspace/stop":
-                if set(body) != {"id"}:
-                    raise RpcError(-32602, "멈출 작업을 지정하세요.")
-                self.send_data(200, hub.workspace.stop(hub.project, body["id"]))
+                self.send_data(200, hub.workspace.request_stop(hub.project, body))
             elif self.path == "/api/v1/workspace/submit":
+                if not body.get("request_id"):
+                    raise RpcError(-32602, "재시도에는 처음 사용한 request_id가 필요합니다.")
                 self.send_data(200, hub.workspace.invoke(hub.project, "hub_workspace_submit", body))
             elif self.path == "/api/v1/workspace/pause":
                 if hub.project or set(body) != {"paused"}:

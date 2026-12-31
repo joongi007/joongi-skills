@@ -152,6 +152,13 @@ async function main() {
     await page.waitForFunction((node) => !node.isConnected, previousEditor);
     await page.getByRole('button', { name: '검색 설정 저장', exact: true }).waitFor();
   }
+  if (!(await input.isVisible())) await page.locator('#search-toggle').click();
+  await search.getByLabel('통합 검색 종류').selectOption('skill');
+  const onboarding = await find('가입 이탈');
+  assert.equal(
+    (Array.isArray(onboarding) ? onboarding : onboarding.results)[0].name,
+    'designing-user-flows',
+  );
   await openPreferences();
   const preferences = page.getByRole('region', { name: '검색 설정 편집', exact: true });
   await preferences.getByRole('checkbox', { name: '디자인', exact: true }).uncheck();
@@ -186,11 +193,14 @@ async function main() {
   releaseSave();
   await saving;
   await page.unroute('**/api/v1/catalog/settings', holdSave);
-  const designHits = await find('applying-design-systems');
-  assert.deepEqual(Array.isArray(designHits) ? designHits : designHits.results, []);
+  for (const query of ['applying-design-systems', '가입 이탈']) {
+    const hits = await find(query);
+    assert.deepEqual(Array.isArray(hits) ? hits : hits.results, []);
+  }
   // Raw inventory still offers disabled items so owners can restore them.
   await preferences.getByText('스킬별 검색과 묶음', { exact: true }).click();
   assert(await preferences.getByRole('checkbox', { name: /applying-design-systems/ }).count());
+  assert(await preferences.getByRole('checkbox', { name: /designing-user-flows/ }).count());
   const beforeReset = await preferences.elementHandle();
   const reset = page.waitForResponse(
     (response) => new URL(response.url()).pathname === '/api/v1/catalog/reset',
@@ -229,12 +239,10 @@ async function main() {
       (item) => item.name === 'company__company-theme',
     ),
   );
-  const excludedBuiltin = await find('applying-design-systems');
-  assert(
-    !(Array.isArray(excludedBuiltin) ? excludedBuiltin : excludedBuiltin.results).some(
-      (item) => item.name === 'applying-design-systems',
-    ),
-  );
+  for (const name of ['applying-design-systems', 'designing-user-flows']) {
+    const hits = await find(name);
+    assert(!(Array.isArray(hits) ? hits : hits.results).some((item) => item.name === name));
+  }
 
   await preferences.getByRole('checkbox', { name: /이 범위의 로컬 사용 통계 수집/ }).check();
   await save();

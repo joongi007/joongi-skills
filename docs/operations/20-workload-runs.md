@@ -50,7 +50,7 @@ joongi-hub workspace configure demo workspace.json
 joongi-hub workspace capacity --project demo
 ```
 
-WSL에서는 **공용 → 실행 작업 → 설정과 제안**에서 WSL 디스크와 Docker 데이터가 있는 Windows 드라이브를 지정하세요. `windows_drives`가 비어 있으면 `windows_capacity_unknown`으로 기다립니다. 처음 설정하는 경우에만 아래 예시처럼 **공용 정책 전체**를 등록할 수 있습니다. 실제 사용하는 드라이브로 바꾸세요.
+WSL 배포판의 Windows 드라이브를 찾지 못했거나 Docker 저장소가 다른 곳에 있다면 **공용 → 실행 작업 → 설정과 제안**에서 실제 드라이브를 지정하세요. Windows 여유를 확인하지 못하면 `windows_capacity_unknown`으로 기다립니다. 처음 설정하는 경우에만 아래 예시처럼 **공용 정책 전체**를 등록할 수 있습니다. `C:`와 `D:`는 예시입니다. 실제 저장 위치에 해당하는 로컬 드라이브만 남기세요.
 
 ```bash
 printf '%s\n' '{"windows_drives":["C:","D:"]}' > policy.json
@@ -96,7 +96,7 @@ JOB=$(joongi-hub workspace submit demo verify --revision "$REV" --request-id ver
 joongi-hub workspace status --project demo --id "$JOB"
 ```
 
-`status`에서 `steps`가 `["db", "api", "test"]`인지 확인하세요. 이 예제에서는 각 컨테이너에 CPU 250밀리코어와 메모리 128MiB를 할당합니다. 작업 전체는 CPU 750밀리코어, 메모리 384MiB, 임시 디스크 384MiB(컨테이너당 기본 128MiB)를 예약합니다. 실제 앱으로 바꿀 때는 다음 규칙을 지키세요.
+`status`에서 `steps`가 `["db", "api", "test"]`인지 확인하세요. 이 예제에서는 각 컨테이너에 CPU 250밀리코어와 메모리 128MiB를 할당합니다. 작업 전체는 CPU 750밀리코어, 메모리 384MiB, 임시 디스크 384MiB를 예약합니다. 이 예제에서는 컨테이너당 128MiB를 지정했습니다. `disk_mib`를 생략하면 컨테이너당 512MiB입니다. 실제 앱으로 바꿀 때는 다음 규칙을 지키세요.
 
 - `kind`는 `job`입니다. `steps`에 `components`의 이름을 한 번씩, 실행할 순서대로 적습니다. 의존 서비스와 마지막 검사를 합쳐 2~8개입니다.
 - 마지막을 제외한 각 단계에 `ready`를 명령 배열로 지정합니다. 해당 컨테이너 안에서 실행되며 요청을 처리할 수 있을 때만 0을 반환해야 합니다. 마지막 단계의 종료 코드가 0이어야 검사가 성공합니다.

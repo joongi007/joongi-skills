@@ -132,11 +132,14 @@ def measure(root, directory, deadline):
         finally:
             os.close(start)
     except FileNotFoundError:
+        if not root.is_dir():
+            return {"status": "unavailable", "bytes": None}
         return {"status": "not_created", "bytes": 0}
     except (OSError, ValueError):
         return {"status": "unavailable", "bytes": None}
     device = os.fstat(volume).st_dev
-    pending, seen = [()], set()
+    pending: list[tuple[str, ...]] = [()]
+    seen: set[tuple[int, int]] = set()
     amount = 0
     scanned = 0
     try:
@@ -145,7 +148,7 @@ def measure(root, directory, deadline):
             descriptor = open_directory(volume, parts)
             try:
                 if os.fstat(descriptor).st_dev != device:
-                    continue
+                    return {"status": "partial", "bytes": amount}
                 with os.scandir(descriptor) as entries:
                     for entry in entries:
                         if time.monotonic() >= deadline or scanned >= 4096:
@@ -153,7 +156,7 @@ def measure(root, directory, deadline):
                         scanned += 1
                         item = entry.stat(follow_symlinks=False)
                         if item.st_dev != device:
-                            continue
+                            return {"status": "partial", "bytes": amount}
                         if stat.S_ISDIR(item.st_mode):
                             pending.append((*parts, entry.name))
                         elif stat.S_ISREG(item.st_mode):

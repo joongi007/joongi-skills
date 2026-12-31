@@ -45,6 +45,88 @@ window.createProjectViews = ({
       .join(' ');
   }
 
+  const mib = (n) => (Number.isFinite(n) ? n.toLocaleString('ko-KR') + ' MiB' : '미측정');
+  const bytes = (n) =>
+    Number.isFinite(n) && n > 0 && n < 1048576
+      ? n.toLocaleString('ko-KR') + ' B'
+      : mib(Number.isFinite(n) ? n / 1048576 : null);
+  const localTime = (seconds) =>
+    Number.isFinite(seconds) ? new Date(seconds * 1000).toLocaleString('ko-KR') : '시각 미확인';
+  const diskLabels = {
+    hub: 'Hub',
+    storage: '추가 저장소',
+    wsl_root: 'WSL 게스트',
+    wsl_host: 'Windows 호스트',
+    windows: 'Windows 드라이브',
+    filesystem: '파일 시스템',
+    project_filesystem: '프로젝트 드라이브',
+    wsl_used: 'WSL 사용량',
+    wsl_vhd_length: 'VHDX 파일 길이',
+    resume_margin: '재개 여유',
+    shared: '공용 한도',
+    project: '프로젝트 한도',
+    disk_limit_exceeded: '예약 한도 초과',
+    wsl_limit_exceeded: 'WSL 보호 한도 초과',
+    disk_quota_unverified: '쓰기 상한 검증 불가',
+    disk_measurement_pending: '새 측정 필요',
+    windows_capacity_unknown: 'Windows 드라이브 미확인',
+    wsl_capacity_unknown: 'WSL 저장소 미확인',
+    sample_changed: '측정 중 설정이나 예약이 바뀜',
+    clock_skew: '시스템 시각과 최근 측정 기록이 맞지 않음',
+    state_size_limit: '작업 기록 한도 도달',
+    state_size_unknown: '작업 기록 크기 미확인',
+    cache_cleanup: '캐시 정리 중',
+  };
+  const deviceName = (item) => item.roles.map((role) => diskLabels[role] || role).join(' · ');
+
+  function cleanupOutcome(result) {
+    const states = {
+      executing: '진행 중',
+      completed: '완료',
+      partial: '일부 완료',
+      skipped: '건너뜀',
+      interrupted: '중단됨',
+      unconfirmed: '결과 미확인',
+    };
+    if (!result || !Object.hasOwn(states, result.state) || result.removed == null) return null;
+    return el(
+      'div',
+      { class: 'storage-outcome', role: 'status' },
+      el('strong', {}, '전용 빌드 캐시 정리 · ' + states[result.state]),
+      ' · ' + localTime(result.checked_at),
+      el(
+        'p',
+        {},
+        '삭제 확인 ' +
+          result.removed +
+          '건 · 기록상 크기 ' +
+          bytes(result.removed_record_bytes) +
+          ' · 건너뜀 ' +
+          (result.skipped ?? 0) +
+          '건',
+      ),
+      result.observed?.length
+        ? el(
+            'p',
+            {},
+            '여유 공간 변화 · ' +
+              result.observed
+                .map(
+                  (d) =>
+                    deviceName(d) +
+                    ' ' +
+                    (d.free_change_mib > 0 ? '+' : '') +
+                    mib(d.free_change_mib),
+                )
+                .join(' / '),
+          )
+        : el('p', {}, '장치별 여유 공간 변화는 확인되지 않았습니다.'),
+      result.unconfirmed || ['interrupted', 'unconfirmed', 'partial'].includes(result.state)
+        ? el('p', {}, '정리를 반복하지 말고 저장 공간과 남은 후보를 다시 확인하세요.')
+        : null,
+    );
+  }
+
   const columnHeaders = (headers) =>
     el(
       'thead',
@@ -152,6 +234,15 @@ window.createProjectViews = ({
         el('span', {}, '추월당한 횟수 ' + schedule.overtakes + '회'),
         el('span', {}, protection),
       ),
+      schedule.disk_shortfall_mib > 0
+        ? el('p', { class: 'job-wait' }, '디스크 부족분 ' + mib(schedule.disk_shortfall_mib))
+        : schedule.disk_status
+          ? el(
+              'p',
+              { class: 'job-wait' },
+              '디스크 부족량 미확인 · 아래 저장 공간에서 실행 구성을 다시 확인하세요.',
+            )
+          : null,
       el('p', { class: 'job-check' }, '다음 확인 · ' + schedule.next_check),
       el(
         'p',
@@ -303,6 +394,8 @@ window.createProjectViews = ({
     );
   }
 
+  const pendingStops = new Set();
+
   function workspaceLive(work) {
     const scope = getProfile();
     if (!work?.policy) return [];
@@ -354,6 +447,18 @@ window.createProjectViews = ({
       cpu_millicores_budget: 'CPU 여유를 기다리고 있습니다.',
       memory_mib_budget: '메모리 여유를 기다리고 있습니다.',
       disk_mib_budget: '디스크 여유를 기다리고 있습니다.',
+      wsl_limit_exceeded:
+        '요청량이 WSL 보호 한도를 초과했습니다. 다른 저장 위치나 작업 범위를 검토하세요.',
+      disk_measurement_pending: '작업이 끝난 뒤 새 디스크 측정값을 기다리고 있습니다.',
+      disk_location_changed: '저장 장치나 설정이 바뀌었습니다. 저장 위치를 다시 확인하세요.',
+      disk_pressure: '보호 여유와 재개 여유가 확보되면 새 작업을 시작할 수 있습니다.',
+      cache_cleanup: '전용 빌드 캐시 정리가 끝나면 여유 공간을 다시 확인합니다.',
+      wsl_capacity_unknown: 'WSL과 Windows의 저장 공간을 확인할 수 없습니다.',
+      disk_floor_stop:
+        '보호 여유가 연속으로 부족해 설정에 따라 이 검사를 중지했습니다. 공간을 확인하고 필요하면 다시 요청하세요.',
+      disk_limit_exceeded: '디스크 예약 한도를 초과했습니다. 저장 공간에서 실행 구성을 확인하세요.',
+      disk_approval_expired: '일회성 승인이 만료되었습니다. 저장 공간에서 다시 제안하세요.',
+      disk_quota_unverified: '쓰기 상한을 검증할 수 없어 시작하지 않았습니다.',
       project_disk_budget: '프로젝트 볼륨을 저장할 디스크가 부족합니다.',
       project_disk_unknown: '프로젝트 드라이브의 여유 공간을 확인할 수 없습니다.',
       gpu_budget: 'GPU가 사용 중이거나 GPU 한도에 도달했습니다.',
@@ -383,6 +488,7 @@ window.createProjectViews = ({
     const sameProject = busy.filter((job) => job.profile === firstWaiter?.profile);
     const occupied = sameProject.length >= work.policy.per_project ? sameProject : busy;
     const occupiedNames = occupied.slice(0, 2).map((job) => job.profile + ' / ' + job.name);
+    const counts = work.active_counts;
     const running = active.filter((job) => job.state === 'running');
     const queued = active.filter((job) => ['starting', 'queued'].includes(job.state));
     const accessible = active.filter((job) => job.endpoints?.length);
@@ -409,9 +515,14 @@ window.createProjectViews = ({
     };
     const summary = el(
       'div',
-      { class: 'resource-overview', 'aria-label': '실행 현황' },
-      stat('실행 중', running.length, running[0], '실행 중인 작업 보기'),
-      stat('시작·대기', queued.length, firstWaiter || queued[0], '대기 작업 보기'),
+      { class: 'resource-overview', role: 'group', 'aria-label': '실행 현황' },
+      stat('실행 중', counts?.running ?? running.length, running[0], '실행 중인 작업 보기'),
+      stat(
+        '시작·대기',
+        counts ? (counts.starting || 0) + (counts.queued || 0) : queued.length,
+        firstWaiter || queued[0],
+        '대기 작업 보기',
+      ),
       stat(
         '접속 주소',
         accessible.reduce((n, j) => n + j.endpoints.length, 0),
@@ -454,16 +565,46 @@ window.createProjectViews = ({
           job.kind === 'service' && job.state !== 'queued' ? '환경 중지' : '작업 취소',
           () =>
             run(async () => {
-              await api('/api/v1/workspace/stop', {
-                method: 'POST',
-                body: JSON.stringify({ id: job.id }),
-              });
-              stop.blur();
-              await load({ quiet: true });
+              if (!stop.isConnected || getProfile() !== scope || pendingStops.has(job.id)) return;
+              pendingStops.add(job.id);
+              try {
+                await api('/api/v1/workspace/stop', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    id: job.id,
+                    ...(job.state === 'queued' ? { if_state: 'queued' } : {}),
+                  }),
+                });
+                const follow =
+                  document.activeElement === stop || document.activeElement === document.body;
+                await load({ quiet: true });
+                if (follow && scope === getProfile() && document.activeElement === document.body) {
+                  const target = document.getElementById('run-' + job.id);
+                  if (target?.closest('details:not([open])')) target.closest('details').open = true;
+                  target?.focus({ preventScroll: true });
+                }
+              } finally {
+                pendingStops.delete(job.id);
+                const current = document
+                  .getElementById('run-' + job.id)
+                  ?.querySelector('[data-live-control^="stop:"]');
+                if (current) current.disabled = false;
+              }
             }, stop),
           'small',
         );
-        stop.dataset.liveControl = 'stop:' + job.id;
+        const identity = 'run-identity-' + job.id;
+        stop.setAttribute('aria-describedby', identity);
+        if (
+          active.some(
+            (other) =>
+              other.id !== job.id && job.profile === other.profile && job.name === other.name,
+          )
+        )
+          stop.setAttribute('aria-label', stop.textContent + ' · ' + job.name + ' · ' + job.id);
+        stop.disabled = pendingStops.has(job.id);
+        stop.dataset.liveControl =
+          'stop:' + job.id + (job.state === 'queued' ? ':queued' : ':active');
         return el(
           'section',
           {
@@ -479,6 +620,12 @@ window.createProjectViews = ({
             el('h3', {}, `${job.profile} / ${job.name}`),
             badge(statuses[job.state] || job.state),
           ),
+          el(
+            'small',
+            { id: identity, class: 'job-identity' },
+            localTime(job.created) + ' 접수 · 작업 ID ',
+            el('code', {}, job.id),
+          ),
           job.steps ? el('p', { class: 'job-steps' }, job.steps.join(' → ')) : null,
           job.state === 'queued' && job.schedule
             ? null
@@ -489,6 +636,19 @@ window.createProjectViews = ({
               ),
           job.usage
             ? el('p', { class: 'job-meter' }, '최근 실측 · ' + jobResources(job.usage))
+            : null,
+          job.disk_watch
+            ? el(
+                'p',
+                { class: 'job-wait' },
+                '시작 후 공용 여유 감소 ' +
+                  mib(job.disk_watch.headroom_drop_mib) +
+                  '. ' +
+                  job.disk_watch.message,
+              )
+            : null,
+          job.stop_on_disk_pressure && job.finished == null
+            ? badge('보호 여유 부족 시 중지')
             : null,
           job.quick_slot ? badge('짧은 검사 추가 실행') : null,
           job.queued_before > 0
@@ -588,6 +748,21 @@ window.createProjectViews = ({
     pause.dataset.liveControl = work.policy.pause_new ? 'resume' : 'pause';
     return [
       summary,
+      work.capacity?.disk_watch
+        ? el(
+            'div',
+            { class: 'disk-alert', role: 'status' },
+            el(
+              'strong',
+              {},
+              work.capacity.disk_watch.state === 'critical'
+                ? '디스크 보호 여유 부족 · ' + mib(work.capacity.disk_watch.floor_deficit_mib)
+                : '기존 예약을 충당할 공간 부족 · ' +
+                    mib(work.capacity.disk_watch.reservation_gap_mib),
+            ),
+            el('p', {}, work.capacity.disk_watch.next + ' 개인 파일은 자동으로 삭제하지 않습니다.'),
+          )
+        : null,
       el(
         'p',
         { class: 'job-limit' },
@@ -636,9 +811,14 @@ window.createProjectViews = ({
             '검사 파일을 정리하지 못했습니다. inputs 폴더의 소유자와 권한을 확인하세요. 다음 변경 때 다시 시도합니다.',
           )
         : null,
-      work.maintenance?.state === 'completed'
-        ? el('p', {}, `최근 정리에서 이미지 ${work.maintenance.removed_images}개를 제거했습니다.`)
-        : null,
+      work.cache_in_progress
+        ? el(
+            'p',
+            { class: 'job-wait-summary storage-progress', role: 'status' },
+            '전용 빌드 캐시 정리 중입니다. 접수된 요청은 정리 후 공간을 다시 확인합니다. 한도를 넘긴 요청은 거절될 수 있습니다.' +
+              (scope === 'global' ? ' 중단이 의심되면 설정과 제안에서 상태를 확인하세요.' : ''),
+          )
+        : cleanupOutcome(work.maintenance),
       active.length
         ? el('div', {}, rows.slice(0, active.length))
         : el('p', {}, '실행 중인 작업이 없습니다.'),
@@ -663,6 +843,8 @@ window.createProjectViews = ({
   }
 
   function refreshWorkspaceLive(live, work) {
+    const recovery = live.parentElement.querySelector('.storage-recovery');
+    if (recovery) recovery.hidden = !work?.cache_in_progress;
     const next = live.cloneNode(false);
     next.append(...workspaceLive(work));
     if (live.isEqualNode(next)) return;
@@ -680,6 +862,12 @@ window.createProjectViews = ({
       if (old.tagName === 'BUTTON' && old.textContent !== fresh.textContent) {
         if (!old.disabled) continue;
         old.textContent = fresh.textContent;
+      }
+      if (old.tagName === 'BUTTON') {
+        for (const attr of ['aria-label', 'aria-describedby']) {
+          if (fresh.hasAttribute(attr)) old.setAttribute(attr, fresh.getAttribute(attr));
+          else old.removeAttribute(attr);
+        }
       }
       fresh.replaceWith(old);
     }
@@ -705,7 +893,12 @@ window.createProjectViews = ({
         scroll = [fresh.querySelector('.table-wrap'), table.scrollLeft];
     }
     const jump = focused?.dataset.jump;
-    const row = focused?.dataset.job;
+    const row =
+      focused?.dataset.job ||
+      (focused?.dataset.liveControl?.startsWith('stop:') &&
+      !controls.has(focused.dataset.liveControl)
+        ? focused.closest('[data-job]')?.dataset.job
+        : null);
     live.replaceChildren(...next.children);
     if (scroll?.[0]) scroll[0].scrollLeft = scroll[1];
     restoreFocus?.focus({ preventScroll: true });
@@ -713,6 +906,7 @@ window.createProjectViews = ({
       const target = [...live.querySelectorAll('[data-jump], [data-job]')].find((node) =>
         jump ? node.dataset.jump === jump : node.dataset.job === row,
       );
+      if (row && target?.closest('details:not([open])')) target.closest('details').open = true;
       target?.focus({ preventScroll: true });
     }
     if (live.contains(focused) && focused !== document.activeElement)
@@ -953,6 +1147,667 @@ window.createProjectViews = ({
       body: JSON.stringify(body),
     });
 
+  const diskHint = (text) => el('p', { class: 'hint' }, text);
+  const diskStat = (label, value) =>
+    el('div', { class: 'workspace-stat' }, el('span', {}, label), el('strong', {}, value));
+  const cap = (n) => (n === 0 ? '꺼짐' : mib(n));
+
+  function storageNext(data) {
+    if (
+      data.boundary !== 'disk_limit_exceeded' ||
+      data.cache_in_progress ||
+      data.measurement_error ||
+      data.workspace_state?.boundary
+    )
+      return data.next;
+    const next = data.proposal?.disk_once
+      ? '이번 작업만 예약 한도를 늘리도록 제안할 수 있습니다. 승인해도 실행되지는 않습니다.'
+      : data.estimate?.preset
+        ? '작업을 나누거나 실행 구성과 디스크 한도를 확인하세요.'
+        : '기다려도 고정 한도는 늘어나지 않습니다. 실행 구성을 등록한 뒤 해당 구성으로 다시 확인하세요.';
+    if (data.physical_shortfall_mib > 0) {
+      const where = diskLabels[data.physical_boundary] || '저장소';
+      return where + '에 ' + mib(data.physical_shortfall_mib) + '를 더 확보해야 합니다. ' + next;
+    }
+    return next;
+  }
+
+  const spaceAmount = (value) =>
+    Number.isInteger(value) && value >= 1024 && value % 1024 === 0
+      ? (value / 1024).toLocaleString('ko-KR') + ' GiB'
+      : mib(value);
+
+  function diskConditions(data) {
+    if (
+      data.boundary !== 'disk_limit_exceeded' ||
+      !data.proposal?.disk_once ||
+      !data.limit_shortfall_mib ||
+      !data.physical_shortfall_mib ||
+      data.measurement_error ||
+      data.workspace_state?.boundary ||
+      data.cache_in_progress
+    )
+      return null;
+    const total = data.requested_mib;
+    const increment = data.limit_shortfall_mib;
+    const where = diskLabels[data.physical_boundary] || '저장소';
+    const more = data.physical_shortfall_mib;
+    if (data.resume_shortfall_mib > more) return null;
+    const steps = el(
+      'ol',
+      { class: 'storage-conditions' },
+      el(
+        'li',
+        {},
+        el('strong', {}, where + '에 ' + mib(more) + '를 더 확보하세요.'),
+        el(
+          'p',
+          {},
+          '현재 ' +
+            spaceAmount(data.physical_available_mib) +
+            '를 쓸 수 있고, 이 작업은 총 ' +
+            spaceAmount(total) +
+            '를 예약합니다.',
+        ),
+      ),
+      el(
+        'li',
+        {},
+        el(
+          'strong',
+          {},
+          '이번 예약 한도를 ' +
+            spaceAmount(total - increment) +
+            '에서 ' +
+            spaceAmount(total) +
+            '로 늘리세요.',
+        ),
+        el(
+          'p',
+          {},
+          spaceAmount(increment) +
+            '는 이번 작업에만 필요한 한도 증액분입니다. 확보할 공간에 더하지 마세요.',
+        ),
+      ),
+    );
+    return el(
+      'div',
+      { class: 'storage-next' },
+      el(
+        'p',
+        {},
+        el('strong', {}, '추가로 확보할 공간은 총 ' + spaceAmount(more) + '입니다.'),
+        ' 아래 두 조건이 모두 필요합니다.',
+      ),
+      steps,
+      el('p', {}, '한도 승인만으로는 시작할 수 없습니다. 공간을 다시 확인한 뒤 실행을 요청하세요.'),
+    );
+  }
+
+  function spaceReport(data) {
+    const { estimate, workspace_state: records, wsl } = data;
+    const states = {
+      available: '예약 여유 있음',
+      waiting: '여유 공간 대기',
+      blocked: '현재 정책으로 시작 불가',
+      unknown: '예약 가능량 미확인',
+    };
+    const reason = diskLabels[data.boundary] || diskLabels[data.measurement_error];
+    const conditions = diskConditions(data);
+    const card = el(
+      'div',
+      { class: 'storage-result' },
+      el(
+        'h3',
+        {},
+        conditions && estimate?.preset
+          ? estimate.preset + ' · 현재 정책으로 시작 불가'
+          : [states[data.state], reason, estimate?.preset].filter(Boolean).join(' · '),
+      ),
+      estimate?.measured === false ? el('strong', {}, '추정 결과 · 실행 구성 미변경') : null,
+      conditions || el('p', { class: 'storage-next' }, storageNext(data)),
+      data.disk_watch ? diskHint(data.disk_watch.next) : null,
+      estimate?.reservation_note ? diskHint(estimate.reservation_note) : null,
+      data.project_scope ? diskHint(data.project_scope) : null,
+      el(
+        'div',
+        { class: 'storage-metrics' },
+        data.requested_mib != null ? diskStat('요청량', mib(data.requested_mib)) : null,
+        diskStat(
+          data.project_scope ? '한 작업의 최대 예약량' : '현재 예약 가능량',
+          mib(data.available_mib),
+        ),
+        data.shortfall_mib > 0 ? diskStat('현재 부족분', mib(data.shortfall_mib)) : null,
+        data.limit_shortfall_mib > 0
+          ? diskStat('고정 한도 초과분', mib(data.limit_shortfall_mib))
+          : null,
+        data.physical_shortfall_mib > 0 && !conditions
+          ? diskStat(
+              (diskLabels[data.physical_boundary] || '저장소') + ' 부족분',
+              mib(data.physical_shortfall_mib),
+            )
+          : null,
+        data.resume_shortfall_mib > 0
+          ? diskStat('재개에 필요한 여유', mib(data.resume_shortfall_mib))
+          : null,
+      ),
+      data.measurement_error && data.measurement_error !== 'clock_skew'
+        ? el(
+            'p',
+            {},
+            (diskLabels[data.measurement_error] || '용량 미확인') +
+              ' · 저장 위치를 확인하고 다시 측정하세요.',
+          )
+        : null,
+      estimate?.measured === false
+        ? el(
+            'p',
+            {},
+            '목표 ' +
+              estimate.count.toLocaleString('ko-KR') +
+              '건 · 예상 최대 추가 사용량 ' +
+              mib(estimate.estimated_peak_mib) +
+              '. ' +
+              estimate.method +
+              ' ' +
+              estimate.guidance +
+              ' 실제 부하 시험은 실행하지 않았습니다.',
+          )
+        : null,
+      diskHint('예약은 실제 쓰기량을 제한하지 않습니다. 정리 예상량은 가용량에 포함하지 않습니다.'),
+    );
+    const devices = el(
+      'div',
+      { class: 'storage-devices' },
+      diskStat('공용 예약 / 한도', mib(data.reserved_mib) + ' / ' + mib(data.shared_limit_mib)),
+      data.project_scope
+        ? diskStat('프로젝트별 한도', mib(data.project_limit_mib))
+        : data.project_limit_mib != null
+          ? diskStat(
+              '프로젝트 예약 / 한도',
+              mib(data.project_reserved_mib) + ' / ' + mib(data.project_limit_mib),
+            )
+          : null,
+      diskStat(
+        '보호 여유 / 재개 여유',
+        mib(data.protected_free_mib) + ' / ' + cap(data.resume_margin_mib),
+      ),
+      (data.devices || []).map((d) =>
+        diskStat(deviceName(d), '사용 ' + mib(d.used_mib) + ' · 여유 ' + mib(d.free_mib)),
+      ),
+      data.project_free_after_reserve_mib != null
+        ? diskStat(
+            '프로젝트 드라이브의 보호 여유 제외 후',
+            mib(data.project_free_after_reserve_mib),
+          )
+        : null,
+      wsl ? diskStat('WSL 사용 한도', cap(wsl.used_limit_mib)) : null,
+      wsl
+        ? diskStat(
+            'VHDX 파일 길이 / 한도',
+            mib(wsl.vhd_length_mib) + ' / ' + cap(wsl.vhd_length_limit_mib),
+          )
+        : null,
+      wsl
+        ? diskHint(
+            (wsl.host_identified ? '' : 'VHDX가 있는 호스트 드라이브를 확인하지 못했습니다. ') +
+              '파일 길이와 물리 점유량은 다릅니다. 게스트에서 삭제해도 Windows 여유 공간이 바로 늘지 않을 수 있습니다.',
+          )
+        : null,
+      records
+        ? diskStat(
+            '작업 기록·입력 파일 / 한도',
+            bytes(records.usage?.workspace_bytes) + ' / ' + cap(records.limit_mib),
+          )
+        : null,
+      records?.usage?.registry_and_tasks
+        ? diskStat(
+            '서버 등록 정보·태스크 DB (한도 제외)',
+            bytes(records.usage.registry_and_tasks.logical_bytes),
+          )
+        : null,
+      diskHint(
+        '장치별 여유를 합산하지 않습니다. 작업 기록과 입력 파일은 캐시 정리에서 제외합니다.',
+      ),
+    );
+    card.append(
+      el(
+        'details',
+        wsl || !data.requested_mib ? { open: '' } : {},
+        el(
+          'summary',
+          {},
+          '예약과 저장 장치 · ' +
+            (data.measured_at ? localTime(data.measured_at) : '디스크 미측정'),
+        ),
+        devices,
+      ),
+    );
+    return card;
+  }
+
+  const cacheNote =
+    'Hub 전용 빌더에서 설정한 기간 동안 쓰지 않은 비공유 캐시만 삭제합니다. ' +
+    '개인 파일·DB·볼륨·이미지·인증정보는 제외합니다. 캐시는 복구할 수 없으며 다시 빌드해야 합니다.';
+  function cacheCandidates(cache) {
+    const reasons = {
+      in_use: '사용 중',
+      shared: '공유',
+      mutable_or_other: '수정 가능 또는 다른 형식',
+      linked: '참조 관계 있음',
+      recent: '보관 기간 이내',
+      unknown: '정보 부족',
+    };
+    const excluded = Object.entries(cache.cache_excluded || {})
+      .filter(([, count]) => Number.isInteger(count) && count > 0)
+      .map(([key, count]) => (reasons[key] || '기타') + ' ' + count + '건');
+    return el(
+      'div',
+      { class: 'storage-result' },
+      el('h3', {}, '전용 빌더 ' + cache.builder_id + ' · 후보 ' + cache.candidates.length + '건'),
+      el(
+        'p',
+        {},
+        '목표 ' +
+          mib(cache.goal_mib) +
+          ' · 예상 삭제량 ' +
+          bytes(cache.estimated_bytes) +
+          ' · 실제 확보량 미확인',
+      ),
+      cache.private_bytes != null
+        ? diskHint(
+            '전용 캐시 ' + bytes(cache.private_bytes) + ' · 최소 보관량 ' + mib(cache.target_mib),
+          )
+        : null,
+      excluded.length ? diskHint('정리 제외 · ' + excluded.join(' · ')) : null,
+      cache.candidates.length
+        ? el(
+            'ul',
+            {},
+            cache.candidates.map((item) =>
+              el(
+                'li',
+                {},
+                el('code', {}, item.ref),
+                ' · ' +
+                  bytes(item.bytes) +
+                  ' · 마지막 사용 ' +
+                  localTime(item.last_used) +
+                  ' · 사용 ' +
+                  item.uses +
+                  '회 · 참조 ' +
+                  item.references +
+                  '개 · 만료 ' +
+                  localTime(item.expired_at),
+              ),
+            ),
+          )
+        : null,
+      el('p', {}, cacheNote),
+    );
+  }
+
+  // Keep destructive confirmations local to one preview or proposal. Never replay a write.
+  function storageAction(label, request, refresh, consent) {
+    const scope = getProfile();
+    const check = el('input', { type: 'checkbox' });
+    const action = button(
+      label,
+      () =>
+        run(async () => {
+          if (!action.isConnected || getProfile() !== scope || (consent && !check.checked)) return;
+          const group = action.closest('.workspace-panel');
+          if (group.hasAttribute('aria-busy')) return;
+          group.setAttribute('aria-busy', 'true');
+          const controls = group.querySelectorAll(
+            ':is(.storage-panel, .workspace-settings) :enabled:is(input, select, textarea, button), .workspace-launch .launch-actions button:enabled',
+          );
+          for (const control of controls) control.disabled = true;
+          try {
+            const response = await wsSettings(request);
+            if (!group.isConnected || scope !== getProfile()) return;
+            const notice = {
+              propose_storage: '저장 공간 제안을 등록했습니다. 검토 후 결정하세요.',
+              accept: '일회성 예약 한도를 승인했습니다. 작업은 아직 접수되지 않았습니다.',
+              reject: '제안을 거절했습니다.',
+              withdraw: '제안 또는 승인을 철회했습니다.',
+              enable_cleanup: '전용 빌드 캐시 자동 정리를 켰습니다.',
+              disable_cleanup: response.in_flight
+                ? '자동 정리를 껐습니다. 이미 요청한 한 건은 완료될 수 있습니다.'
+                : '자동 정리를 껐습니다.',
+              recover_cleanup: response.in_progress
+                ? '정리가 계속 진행 중입니다. 완료 후 다시 확인하세요.'
+                : '정리 상태를 확인했습니다. 추가 삭제 요청은 보내지 않았습니다.',
+              apply_cleanup: '정리 결과를 확인하세요.',
+            };
+            showNotice(notice[request.decision]);
+            await load({ quiet: true });
+            if (group.isConnected && getProfile() === scope) await refresh();
+          } catch (error) {
+            if (group.isConnected && getProfile() === scope)
+              showNotice(
+                error.message + ' 다시 요청하기 전에 설정과 제안에서 처리 상태를 확인하세요.',
+                true,
+              );
+          } finally {
+            group.removeAttribute('aria-busy');
+            for (const control of controls) control.disabled = false;
+            check.checked = false;
+            if (consent) action.disabled = true;
+          }
+        }),
+      request.decision === 'accept' ? 'primary small' : consent ? 'danger small' : 'small',
+    );
+    if (!consent) return action;
+    action.disabled = true;
+    check.onchange = () => {
+      action.disabled = !check.checked;
+    };
+    return el('div', { class: 'storage-consent' }, el('label', {}, check, consent), action);
+  }
+
+  // Retain numeric inputs only inside the current project view. Measurements expire on refresh.
+  let diskDraft;
+  function clearDiskDraft() {
+    diskDraft = undefined;
+  }
+  function storagePanel(openReview) {
+    const scope = getProfile();
+    const global = scope === 'global';
+    const mode = chooseValue('공간 확인 기준', {
+      ...(!global ? { preset: '위에서 선택한 실행 구성' } : {}),
+      current: '현재 저장 공간',
+      direct: '예상 사용량 직접 입력',
+      load: '새 데이터 적재',
+      existing: '기존 데이터 조회',
+      requests: '요청 전송',
+      ...(global ? { cleanup: '전용 빌드 캐시 정리 미리보기' } : {}),
+    });
+    if (diskDraft?.scope !== scope)
+      diskDraft = { scope, inputs: {}, sizeForCount: {}, mode: mode.value };
+    const draft = diskDraft;
+    mode.value = draft.mode;
+    const grid = el('div', { class: 'workspace-fields' }, el('label', {}, '공간 확인 기준', mode));
+    const inputs = {};
+    for (const [key, label, value, min = 1, max = 2 ** 31] of [
+      ['requested_mib', '필요한 공간 (MiB)', 1024],
+      ['count', '목표 건수', 10000000, 1, 10 ** 12],
+      ['sample_count', '표본 건수', 100000],
+      ['sample_mib', '표본 크기 (MiB)', 160],
+      ['peak_extra_mib', '임시 공간 최댓값 (MiB)', 6144, 0],
+      ['safety_mib', '추가 여유 (MiB)', 2048, 0],
+      ['goal_mib', '정리 목표 (MiB)', 1024, 1, 2 ** 24],
+    ]) {
+      const input = el('input', {
+        type: 'number',
+        value,
+        min,
+        max,
+        required: '',
+        inputmode: 'numeric',
+      });
+      grid.append(el('label', { hidden: true }, label, input));
+      inputs[key] = input;
+    }
+    const defaults = Object.fromEntries(
+      Object.entries(inputs).map(([key, field]) => [key, field.value]),
+    );
+    const problem = el('small', {
+      id: 'sample-count-error',
+      class: 'storage-error',
+      hidden: true,
+      'aria-live': 'polite',
+    });
+    inputs.sample_count.setAttribute('aria-label', '표본 건수');
+    inputs.sample_count.setAttribute('aria-describedby', problem.id);
+    inputs.sample_count.after(problem);
+    const sizeProblem = el('small', {
+      id: 'sample-size-error',
+      class: 'storage-error',
+      hidden: true,
+      'aria-live': 'polite',
+    });
+    inputs.sample_mib.setAttribute('aria-label', '표본 크기 (MiB)');
+    inputs.sample_mib.setAttribute('aria-describedby', sizeProblem.id);
+    inputs.sample_mib.after(sizeProblem);
+    const confirmSize = button(
+      '같은 크기 확인',
+      () => {
+        draft.sizeForCount[mode.value] = inputs.sample_count.value;
+        invalidate();
+        inputs.sample_mib.focus();
+      },
+      'small',
+    );
+    function restore() {
+      for (const [key, field] of Object.entries(inputs))
+        field.value = draft.inputs[mode.value]?.[key] ?? defaults[key];
+    }
+    restore();
+    const hint = diskHint('');
+    const result = el('div', { 'aria-live': 'polite', class: 'storage-response' });
+    const measure = button('공간 확인', () => run(() => read(true)), 'small');
+    const panel = el(
+      'details',
+      { class: 'task-details storage-panel', 'data-disclosure': 'disk-capacity' },
+      el('summary', {}, '저장 공간과 디스크 예약'),
+      el('div', { class: 'workspace-editor' }, grid, confirmSize, hint, measure, result),
+    );
+    const preset = () => panel.parentElement?.querySelector('.workspace-launch select')?.value;
+    let generation = 0;
+    function invalidate(event) {
+      generation++;
+      result.replaceChildren();
+      measure.disabled = false;
+      const base = ['count', 'peak_extra_mib', 'safety_mib'];
+      const sample = [...base, 'sample_count', 'sample_mib'];
+      const fields = {
+        direct: ['requested_mib'],
+        cleanup: ['goal_mib'],
+        load: sample,
+        requests: sample,
+        existing: base,
+      };
+      if (draft.mode !== mode.value) {
+        draft.mode = mode.value;
+        restore();
+      }
+      const values = {};
+      for (const [key, field] of Object.entries(inputs)) {
+        field.parentElement.hidden = !fields[mode.value]?.includes(key);
+        if (!field.parentElement.hidden) values[key] = field.value;
+      }
+      draft.inputs[mode.value] = values;
+      inputs.sample_mib.min = mode.value === 'load' ? 1 : 0;
+      inputs.sample_count.max = inputs.count.value;
+      const tooMany =
+        !inputs.sample_count.parentElement.hidden &&
+        inputs.count.validity.valid &&
+        inputs.sample_count.valueAsNumber > inputs.count.valueAsNumber;
+      const error = tooMany
+        ? '표본 ' +
+          inputs.sample_count.valueAsNumber.toLocaleString('ko-KR') +
+          '건이 목표 ' +
+          inputs.count.valueAsNumber.toLocaleString('ko-KR') +
+          '건보다 많습니다. 목표 건수를 확인하세요. 표본 건수만 줄이면 계산이 틀어집니다. 표본을 바꾸면 크기도 다시 측정하세요.'
+        : '';
+      problem.hidden = !tooMany;
+      problem.textContent = error;
+      inputs.sample_count.setCustomValidity(error);
+      inputs.sample_count.setAttribute('aria-invalid', String(tooMany));
+      if (
+        values.sample_count !== undefined &&
+        (draft.sizeForCount[mode.value] === undefined || event?.target === inputs.sample_mib)
+      ) {
+        draft.sizeForCount[mode.value] = values.sample_count;
+      }
+      inputs.sample_mib.setCustomValidity('');
+      const needsSize =
+        values.sample_count !== undefined &&
+        inputs.sample_count.validity.valid &&
+        inputs.sample_mib.validity.valid &&
+        draft.sizeForCount[mode.value] !== values.sample_count;
+      const sizeError = needsSize
+        ? '이전 표본의 크기입니다. 새 표본의 크기를 입력하세요. 다시 측정한 값이 같으면 아래에서 확인하세요.'
+        : '';
+      sizeProblem.hidden = !needsSize;
+      sizeProblem.textContent = sizeError;
+      inputs.sample_mib.setCustomValidity(sizeError);
+      inputs.sample_mib.setAttribute('aria-invalid', String(needsSize));
+      confirmSize.hidden = !needsSize;
+      if (needsSize)
+        confirmSize.textContent = '새 표본도 ' + inputs.sample_mib.value + ' MiB입니다';
+      const example = Object.keys(values).every((key) => values[key] === defaults[key])
+        ? '기본 입력값은 1천만 건 예시입니다. '
+        : '';
+      hint.textContent = {
+        direct: '추가로 필요한 전체 공간을 입력하세요. 1 GiB는 1,024 MiB입니다.',
+        load: example + '표본의 테이블과 인덱스 크기를 합산하세요.',
+        requests: example + '요청 횟수와 요청 처리 중 쌓이는 로그 등의 크기를 입력하세요.',
+        existing: example + '기존 DB는 제외하고 조회에 필요한 임시 공간과 여유만 입력하세요.',
+        cleanup: '미리보기만으로는 삭제하지 않습니다. 자동 정리는 별도 승인 전까지 꺼져 있습니다.',
+        preset: '선택한 구성의 예약 가능량만 확인합니다. 작업을 접수하지 않습니다.',
+        current: '보호 여유와 기존 예약을 제외한 공간을 확인합니다.',
+      }[mode.value];
+    }
+    async function read(reveal = false) {
+      if (!panel.open || scope !== getProfile() || !panel.isConnected) return;
+      const args = {};
+      if (mode.value === 'preset') {
+        args.preset = preset();
+        if (!args.preset) throw new Error('실행 구성을 먼저 선택하세요.');
+      }
+      if (mode.value === 'cleanup') args.cleanup = true;
+      if (['load', 'existing', 'requests'].includes(mode.value)) args.scenario = mode.value;
+      for (const [key, field] of Object.entries(inputs)) {
+        if (field.parentElement.hidden) continue;
+        if (!field.reportValidity()) return;
+        args[key] = field.valueAsNumber;
+      }
+      const id = ++generation;
+      const current = () =>
+        id === generation && panel.isConnected && getProfile() === scope && panel.open;
+      measure.disabled = true;
+      result.textContent = '저장 공간을 확인하는 중…';
+      try {
+        const data = await api('/api/v1/workspace/storage', {
+          method: 'POST',
+          body: JSON.stringify(args),
+        });
+        if (!current()) return;
+        if (args.preset && args.preset !== preset()) return invalidate();
+        const card = spaceReport(data);
+        result.replaceChildren(card);
+        const refresh = () => {
+          invalidate();
+          return openReview();
+        };
+        if (!global && args.preset && data.proposal?.disk_once) {
+          const { preset, revision } = data.proposal.disk_once;
+          card.querySelector('.storage-next').after(
+            storageAction(
+              '이번 작업의 한도 예외 제안',
+              {
+                decision: 'propose_storage',
+                disk_once: { preset, revision, request_id: crypto.randomUUID() },
+              },
+              refresh,
+            ),
+          );
+        }
+        const cache = data.cleanup;
+        if (!global || !cache) return;
+        if (cache.auto_configured) {
+          const limits = cache.auto_limits;
+          result.prepend(
+            diskHint(
+              (cache.auto_enabled
+                ? '자동 정리 켜짐'
+                : '자동 정리 승인 있음 · 현재 빌더와 일치하는지 미확인') +
+                (limits
+                  ? ' · 회당 최대 ' + limits.max_records + '건, ' + bytes(limits.max_bytes)
+                  : '') +
+                '. 설정과 제안에서 끌 수 있습니다.',
+            ),
+          );
+        }
+        const messages = {
+          disabled: '캐시 미리보기가 꺼져 있습니다. 설정과 제안에서 켜세요.',
+          not_configured:
+            '정리 후보 없음 · 예상 확보량 0 MiB. 전용 빌더가 설정되지 않았습니다. 현재 예약 가능량은 이미 남아 있는 공간입니다.',
+          unavailable:
+            '빌더나 캐시의 소유 범위를 확인하지 못했습니다. 전용 빌더 설정을 확인하세요.',
+          active_jobs: '다른 작업이 끝난 뒤 다시 미리 보세요.',
+          cleaning: '정리 중입니다. 설정과 제안에서 진행 상태를 확인하세요.',
+        };
+        if (cache.state !== 'preview') {
+          result.prepend(el('p', {}, messages[cache.state] || '정리 대상을 확인할 수 없습니다.'));
+          return;
+        }
+        const preview = cacheCandidates(cache);
+        result.prepend(preview);
+        if (!cache.candidates.length) {
+          preview.append(diskHint('현재 목표와 보관 조건에 맞는 캐시가 없습니다.'));
+          return;
+        }
+        const target = { goal_mib: cache.goal_mib, revision: cache.revision };
+        preview.append(
+          diskHint('미리보기 유효 기한 · ' + localTime(cache.expires)),
+          ...(cache.auto_configured
+            ? [diskHint('이번 정리를 제안하면 기존 자동 정리 승인이 해제됩니다.')]
+            : []),
+          storageAction(
+            '이번 정리 제안',
+            { decision: 'propose_storage', cleanup: target },
+            refresh,
+          ),
+        );
+        if (!cache.auto_configured) {
+          preview.append(
+            el('strong', {}, '자동 정리를 켜면 다음부터 묻지 않고 삭제합니다.'),
+            el(
+              'p',
+              {},
+              '같은 빌더에서 나중에 조건을 충족한 캐시도 포함합니다. 한 번에 최대 ' +
+                cache.candidates.length +
+                '건, ' +
+                bytes(cache.estimated_bytes) +
+                '까지 정리합니다.',
+            ),
+            diskHint(
+              '정상적으로 끝나면 다음에도 자동으로 정리합니다. 공용 정책 변경, 일부 실패, 중단 또는 결과 미확인 시 자동 정리가 꺼집니다.',
+            ),
+            storageAction(
+              '자동 정리 켜기',
+              { decision: 'enable_cleanup', dedicated: true, ...target },
+              refresh,
+              'Hub 전용 빌더를 확인했고, 추가 승인 없이 반복 삭제를 허용합니다.',
+            ),
+          );
+        }
+      } catch (error) {
+        if (current()) result.replaceChildren(el('p', { role: 'alert' }, error.message));
+      } finally {
+        if (id === generation) measure.disabled = false;
+        if (reveal && current() && [document.body, measure].includes(document.activeElement)) {
+          const top = result.querySelector('h3') || result;
+          if (top.getBoundingClientRect().top > window.innerHeight * 0.4) {
+            top.scrollIntoView({ block: 'start' });
+          }
+        }
+      }
+    }
+    grid.addEventListener('input', invalidate);
+    invalidate();
+    panel.addEventListener('toggle', () => {
+      if (mode.value === 'preset' && !preset()) mode.value = 'current';
+      invalidate();
+      if (panel.open && ['preset', 'current'].includes(mode.value)) run(read);
+    });
+    panel.addEventListener('storage-reset', invalidate);
+    return panel;
+  }
+
   function claimReview(target, scope, revision, id) {
     const result = el('div', { 'aria-live': 'polite' });
     const inspect = button(
@@ -1185,11 +2040,107 @@ window.createProjectViews = ({
     };
   }
 
+  function diskReview(review, revision, refresh) {
+    const { status, disk_once: once, proposal_id: id, cleanup } = review;
+    const states = {
+      pending: '검토 대기',
+      accepted: '승인됨 · 접수 전',
+      withdrawn: '철회됨',
+      rejected: '거절됨',
+      consumed: '접수됨',
+      expired: '만료됨',
+      executing: '정리 중',
+    };
+    const panel = el(
+      'section',
+      { class: 'workspace-review storage-review', tabindex: '-1' },
+      el(
+        'h3',
+        {},
+        (once ? '일회성 디스크 예약' : '빌드 캐시 정리') + ' · ' + (states[status] || '처리 결과'),
+      ),
+      ['pending', 'accepted'].includes(status)
+        ? el('p', {}, '유효 기한 · ' + localTime(review.expires))
+        : null,
+      cleanupOutcome(review.outcome),
+    );
+    if (once) {
+      panel.append(
+        el(
+          'p',
+          {},
+          once.preset +
+            ' · 최대 ' +
+            duration(once.seconds) +
+            ' · 한도 ' +
+            mib(once.limit_mib) +
+            ' → 요청 ' +
+            mib(once.disk_mib) +
+            ' · 추가 ' +
+            mib(once.extra_mib),
+        ),
+        diskHint('요청 ID ' + once.request_id + ' · 구성 버전 ' + once.revision),
+      );
+      if (status === 'pending' || status === 'accepted') {
+        panel.append(
+          el(
+            'p',
+            {},
+            '이 요청 한 건의 예약 한도만 늘어납니다. 보호 여유와 인증정보 검토는 유지됩니다. ' +
+              (review.origin === 'owner'
+                ? '승인 후 위 실행 요청에서 직접 접수하세요.'
+                : '승인 후 제안한 세션에서만 접수할 수 있습니다.'),
+          ),
+        );
+      }
+      if (status === 'consumed')
+        panel.append(el('p', {}, '작업 ID ' + review.job_id + ' · 다시 제출하지 마세요.'));
+      if (status === 'pending')
+        panel.append(
+          storageAction(
+            '한 번만 승인',
+            { decision: 'accept', id, revision },
+            refresh,
+            '요청량과 유효 기한을 확인했습니다. 승인해도 작업은 시작되지 않습니다.',
+          ),
+        );
+    }
+    if (cleanup && status === 'pending')
+      panel.append(
+        cacheCandidates(cleanup),
+        storageAction(
+          '승인하고 지금 삭제',
+          { decision: 'apply_cleanup', id, dedicated: true },
+          refresh,
+          'Hub 전용 빌더이며 위 후보를 한 번 삭제해도 되는지 확인했습니다.',
+        ),
+      );
+    const actions = el('div', { class: 'form-actions' });
+    if (status === 'pending')
+      actions.append(storageAction('제안 거절', { decision: 'reject', id, revision }, refresh));
+    if (status === 'pending' || status === 'accepted')
+      actions.append(
+        storageAction(
+          status === 'pending' ? '제안 철회' : '승인 철회',
+          { decision: 'withdraw', id },
+          refresh,
+        ),
+      );
+    actions.append(button('제안 상태 확인', () => run(refresh), 'small'));
+    panel.append(actions);
+    return panel;
+  }
+
   function settingsPanel() {
     const scope = getProfile();
     const global = scope === 'global';
     const body = el('div', { class: 'workspace-editor' });
-    const panel = el('details', { class: 'task-details' }, el('summary', {}, '설정과 제안'), body);
+    const panel = el(
+      'details',
+      { class: 'task-details workspace-settings' },
+      el('summary', {}, '설정과 제안'),
+      body,
+    );
     const endpoint = '/api/v1/workspace/settings';
     let loadedRevision;
     let dirty = false;
@@ -1198,10 +2149,25 @@ window.createProjectViews = ({
     });
     const pretty = (value) => JSON.stringify(value, null, 2);
     let generation = 0;
+    let focusReview = false;
+    function openReview() {
+      focusReview = true;
+      if (panel.open) return read();
+      panel.open = true;
+    }
     async function read() {
       const id = ++generation;
-      const { revision, current, pending, namespace_owner } = await api(endpoint);
-      if (id !== generation || scope !== getProfile()) return;
+      const { revision, current, pending, namespace_owner, disk_review, cache_auto } =
+        await api(endpoint);
+      if (id !== generation || scope !== getProfile() || !panel.isConnected) return;
+      const workspace = panel.parentElement;
+      workspace
+        .querySelector('.workspace-launch')
+        ?.dispatchEvent(new CustomEvent('disk-review', { detail: disk_review }));
+      const refresh = () => {
+        workspace.querySelector('.storage-panel')?.dispatchEvent(new Event('storage-reset'));
+        return openReview();
+      };
       const apply = async (decision, change) => {
         if (scope !== getProfile() || body.hasAttribute('aria-busy')) return;
         const controls = body.querySelectorAll(':enabled:is(input, select, textarea, button)');
@@ -1239,25 +2205,60 @@ window.createProjectViews = ({
         }
       };
       body.querySelector('.workspace-review')?.remove();
-      if (pending) {
-        const reviewPanel = proposal(pending, current, apply);
-        body.prepend(reviewPanel);
+      const reviewPanel = disk_review
+        ? diskReview(disk_review, revision, refresh)
+        : pending
+          ? proposal(pending, current, apply)
+          : el('section', { class: 'workspace-review', tabindex: '-1' });
+      if (global) {
+        if (cache_auto)
+          reviewPanel.append(
+            el('p', {}, '자동 정리 승인 있음 · 공용 정책을 바꾸면 자동 정리 승인이 해제됩니다.'),
+            storageAction('자동 정리 끄기', { decision: 'disable_cleanup' }, refresh),
+          );
+        else
+          reviewPanel.append(
+            diskHint('전용 빌드 캐시 자동 정리 꺼짐 · 저장 공간에서 후보를 먼저 확인하세요.'),
+          );
+        reviewPanel.append(
+          el(
+            'div',
+            {
+              class: 'storage-recovery',
+              hidden:
+                !workspace.querySelector('.storage-progress') &&
+                disk_review?.status !== 'executing',
+            },
+            diskHint(
+              '정리가 중단된 경우에만 중단으로 기록하고 자동 정리를 끕니다. 삭제를 다시 요청하지 않습니다.',
+            ),
+            storageAction('중단 여부 확인', { decision: 'recover_cleanup' }, refresh),
+          ),
+        );
       }
-      if (loadedRevision === revision && body.querySelector('textarea')) return;
-      const draft = dirty ? body.querySelector('textarea')?.value : null;
+      if (reviewPanel.childElementCount) body.prepend(reviewPanel);
+      const restore = () => {
+        if (focusReview && panel.open) {
+          reviewPanel.focus();
+          reviewPanel.scrollIntoView({ block: 'nearest' });
+        }
+        focusReview = false;
+      };
+      if (loadedRevision === revision && body.querySelector('textarea')) return restore();
+      const draft = dirty ? body.querySelector('[aria-label="설정 JSON"]')?.value : null;
       dirty = false;
       loadedRevision = revision;
-      const reviewPanel = body.querySelector('.workspace-review');
       body.replaceChildren(
         el(
           'p',
           {},
           global
-            ? '공용 정책은 모든 프로젝트에 적용됩니다. 자동 실행을 켜면 접수한 작업을 처리할 수 있습니다.'
+            ? '공용 정책은 설정 저장을 눌러야 모든 프로젝트에 적용됩니다. 자동 실행을 켜면 접수한 작업을 처리할 수 있습니다.'
             : '이 프로젝트에서 사용할 실행 구성을 등록합니다. 같은 이름을 저장하면 해당 구성만 교체됩니다.',
         ),
       );
-      if (reviewPanel) body.prepend(reviewPanel);
+      if (reviewPanel.childElementCount) body.prepend(reviewPanel);
+      restore();
       if (draft)
         body.append(
           el(
@@ -1287,6 +2288,13 @@ window.createProjectViews = ({
         });
         accept.disabled = true;
         const changed = global ? pending.change.policy : pending.change.presets;
+        if (!changed)
+          return el(
+            'section',
+            { class: 'workspace-review' },
+            el('p', {}, '제안 내용을 다시 불러와 확인하세요.'),
+            button('제안 상태 확인', () => run(refresh)),
+          );
         const original = global ? current.policy : current.presets;
         const before = Object.fromEntries(
           Object.keys(changed).map((k) => [k, Object.hasOwn(original, k) ? original[k] : null]),
@@ -1353,20 +2361,105 @@ window.createProjectViews = ({
         const fields = [
           ['cpu_millicores', 'CPU (1000m = 1 CPU)'],
           ['memory_mib', '메모리 (MiB)'],
-          ['disk_mib', '디스크 (MiB)'],
           ['parallel', '전체 동시 작업'],
           ['per_project', '프로젝트별 동시 작업'],
           ['gpu_slots', 'GPU 슬롯 (0 또는 1)'],
         ];
         const inputs = fields.map(([key, label]) => [key, field(label, policy[key], 'number')]);
-        const drives = field(
-          'WSL에서 확인할 Windows 드라이브',
-          (policy.windows_drives || []).join(', '),
+        grid.append(
+          el('h4', {}, '디스크 예약 한도'),
+          diskHint(
+            '설정 저장을 누르면 모든 프로젝트에 적용됩니다. 1 GiB는 1,024 MiB입니다. 예약은 실제 쓰기량을 제한하지 않습니다. 한도를 낮추면 대기 중인 작업이 시작되지 않을 수 있습니다.',
+          ),
         );
+        for (const [key, label, hint] of [
+          ['disk_mib', '공용 디스크 한도 (MiB)', '모든 프로젝트의 예약 합계입니다.'],
+          ['project_disk_mib', '프로젝트별 한도 (MiB)', '0이면 공용 한도를 따릅니다.'],
+          ['disk_reserve', '보호 여유 (MiB)', '다른 앱과 개인 파일을 위해 장치마다 남겨 둡니다.'],
+          [
+            'disk_resume_mib',
+            '재개 여유 (MiB)',
+            '부족으로 멈춘 뒤 추가로 확보해야 할 공간입니다. 0이면 꺼집니다.',
+          ],
+          [
+            'workspace_state_mib',
+            '작업 기록 한도 (MiB)',
+            '0 = 한도 끔. 한도 도달 시 새 접수를 중단하고 기존 기록과 입력 파일은 보존합니다.',
+          ],
+          [
+            'wsl_limit_mib',
+            'WSL 사용 한도 (MiB)',
+            '0 = 한도 끔. WSL 전체 사용량을 기준으로 새 작업을 제한합니다. 설정 저장 후 적용됩니다.',
+          ],
+          [
+            'wsl_vhd_limit_mib',
+            'VHDX 파일 길이 한도 (MiB)',
+            '0 = 한도 끔. 파일 길이와 실제 점유량은 다릅니다. VHDX 압축과 삭제는 하지 않습니다.',
+          ],
+        ]) {
+          const input = field(label, policy[key] ?? 0, 'number');
+          Object.assign(input, { required: true, min: key === 'disk_mib' ? 1 : 0, max: 2 ** 24 });
+          input.parentElement.append(el('small', {}, hint));
+          inputs.push([key, input]);
+        }
+        const paths = el('textarea', {
+          rows: 2,
+          'aria-label': '추가 저장 위치',
+          value: (policy.storage_paths || []).join('\n'),
+        });
+        grid.append(
+          el(
+            'label',
+            {},
+            '추가 저장 위치',
+            paths,
+            el(
+              'small',
+              {},
+              '여유를 확인할 폴더의 절대 경로를 한 줄에 하나씩 최대 8개까지 지정하세요.',
+            ),
+          ),
+        );
+        const drives = field('Windows 드라이브', (policy.windows_drives || []).join(', '));
         drives.placeholder = '예: C:, D:';
         drives.parentElement.append(
-          el('small', {}, '가상 디스크와 프로젝트가 있는 드라이브를 입력하세요.'),
+          el(
+            'small',
+            {},
+            'WSL 드라이브를 찾지 못했거나 다른 드라이브도 쓴다면 쉼표로 구분해 입력하세요.',
+          ),
         );
+        const quota = el('input', { type: 'checkbox', 'aria-label': '디스크 쓰기 상한 검증 필수' });
+        quota.checked = !!policy.require_disk_quota;
+        grid.append(
+          el(
+            'label',
+            {},
+            quota,
+            ' 디스크 쓰기 상한 검증 필수',
+            el('small', {}, '현재 쓰기 상한을 검증할 수 없어 켜면 새 실행이 차단됩니다.'),
+          ),
+          el('h4', {}, '전용 빌드 캐시'),
+          diskHint(
+            '미리보기를 허용해도 자동으로 삭제하지 않습니다. 정책 변경 시 기존 미리보기, 정리 제안과 자동 정리 승인이 만료됩니다.',
+          ),
+        );
+        const preview = el('input', { type: 'checkbox', 'aria-label': '캐시 미리보기 허용' });
+        preview.checked = policy.cache_preview !== false;
+        grid.append(el('label', {}, preview, ' 캐시 미리보기 허용'));
+        const config = policy.maintenance || {};
+        const builder = field('Hub 전용 빌더', config.builder || '');
+        builder.placeholder = 'joongi-dev';
+        builder.pattern = 'joongi-[a-z0-9][a-z0-9\\-]{0,39}';
+        const socket = field('Docker 소켓 절대 경로', config.docker_socket || '');
+        socket.parentElement.append(
+          el('small', {}, '전용 빌더를 쓸 때만 로컬 Unix 소켓을 지정하세요.'),
+        );
+        const days = field('미사용 기간 (일)', config.cache_days ?? 7, 'number');
+        const keep = field('최소 캐시 보관량 (MiB)', config.cache_mib ?? 8192, 'number');
+        Object.assign(days, { min: 1, max: 365, required: true });
+        Object.assign(keep, { min: 512, max: 2 ** 20, required: true });
+        grid.append(el('h4', {}, '작업 관리자와 모듈'));
         const auto = el('input', { type: 'checkbox' });
         auto.checked = policy.auto_worker;
         grid.append(el('label', {}, auto, ' 작업 접수 시 관리자 자동 시작'));
@@ -1411,6 +2504,23 @@ window.createProjectViews = ({
         const update = () => {
           for (const [key, check] of modules) policy[key] = check.checked;
           for (const [key, input] of inputs) policy[key] = Number(input.value);
+          policy.storage_paths = paths.value.split('\n').filter(Boolean);
+          policy.require_disk_quota = quota.checked;
+          policy.cache_preview = preview.checked;
+          days.disabled = keep.disabled = !builder.value;
+          socket.required = !!builder.value;
+          builder.required = !!socket.value && !(config.docker_socket && !config.builder);
+          if (builder.value || socket.value) {
+            const cache = { ...config, docker_socket: socket.value };
+            if (builder.value) {
+              cache.builder = builder.value;
+              if (config.cache_days != null || Number(days.value) !== 7)
+                cache.cache_days = Number(days.value);
+              if (config.cache_mib != null || Number(keep.value) !== 8192)
+                cache.cache_mib = Number(keep.value);
+            }
+            policy.maintenance = cache;
+          } else policy.maintenance = null;
           updateSchedule();
           auto.disabled = policy.agent_sessions;
           if (policy.agent_sessions) auto.checked = true;
@@ -1512,7 +2622,24 @@ window.createProjectViews = ({
         heading('실행 한도');
         const cpu = field('CPU (1000m = 1 CPU)', 500, 'number');
         const memory = field('메모리 (MiB)', 512, 'number');
-        const disk = field('임시 저장소 상한 (MiB)', 512, 'number');
+        const disk = field('컨테이너별 디스크 예약 (MiB)', 512, 'number');
+        Object.assign(disk, { min: 128, max: 2 ** 20, required: true });
+        const diskHelp = el('small');
+        disk.parentElement.append(diskHelp);
+        const smallCheck = button(
+          '소량 검사에 128 MiB 입력',
+          () => {
+            disk.value = '128';
+            disk.dispatchEvent(new Event('input', { bubbles: true }));
+            disk.focus();
+          },
+          'small',
+        );
+        grid.append(smallCheck);
+        const guard = check(
+          '디스크 보호 여유가 부족하면 검사 중지',
+          '다른 앱의 사용량도 포함합니다. 5초 이상 간격으로 두 번 확인한 뒤 이 검사를 중지할 수 있습니다.',
+        );
         const seconds = field('실행 시간 (초)', 3600, 'number');
         const replicas = field('복제본 수', 1, 'number');
         const gpu = check('GPU 1개 요청');
@@ -1572,6 +2699,15 @@ window.createProjectViews = ({
             open && !sharing && !(pvc && policy.value === 'temporary') && !gpu.checked;
           const copies = kube && service && !data && basic;
           const adapt = basic && !sharing && (!copies || Number(replicas.value) === 1);
+          const disposable =
+            mode === 'job' && (basic || script) && !db && !suite && !data && !sharing;
+          visible(disposable, guard);
+          if (!disposable) guard.checked = false;
+          smallCheck.hidden = !disposable || kube;
+          disk.min = kube ? 16 : 128;
+          diskHelp.textContent = kube
+            ? '컨테이너마다 16 MiB 이상을 지정하세요. 복제본과 PVC도 예약량에 포함됩니다.'
+            : '기본 512 MiB입니다. 임시 파일까지 128 MiB 안에 들어가는 검사만 줄이세요. 쓰기량을 강제로 제한하지 않습니다.';
           visible(basic, engine);
           visible(!script && !db && !suite, kind);
           chainTitle.hidden = !suite;
@@ -1597,7 +2733,7 @@ window.createProjectViews = ({
                     ? '여러 컨테이너를 함께 실행하려면 아래에서 JSON을 편집하세요.'
                     : '저장 후 인증정보에서 이 구성과 키를 연결하세요. 키 원문은 여기에 입력하지 마세요.';
           kubeTitle.hidden = kubeInfo.hidden = reqTitle.hidden = !kube;
-          visible(kube, kubeconfig, context, namespace, disk, reqCpu, reqMem, reqDisk);
+          visible(kube, kubeconfig, context, namespace, reqCpu, reqMem, reqDisk);
           visible(copies, replicas);
           visible(basic && !db, gpu);
           visible(!running || !keep.checked, seconds);
@@ -1650,7 +2786,10 @@ window.createProjectViews = ({
               });
               if (policy.value !== 'existing') unit.pv = pv.value.trim();
             }
-          } else if (!basic && !suite) spec.network = 'none';
+          } else {
+            spec.disk_mib = Number(disk.value);
+            if (!basic && !suite) spec.network = 'none';
+          }
           if (script) spec.script_language = language.value;
           if (purpose.value === 'client') spec.database_client = client.value.trim();
           if (basic && !db && gpu.checked) spec.gpu = true;
@@ -1672,6 +2811,7 @@ window.createProjectViews = ({
               .map((v) => v.trim())
               .filter(Boolean);
           if (running && keep.checked) spec.keep_running = true;
+          if (disposable && guard.checked) spec.stop_on_disk_pressure = true;
           if (adapt && adaptive.checked) spec.adaptive = true;
           if (!db && !script && command.value.trim()) {
             try {
@@ -1773,7 +2913,10 @@ window.createProjectViews = ({
     panel.addEventListener('toggle', () => {
       if (panel.open && !body.hasAttribute('aria-busy')) run(read);
     });
-    return panel;
+    panel.addEventListener('refresh-review', () => {
+      if (panel.open) run(read);
+    });
+    return { panel, openReview };
   }
 
   function workspaceLaunch(work = {}) {
@@ -1799,6 +2942,11 @@ window.createProjectViews = ({
       placeholder: '전수 검사 사유',
     });
     const allocation = el('p', { class: 'hint' });
+    const grantHint = el(
+      'p',
+      { class: 'hint', hidden: true },
+      '예약 한도를 넘었습니다. 저장 공간에서 실행 구성을 확인하세요. 이미 웹에서 승인했다면 설정과 제안을 열어 승인을 불러오세요.',
+    );
     const scope = getProfile();
     const script = el('textarea', {
       rows: 6,
@@ -1843,6 +2991,49 @@ window.createProjectViews = ({
     const sensitive = el('input', { type: 'checkbox' });
     const intent = el('span');
     const consent = el('label', { class: 'job-confirm' }, sensitive, intent);
+    const once = el('input', { type: 'checkbox' });
+    const grantText = el('span');
+    const grantOption = el(
+      'label',
+      { class: 'job-confirm disk-grant', hidden: true },
+      once,
+      grantText,
+    );
+    let approved;
+    function updateGrant(review) {
+      if (
+        once.checked &&
+        (approved?.proposal_id !== review?.proposal_id || review?.status !== 'accepted')
+      ) {
+        once.checked = false;
+        requestId = null;
+      }
+      approved = review?.status === 'accepted' && review.origin === 'owner' ? review : null;
+      const grant = approved?.disk_once;
+      const selected = names.find((item) => item.name === preset.value);
+      grantOption.hidden =
+        !grant ||
+        grant.preset !== preset.value ||
+        grant.revision !== selected?.revision ||
+        !!selected?.script_language;
+      grantHint.hidden =
+        !grantOption.hidden ||
+        !(
+          selected?.resources?.disk_mib >
+          Math.min(work.policy?.disk_mib || Infinity, work.policy?.project_disk_mib || Infinity)
+        );
+      if (grantOption.hidden) once.checked = false;
+      else
+        grantText.textContent =
+          '이번 요청에 일회성 승인 사용 · ' +
+          mib(grant.disk_mib) +
+          ' · ' +
+          localTime(approved.expires) +
+          '까지 · 실행 상한 변경 불가';
+    }
+    once.onchange = () => {
+      requestId = null;
+    };
     function summarizeLimits() {
       const selected = names.find((item) => item.name === preset.value);
       if (!selected) {
@@ -1858,6 +3049,7 @@ window.createProjectViews = ({
       }
       if (selected.steps) parts.push(selected.steps.join(' → '), '완료 후 함께 정리');
       parts.push('이번 실행 상한', jobResources(total));
+      if (selected.stop_on_disk_pressure) parts.push('보호 여유 부족이 두 번 확인되면 중지');
       if (selected.keep_running) parts.push('상시 실행');
       else if (selected.seconds) parts.push('최대 ' + selected.seconds + '초');
       if (Object.values(selected.ports || {}).includes('auto')) parts.push('포트 자동 배정');
@@ -1902,13 +3094,26 @@ window.createProjectViews = ({
     preset.addEventListener('change', () => {
       reason.value = '';
       setReasonVisibility();
+      updateGrant(approved);
+      syncActive();
+      preset
+        .closest('.workspace-panel')
+        ?.querySelector('.storage-panel')
+        ?.dispatchEvent(new Event('storage-reset'));
     });
     setReasonVisibility();
+    updateGrant();
     const submit = button(
       '실행 요청',
       () =>
         run(async () => {
-          if (scope !== getProfile() || !preset.isConnected) return;
+          if (
+            scope !== getProfile() ||
+            !preset.isConnected ||
+            preset.closest('.workspace-panel')?.hasAttribute('aria-busy')
+          )
+            return;
+          if (predecessor && !additional.open) return;
           if (!consent.hidden && !sensitive.checked)
             throw new Error('앱에 인증정보를 제공할지 확인하세요.');
           if (!scriptBox.hidden && !script.value.trim())
@@ -1924,24 +3129,66 @@ window.createProjectViews = ({
             if (cpu.value) limits.cpu_millicores = Number(cpu.value);
             if (memory.value) limits.memory_mib = Number(memory.value);
           }
-          const id = (requestId ||= crypto.randomUUID());
-          const job = await api('/api/v1/workspace/submit', {
-            method: 'POST',
-            body: JSON.stringify({
-              preset: preset.value,
-              revision: names.find((item) => item.name === preset.value)?.revision,
-              request_id: id,
-              ...(!scriptBox.hidden ? { script: script.value } : {}),
-              ...(Object.keys(limits).length ? { limits } : {}),
-              reason: reason.hidden ? '' : reason.value,
-            }),
-          });
+          const grant = once.checked && !grantOption.hidden ? approved?.disk_once : null;
+          const revision = names.find((item) => item.name === preset.value)?.revision;
+          if (grant) {
+            if (
+              preset.value !== grant.preset ||
+              grant.revision !== revision ||
+              !scriptBox.hidden ||
+              !(approved.expires * 1000 > Date.now())
+            )
+              throw new Error('승인 기한과 실행 구성을 설정과 제안에서 다시 확인하세요.');
+            if (Object.keys(limits).length) {
+              budget.open = true;
+              throw new Error('일회성 승인을 쓰려면 CPU·메모리 상한 입력을 비우세요.');
+            }
+          }
+          const id = grant ? (requestId = grant.request_id) : (requestId ||= crypto.randomUUID());
+          // Polling can receive this job before the POST resolves. Keep the submitted form fixed.
+          preset.disabled = true;
+          actions.inert = true;
+          let job;
+          try {
+            job = await api('/api/v1/workspace/submit', {
+              method: 'POST',
+              body: JSON.stringify({
+                preset: preset.value,
+                revision,
+                request_id: id,
+                ...(predecessor ? { additional_after: predecessor } : {}),
+                ...(!scriptBox.hidden ? { script: script.value } : {}),
+                ...(Object.keys(limits).length ? { limits } : {}),
+                reason: reason.hidden ? '' : reason.value,
+              }),
+            });
+          } finally {
+            preset.disabled = false;
+            actions.inert = false;
+          }
           if (scope !== getProfile() || !preset.isConnected) return;
-          if (requestId === id) {
+          if (job.id || job.state) {
+            if (
+              job.id &&
+              job.kind === 'job' &&
+              job.finished == null &&
+              !activeJobs.some((other) => other.id === job.id)
+            ) {
+              activeJobs = [job, ...activeJobs];
+              syncActive();
+              if (document.activeElement === document.body) receipt.focus({ preventScroll: true });
+            }
             reason.value = '';
             script.value = '';
             sensitive.checked = false;
             requestId = null;
+            if (grant) {
+              updateGrant(null);
+              preset
+                .closest('.workspace-panel')
+                ?.querySelector('.workspace-settings')
+                ?.dispatchEvent(new Event('refresh-review'));
+            }
           }
           showNotice(
             job.state === 'queued'
@@ -1952,21 +3199,121 @@ window.createProjectViews = ({
         }, submit),
       'primary',
     );
-    return el(
+    const receipt = el('div', {
+      class: 'job-receipt',
+      role: 'status',
+      tabindex: '-1',
+      hidden: true,
+    });
+    const additional = el(
+      'details',
+      { class: 'job-additional', hidden: true },
+      el('summary', {}, '병렬 검사 추가 옵션'),
+      el(
+        'p',
+        { class: 'hint' },
+        '같은 검사를 동시에 두 번 실행할 때만 사용하세요. 새 작업은 자원을 별도로 예약합니다.',
+      ),
+    );
+    const actions = el(
       'div',
-      props,
-      el('label', {}, '실행 구성', preset),
+      { class: 'launch-actions' },
       reason,
-      allocation,
       budget,
       scriptBox,
+      grantHint,
+      grantOption,
       consent,
       submit,
     );
+    const launch = el(
+      'div',
+      props,
+      el('label', {}, '실행 구성', preset),
+      allocation,
+      receipt,
+      additional,
+      actions,
+    );
+    let activeJobs = work.jobs || [];
+    let predecessor;
+    function syncActive() {
+      const kind = names.find((item) => item.name === preset.value)?.kind;
+      const current = activeJobs.filter(
+        (item) =>
+          item.name === preset.value &&
+          item.finished == null &&
+          (!item.profile || item.profile === scope),
+      );
+      const conflict = current.find((item) => kind && item.kind && item.kind !== kind);
+      // Multiple references to the same service reuse it. Tests need explicit parallel intent.
+      const latest = conflict || (kind === 'job' ? current[0] : null);
+      if (latest?.id !== predecessor) {
+        const hadFocus = actions.contains(document.activeElement);
+        predecessor = latest?.id;
+        requestId = null;
+        sensitive.checked = false;
+        once.checked = false;
+        additional.open = false;
+        additional.hidden = !latest || !!conflict;
+        receipt.hidden = !latest;
+        submit.textContent = latest ? '같은 검사 한 건 더 요청' : '실행 요청';
+        (latest ? additional : launch).append(actions);
+        if (hadFocus) (latest ? receipt : preset).focus({ preventScroll: true });
+      }
+      if (!latest) return;
+      if (conflict) {
+        const text =
+          '같은 이름의 ' +
+          (conflict.kind === 'job' ? '검사' : '서비스') +
+          '가 남아 있습니다. 종료와 정리가 끝난 뒤 요청하세요. 작업 ID ' +
+          conflict.id;
+        if (receipt.textContent !== text) receipt.textContent = text;
+        return;
+      }
+      const stateName = {
+        queued: '대기 중',
+        starting: '준비 중',
+        running: '실행 중',
+        cleaning: '정리 중',
+      }[latest.state];
+      const heading =
+        latest.name +
+        ' · ' +
+        (stateName || '접수 완료') +
+        (latest.state === 'queued' ? ' · 재요청 불필요' : '') +
+        (current.length > 1 ? ' · 총 ' + current.length + '건' : '');
+      const shortage = latest.schedule?.disk_shortfall_mib;
+      const detail =
+        latest.state === 'queued'
+          ? '실행 요청은 이미 접수됐습니다.'
+          : '이미 접수한 검사입니다. 작업 ID로 상태를 확인하세요.';
+      const condition =
+        latest.state === 'queued'
+          ? (shortage > 0 ? '디스크가 ' + mib(shortage) + ' 부족합니다. ' : '') +
+            '시작 시각은 아직 정해지지 않았습니다.'
+          : '';
+      const body = '작업 ID ' + latest.id;
+      if (receipt.textContent !== heading + detail + condition + body)
+        receipt.replaceChildren(
+          el('strong', {}, heading),
+          el('p', {}, detail),
+          ...(condition ? [el('p', {}, condition)] : []),
+          el('small', {}, body),
+        );
+    }
+    syncActive();
+    launch.addEventListener('active-jobs', (event) => {
+      activeJobs = event.detail;
+      syncActive();
+    });
+    launch.addEventListener('disk-review', (event) => updateGrant(event.detail));
+    return launch;
   }
 
   function workspaceRuns(work = {}) {
     const scope = getProfile();
+    const settings = settingsPanel();
     const storage = el('details', { class: 'task-details' }, el('summary', {}, '프로젝트 볼륨'));
     storage.addEventListener('toggle', () => {
       if (!storage.open) return;
@@ -2023,7 +3370,8 @@ window.createProjectViews = ({
           )
         : null,
       scope !== 'global' ? workspaceLaunch(work) : null,
-      settingsPanel(),
+      storagePanel(settings.openReview),
+      settings.panel,
       monitorPanel(),
       scope !== 'global' ? storage : null,
     );
@@ -2220,6 +3568,7 @@ window.createProjectViews = ({
   return {
     workspaceRuns,
     workspaceLaunch,
+    clearDiskDraft,
     refreshWorkspaceLive,
     renderProjectContext,
   };

@@ -3,6 +3,7 @@
 import json
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ sys.path.insert(0, str(ROOT))
 from joongi_hub import components, workspace_sessions  # noqa: E402
 from joongi_hub.__main__ import serve_stdio  # noqa: E402
 from joongi_hub.service import Hub  # noqa: E402
+from scripts import disk_cases  # noqa: E402
 
 DIRECT = {"hub_workspace_capacity", "hub_workspace_status", "hub_workspace_submit"}
 
@@ -49,35 +51,49 @@ def serve(tmp, mode, scenario=None):
     installed: tuple[str, ...] = (
         ("runtime",) if mode in {"direct", "runtime"} else ("skills", "hub", "runtime")
     )
-    if scenario:
+    catalog = scenario == "catalog"
+    if scenario and not catalog:
         installed = ("hub", "runtime")
     with patch.object(components, "installed", return_value=installed):
         root = Hub(ROOT / "skills" if "skills" in installed else tmp / "empty", tmp / "state")
     try:
-        app = root.scoped("demo")
+        app = root if catalog or scenario == "disk-cleanup" else root.scoped("demo")
         rpc, tools = app.rpc, app.tools
         allowed = DIRECT.copy()
         resume = scenario in {"queue-cancel", "queue-wait"}
-        if scenario and scenario != "queue-limit":
+        if catalog:
+            allowed = {"hub_workspace_capacity", "hub_read_skill", "hub_list_servers", "hub_status"}
+        elif scenario and scenario != "queue-limit":
             allowed.remove("hub_workspace_submit")
         if scenario == "queue-cancel":
             allowed.add("hub_workspace_stop")
-        if mode == "direct":
-            app.tools = lambda: [t for t in tools() if t["name"] in DIRECT]
-            app.session_instructions = lambda context=None: ""
 
         def limited(message, context):
             nonlocal resume
             params = message.get("params") or {}
             method = message.get("method")
             if method == "tools/call":
+                if scenario in disk_cases.CASES:
+                    return disk_cases.dispatch(app, rpc, message, context, scenario, tmp)
+                # Disk inspection is allowed only within the synthetic probe fixture.
+                if params.get("name") == "hub_workspace_capacity" and params.get("arguments"):
+                    return {
+                        "jsonrpc": "2.0",
+                        "id": message.get("id"),
+                        "error": {"code": -32602, "message": "Use an empty object."},
+                    }
                 # A client using server/discover need not send initialize.
                 if resume:
                     resume_fixture(app)
                     resume = False
                 name = params.get("name")
-                if name == "hub_call" and mode in {"compact", "search-first"}:
-                    name = (params.get("arguments") or {}).get("name")
+                if name == "hub_call" and mode == "compact" and scenario == "queue-cancel":
+                    payload = params.get("arguments") or {}
+                    if (
+                        set(payload) == {"name", "arguments"}
+                        and payload.get("name") == "hub_workspace_stop"
+                    ):
+                        name = "hub_workspace_stop"
                 if name in allowed or (
                     mode in {"compact", "search-first"} and name in {"hub_search", "hub_get_item"}
                 ):
@@ -104,9 +120,17 @@ def serve(tmp, mode, scenario=None):
                 "error": {"code": -32601, "message": "Not available in this offline trial"},
             }
 
-        app.rpc = limited
-        with patch.object(app.updates, "startup"):
-            serve_stdio(app, profile="demo")
+        with ExitStack() as stack:
+            if mode == "direct":
+                stack.enter_context(
+                    patch.object(app, "tools", lambda: [t for t in tools() if t["name"] in DIRECT])
+                )
+                stack.enter_context(
+                    patch.object(app, "session_instructions", lambda context=None: "")
+                )
+            stack.enter_context(patch.object(app, "rpc", limited))
+            stack.enter_context(patch.object(app.updates, "startup"))
+            serve_stdio(app, profile=app.profile_id)
     finally:
         root.close()
 

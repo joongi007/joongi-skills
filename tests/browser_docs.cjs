@@ -243,7 +243,11 @@ async function main() {
     .waitFor();
   assert.match(
     await page.locator('#runtime-example .waiting').innerText(),
-    /동시 실행 한도가 1개.*A가 끝나야/,
+    /한 번에 하나만 실행할 수 있어 A가 끝날 때까지/,
+  );
+  assert.match(
+    await page.locator('#runtime-example .scene-heading').innerText(),
+    /가상 예시입니다.*내 PC에서 실행되지 않습니다/,
   );
   assert.equal(await page.locator('#next-step').isVisible(), false);
   await page.locator('label[for="demo-skills"]').click();

@@ -556,7 +556,9 @@ async function main() {
   await scheduling.queueView(page, queued);
   const denied = await mcp('hub_workspace_stop', { id: queued.id });
   assert(denied.code < 0, "An MCP session cannot stop the owner's job");
+  const guardedStop = page.waitForRequest((r) => r.url().endsWith('/api/v1/workspace/stop'));
   await jobs.getByRole('button', { name: '작업 취소' }).click();
+  assert.deepEqual((await guardedStop).postDataJSON(), { id: queued.id, if_state: 'queued' });
   await jobs.getByText('취소됨', { exact: true }).waitFor();
   assert(await page.locator('details[open]').getByText('프로젝트 볼륨').isVisible());
 

@@ -168,6 +168,7 @@ class InstallerTests(unittest.TestCase):
             "engineering-playbook",
             "usual-korean",
             "applying-design-systems",
+            "designing-user-flows",
             "creating-diagrams",
             "building-procedural-3d",
         ):
@@ -178,7 +179,12 @@ class InstallerTests(unittest.TestCase):
         self.assertTrue((destination / "engineering-playbook/SKILL.md").is_file())
         self.assertTrue((destination / "usual-korean/SKILL.md").is_file())
         self.assertTrue((destination / "example/SKILL.md").is_file())
-        for name in ("applying-design-systems", "creating-diagrams", "building-procedural-3d"):
+        for name in (
+            "applying-design-systems",
+            "designing-user-flows",
+            "creating-diagrams",
+            "building-procedural-3d",
+        ):
             self.assertFalse((destination / name).exists())
             self.assertTrue((installer.runtime / "skills" / name / "SKILL.md").is_file())
         self.assertEqual(self.installer().status()["excluded_categories"], ["design"])

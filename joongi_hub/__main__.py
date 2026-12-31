@@ -98,6 +98,7 @@ def _bridge_exchange(hub, bridge, profile, message, context):
             "hub_approval_status",
             "hub_update",
             "hub_environment",
+            "hub_workspace_configure",
             "hub_workspace_submit",
             "hub_workspace_stop",
             "hub_workspace_status",

@@ -105,6 +105,7 @@
       "POST /api/v1/workspace/pause",
       "POST /api/v1/workspace/settings",
       "POST /api/v1/workspace/stop",
+      "POST /api/v1/workspace/storage",
       "POST /api/v1/workspace/submit",
       "POST /mcp",
       "POST /mcp/projects/{value}"
@@ -184,8 +185,9 @@
       "workspace preview": ["--help"],
       "workspace claim": ["--help", "--release-uid", "--revision"],
       "workspace register": ["--help"],
-      "workspace capacity": ["--help", "--project"],
+      "workspace capacity": ["--help", "--project", "--storage"],
       "workspace submit": [
+        "--additional-after",
         "--cpu-millicores",
         "--help",
         "--memory-mib",
@@ -199,7 +201,7 @@
       "workspace policy": ["--help"],
       "workspace status": ["--help", "--id", "--project"],
       "workspace volumes": ["--help", "--project"],
-      "workspace stop": ["--help"],
+      "workspace stop": ["--help", "--if-state"],
       "workspace worker": ["--help", "--once"]
     },
     "protocol.modernCapabilities": {

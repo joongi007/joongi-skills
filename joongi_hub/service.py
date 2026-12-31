@@ -66,10 +66,7 @@ from joongi_hub.workspace import Workspace, descriptors
 INFO = {
     "name": "joongi-hub",
     "version": __version__,
-    "description": (
-        "Local skills, tool recommendations, MCP connections and "
-        "development resources for the current profile."
-    ),
+    "description": "Local skills, MCP connections, jobs and disk budgets in the current profile.",
 }
 CORE_TOOLS = frozenset(
     {
@@ -125,171 +122,72 @@ WORKSPACE_NAMES = frozenset((*WORKSPACE_TOOLS, *workspace_modules.TOOLS, workspa
 SESSION_TOOLS = frozenset((WORKSPACE_TOOLS[1], WORKSPACE_TOOLS[2], workspace_modules.LEASE))
 HIDDEN_TOOLS = contextvars.ContextVar("hidden_tools", default=frozenset())
 RUNTIME_GUIDE = (
-    "Local Compose/k3s. For capacity, running apps, DBs, ports or monitoring call "
-    "hub_workspace_capacity({}) once. Never run shell commands or request keys. "
-    "Review settings via hub_workspace_configure. "
-    "A proposal is pending until accepted. Do not repeat it. "
+    "[Compose/k3s] Use {} for services, limits and monitoring. "
+    "Never use shell or keys. hub_workspace_configure only proposes owner-reviewed settings. "
 )
 RUNTIME_RUN = (
-    "Start one approved preset with hub_workspace_submit(preset,revision,request_id). "
-    "Use revision from capacity and a fresh ASCII request_id. "
-    "Reuse it only for an identical retry. "
-    "Use hub_workspace_status(id) to follow a queued job through cleanup. "
-    "To stop use hub_workspace_stop(id). Keep shared services and retained data."
+    "Launch once: hub_workspace_submit(preset,revision,request_id) using the capacity revision "
+    "and a fresh ASCII ID. Follow hub_workspace_status(id). Stop only if asked. Keep shared data."
 )
-ROUTES = (
-    '저장된 키로 HTTPS·S3 접근 확인 → hub_secret(action="request",alias,kind) 한 번. '
-    '프로젝트에서 공용 키를 쓰면 scope="global" 추가. Skip list, setup and bindings. '
-    "Only when approved, pass returned use arguments unchanged. Stop on pending or denial.\n"
-    "키 등록 여부·프로젝트 키 입력 (key inventory or registration): hub_secret only, "
-    "even for a project variable. Skip environment inspection.\n"
-    "승인한 호스트 실행 (host launch with approval ID): only hub_environment(action=run, "
-    "preset,request_id) once. No capacity check. Use hub_environment for saved commands and .env.\n"
+HUB_ROUTE = "Guides: hub_search → hub_read_skill. MCP registration: hub_list_servers."
+RUNTIME_ROUTE = (
+    "디스크·DB 적재 예측은 hub_workspace_capacity(storage) 필수. "
+    "Job ID: hub_workspace_status. JVM/ports/run: hub_workspace_capacity({})."
 )
-WORKSPACE_ROUTES = (
-    "실제 격리 앱 승인 ID가 주어진 경우만 → hub_environment(action=status,request_id)부터 호출. "
-    "Never quote the ID. No capacity check before approval status.\n"
-    "격리 앱 반복 허용·승인 ID 없음 → hub_workspace_capacity({}) 다음 hub_workspace_submit. "
-    "Skip status and permit for a session grant.\n"
-    "등록된 환경·DB·API 통합 테스트와 포트는 검색 없이 hub_workspace_capacity부터. "
-    "For registered dev environments and jobs without receipts, skip search and server lists. "
-    "call hub_workspace_capacity({}) directly once. Only to start, then "
-    "hub_workspace_submit(preset,revision,request_id). Follow returned approval instructions.\n"
+DISK_ROUTE = (
+    '디스크 조회에 작업명이 있으면 추정량을 무시하고 {"storage":{"preset":"작업명"}}만. '
+    "표본 없으면 scenario만. 추측 금지. "
 )
 SETUP_ROUTE = (
-    "새 폴더 등록·첫 실행·첫 실행 비용 (new projects): use only hub_project_setup. "
-    "No capacity check.\n"
+    "새 폴더 등록·첫 실행 비용: use only hub_project_setup. Skip capacity. "
+    "Propose once with absolute root and intent=preview, register or run. "
+    "Use next_call once. Check status with the original request_id. Keep receipts private. "
 )
 COMPACT_ROUTE = (
-    '새 폴더 등록·첫 실행·첫 실행 비용에만 use only hub_call(name="hub_project_setup", '
-    "arguments={...}). Setup actions: propose, status or stop. No capacity check. "
-    "Never call hub_project_setup directly or nest hub_call.\n"
+    "For hidden tools use only hub_call(name,arguments). Never call hub_project_setup directly "
+    'or nest hub_call. New folder: propose with root and intent="run" for first launch '
+    '(even with cost), "register" for registration only or "preview". Never repeat propose. '
+    "Use next_call once, then original request_id for status. For an unknown action "
+    "hub_search(kind='tool',query=exact name,detail='full'). "
 )
 SKILL_INSTALL_HINT = (
-    'Install in CURRENT scope: hub_skills_plan(agents=["codex"],names=[requested skill]) '
-    "then hub_skills_apply(plan_id) once. Only names and agents. No root, path or profile. "
-)
-COMPACT_GUIDE = (
-    'Setup: propose once with root and intent="run" for first launch (even with cost), '
-    '"register" for registration alone, "preview" for inspection. Never repeat propose. '
-    '공용 키 maps → GEO_KEY example: bindings={"GEO_KEY":"hub://global/maps/key"}. '
-    "Substitute the exact alias and variable requested. Use estimate={currency,per_call,calls}. "
-    "Use next_call once. Check status with the original request_id. Never quote approval IDs. "
-    'For a Hub version check call hub_call(name="hub_update", arguments={"action":"check"}) '
-    'once. To install updates call only action="request" once. It already checks first. '
-    "No preliminary check, search or shell. "
-    "For key inventory: hub_secret(action=list) once without alias. For app input: "
-    "hub_secret(action=request,alias,kind,mode=project,env). "
-    "Do not ask for plaintext. For saved app commands or .env use hub_environment. "
-    "Unknown hidden action? hub_search(kind='tool', query=exact name, detail='full'), "
-    "then hub_call(name,arguments). "
-    "For guides, docs or notes search with kind=local_skill then hub_read_skill(name,path). "
-    "Notes does not imply Notion. Ask before editing agent instructions or contacting "
-    "an unspecified provider. For external tools use hub_connect, hub_search, "
-    "hub_get_item for schema, then hub_call. Never self-approve. "
-    "For pending tools check hub_approval_status. On denial stop. Never replay tasks. "
-)
-COMPACT_WORKSPACE = (
-    "For capacity, services, DBs and ports call hub_workspace_capacity({}) first. "
-    "Use active for URLs. For a single run including steps, use the preset revision and "
-    "a new ASCII request_id. Reuse both only for identical retries. "
-    "When given a specific approval ID use permit. Report pending, do not resubmit. "
-    "For monitoring distinguish total containers from JVM heap. "
-    "Propose only requested modules via hub_module_propose after consent. "
+    'Install in current scope: hub_skills_plan(agents=["codex"],names=[requested skill]) '
+    "then hub_skills_apply(plan_id) once. "
 )
 HUB_INSTRUCTIONS = (
-    "Only for 프로젝트 등록·첫 실행·비용 확인: action=propose "
-    "once, root=current absolute folder, intent=one keyword. "
-    'First launch (even with cost and registration): intent="run". '
-    'Register only: intent="register" (omit script, bindings and estimate). '
-    'Inspect only: intent="preview". Never put prose in intent. '
-    "Map requested ENV to hub://global/<alias>/key, e.g. maps to GEO_KEY: "
-    "bindings={GEO_KEY:'hub://global/maps/key'}. Use {VAR:'input'} "
-    "for owner entry, estimate={currency:'KRW' or 'USD',per_call:number,calls:integer} "
-    "only given both rate and count. One owner review includes cost before launch. "
-    "Follow next_call once if present. Never repeat propose or show request_id. "
-    "If still pending, after owner approval use action=status with the original request_id. "
-    "Use it for stop too. Do not poll a finished result. "
-    "Report only the latest result, replacing earlier pending. "
-    "Keys apply once. Running does not mean server ready. "
-    "On pending, paused or denied do not retry or use another tool/shell for the blocked step. "
-    "Finish independent work. Later check the ORIGINAL status. Unknown outcome: never replay. "
-    "For Hub updates use hub_update (compact: search exact name). Check only: check once. "
-    "Explicit update: request once. Report pending as awaiting owner approval. No shell. "
-    "No chat secrets or file reads. For key inventory, expiry or rotation call "
-    "hub_secret({action:'list'}) "
-    "exactly once total for ALL kinds. Omit alias and kind. Off means unknown. Stop there "
-    "unless asked for app key input, then request once with action=request, alias and kind. "
-    "에이전트가 원문을 직접 받는 승인 요청은 "
-    "hub_secret(action=handoff, alias, kind, field, purpose)만 사용. "
-    "Only on explicit request, new manual entry. For api_key use field=key. "
-    "Never add lifetime or auto-receive. No vault export. "
-    "Named project credential registration: hub_secret only, mode=project, env maps "
-    "variable to field. "
-    "For app ENV only use bindings {VAR:'hub://global/alias/key'}. "
-    "Only if asked, ?fallback=dotenv uses .env when the alias was absent at approval. "
-    "Reapprove key changes. dotenv-live rereads .env. Local code and children can read "
-    "keys without sandboxing or full source checks. "
-    "hub_environment only: inspect once for names. For owner input prepare once, wait at "
-    "pending. Approval status uses request_id. Host run uses preset plus request_id. "
-    "Only run on explicit launch. "
-    "Host launches always need approval. Never hand plaintext to the agent for app use. "
-    "After run use preset for process status/stop, plus control if returned. "
-    "For MCP provider login use hub_auth_start. "
-    "For 'check my Hub', docs or notes, search local skills first (kind=local_skill). "
-    "Notes does not imply Notion. Docs, issues, schedules, mail, files, design, "
-    "graphs and tabs are topics, not permission to use any provider. "
-    "Use hub_list_servers only for MCP server registration. "
-    "For external data use the source specified by the user or clear context. "
-    "If the source is ambiguous, ask before connecting, "
-    "requesting approval or sending project terms to external services. "
-    "For tool recommendations, guides, and project workflows, start "
-    "with hub_search. "
-    "Before recommending a tool or citing a source, read the relevant reference "
-    "with hub_read_skill(name, path) and use its original URL. "
-    "Use hub_connect(server,url,auth) only to register a new HTTPS MCP. "
-    "Use hub_connect(server) when a server is needed, "
-    "hub_get_item for its tool schema, and hub_call to run the tool. "
-    "Ask before changing project instructions. Open hub_open_settings "
-    "on local stdio only, when requested. "
-    "Hub handles approvals in the client or local UI. Never self-approve or request raw keys. "
-    "On denial stop. On hold finish independent work. For skills and registrations, "
-    "check hub_approval_status without resubmitting. "
-    "For external tools with approval_id, check hub_approval_status. Retry a synchronous "
-    "call only once approved. Poll tasks/get with the original taskId. Never resubmit it. "
-    "If tasks/update requires consent, retry only that same update after approval. "
-    "Wait for upstream results before making dependent calls."
+    "가이드·세션 인계·docs/notes는 kind=local_skill 검색 후 hub_read_skill로 원문 확인. "
+    "Notes does not imply Notion. Ask before editing agent instructions or choosing a provider. "
+    "Use hub_list_servers only for MCP status. External tasks: hub_connect → "
+    "hub_search → hub_get_item → hub_call. Login: hub_auth_start. Open settings only on request. "
+    "Version: hub_update(action=check). To update, request once without checking first. "
+    "No shell. Keep keys, approvals and receipts out of chat. 키 등록·만료: hub_secret only. "
+    "Inventory: list once, "
+    "no filters. For use: request alias,kind. Shared: scope=global. Named project input: "
+    "mode=project with env. Direct agent handoff requires explicit request and new manual entry; "
+    "never export stored keys or auto-receive. For apps: bindings={VAR:'hub://global/alias/key'}. "
+    "Only if requested, ?fallback=dotenv when absent. "
+    "Local code and children can read injected keys. "
+    ".env 변수명은 hub_environment(action=inspect) 한 번. "
+    "일괄 입력은 prepare 한 번, bindings={VAR:'input'}. "
+    "Explicit approved host launch: hub_environment(action=run,preset,request_id) once, "
+    "no new prepare. Running ≠ completed. "
+    "Never self-approve. On pending pause this step. On denial stop. For approval_id "
+    "use hub_approval_status. Retry sync only after approval. "
+    "Follow original taskId via tasks/get. "
+    "Do not repeat tasks, proposals or unknown outcomes. "
 )
 WORKSPACE_GUIDE = (
-    "For CPU or memory limits or what Hub can measure, call hub_workspace_capacity with {}. "
-    "For local ports, shared databases or resource monitoring, check hub_workspace_capacity first. "
-    "Compose telemetry measures aggregate containers, not JVM heap or "
-    "individual processes. Disabled modules are available by opt-in. "
-    "Enable only needed modules listed in auto_enable via hub_module_propose. "
-    "For other disabled modules explain cost, privacy and "
-    "alternatives. Ask whether the user wants it, then STOP. "
-    "Only after consent use hub_module_propose and wait for owner review. "
-    "Do not infer Hub permissions from a client auto mode. "
-    "Propose workspace setup with hub_workspace_configure. Only the user can apply it. "
+    "URLs: active. DBs: shared_services. JVM은 컨테이너 총량만, 힙 미지원. "
+    "hub_workspace_configure only proposes. "
+    "Only auto_enable delegates modules, regardless of client mode. Otherwise explain cost, "
+    "privacy and alternatives, ask and wait before proposing. "
 )
 WORKSPACE_INSTRUCTIONS = (
-    "격리 앱(Compose/k3s) 실행 순서 · Isolated jobs:\n"
-    "1. 승인 ID가 없으면 2번부터. 있으면 "
-    'hub_environment({"action":"status","request_id":"<승인 ID>"}). '
-    "Omit preset. Use user_message for the outcome when present. "
-    "Do not use hub_approval_status for jobs. Never print any receipt.\n"
-    "2. 격리 앱을 실행할 때 hub_workspace_capacity({})로 revision을 "
-    "한 번만 조회. 같은 턴에 이미 조회했다면 재사용. "
-    "Use active for URLs, shared_services for DBs.\n"
-    "3. hub_workspace_submit(preset,revision,request_id=new ASCII job ID). "
-    "For a specific approval add permit=approval ID. Omit permit for session reuse. "
-    "Retry with identical fields. Use script only with script_language and no secrets. "
-    "If credential_scope, send exactly the returned next_tool and arguments once. "
-    "Hold and continue independent work.\n"
-    "Use shared_services for lease fields. "
-    "Preview YAML: hub_workspace_configure with ONLY "
-    '{"import_file":{"format":"compose|kubernetes|helm","path":"relative path"}}. '
-    "No mode or change. Never launch outside Hub. "
+    "격리 앱 승인 ID가 있을 때만 hub_environment(action=status,request_id)부터 호출. "
+    "등록한 개발 환경·통합 검사 실행은 hub_workspace_capacity({}) once, then "
+    "hub_workspace_submit(preset,revision,request_id=fresh ASCII ID). "
+    "Session grant: omit permit. For credential_scope follow next_tool arguments once. "
+    "Queued is accepted. Follow hub_workspace_status(id), never resubmit. "
 )
 CONTEXT_INSTRUCTIONS = (
     " Use hub_context_search and hub_context_read when the task needs missing context "
@@ -1049,12 +947,9 @@ class Hub:
                 "hub_read_skill(path='references/documentation-testing.md'). "
             )
         if "references/toolkits-media.md" in files.get("development-workflows", ()):
-            routes += (
-                "For video or subtitles search media and read "
-                "development-workflows/references/toolkits-media.md. "
-            )
+            routes += "Video, subtitles: development-workflows/references/toolkits-media.md. "
         if "development-workflows" in files:
-            routes += "For design decisions or session handoff search development-workflows. "
+            routes += "Decisions, handoff: development-workflows. "
         return routes
 
     def server_info(self):
@@ -1094,29 +989,29 @@ class Hub:
                 else "New folder? Use hub_open_settings(view='projects') "
                 "then reconnect in its profile. "
             )
-            return RUNTIME_GUIDE + panel + lease + (RUNTIME_RUN if can_start else connection)
+            return (
+                RUNTIME_ROUTE
+                + "\n"
+                + DISK_ROUTE
+                + RUNTIME_GUIDE
+                + panel
+                + lease
+                + (RUNTIME_RUN if can_start else connection)
+            )
         compact = self.catalog_preferences.get()["exposure"] == "compact"
         instructions = (
-            (
-                "이미 등록한 프로젝트의 환경·통합 검사 실행은 hub_workspace_capacity({})부터. "
-                "One hub_workspace_submit for the entire preset. Never register again. "
-                if can_start
-                else ""
-            )
+            ((RUNTIME_ROUTE + " ") if self.has_runtime else "")
+            + HUB_ROUTE
+            + "\n"
+            + (DISK_ROUTE if self.has_runtime else "")
+            + "키 hub_secret, .env·호스트 실행 hub_environment. "
+            + "\n"
             + (COMPACT_ROUTE if compact else SETUP_ROUTE)
-            + (WORKSPACE_ROUTES if can_start else connection)
-            + ROUTES
+            + (WORKSPACE_INSTRUCTIONS if can_start else connection)
             + lease
-            + (
-                "Use listed tools directly. For hidden tools such as hub_secret "
-                "and hub_environment call hub_call(name,arguments) with known inputs. "
-                if compact
-                else ""
-            )
-            + (WORKSPACE_INSTRUCTIONS if can_start and not compact else "")
-            + (COMPACT_GUIDE if compact else HUB_INSTRUCTIONS)
+            + HUB_INSTRUCTIONS
             + (SKILL_INSTALL_HINT if self.supports_skill_install() else "")
-            + ((COMPACT_WORKSPACE if compact else WORKSPACE_GUIDE) if self.has_runtime else "")
+            + (WORKSPACE_GUIDE if self.has_runtime else "")
             + self.guide_routes()
         )
         try:
@@ -1471,18 +1366,11 @@ class Hub:
                 "name": "hub_search",
                 "annotations": {"readOnlyHint": True},
                 "description": (
-                    "For guidance start with kind=local_skill, including docs and notes. "
-                    "Results are summaries. Before answering from a guide, call hub_read_skill "
-                    "with its reference path to verify guidance and original links. "
-                    "Ask before inferring an external source. "
-                    "Find guides and recommended tools (video, subtitles, 3D, design "
-                    "decisions, session handoff) or search this profile's skill, "
-                    "server, and connected tool catalog by short "
-                    "keywords or identifiers. Search never starts servers. Use hub_connect for "
-                    "disconnected servers. "
-                    "Inspect tool schemas with hub_get_item, then use hub_call. "
-                    "Try another term or its English equivalent if needed. "
-                    "mode=literal uses fixed strings; mode=regex requires ripgrep (rg)."
+                    "For guides, docs and notes use kind=local_skill then hub_read_skill "
+                    "with the reference path for sources. Ask before inferring a provider. "
+                    "Search skills, server names and connected tools by short keywords. "
+                    "Try English terms. No connection is started. For schemas use hub_get_item. "
+                    "literal uses fixed strings, regex requires ripgrep."
                 ),
                 "inputSchema": {
                     "type": "object",
@@ -1544,8 +1432,10 @@ class Hub:
                 "name": "hub_list_servers",
                 "annotations": {"readOnlyHint": True},
                 "description": (
-                    "MCP servers only. Check whether a service such as Notion is registered "
-                    "or connected. No login or connection is started."
+                    "특정 외부 MCP(예: Notion)의 등록·연결 여부 전용. "
+                    "목록에 없으면 미등록으로 답하고 종료하세요. "
+                    "키·.env·로컬 자원은 서버 목록 없이 직접 확인하세요. "
+                    "Empty list means no servers. No login, auth check or connection needed."
                     + (
                         " For local services and Compose/k3s presets use hub_workspace_capacity."
                         if self.has_runtime
@@ -1661,8 +1551,9 @@ class Hub:
                     "name": "hub_auth_status",
                     "annotations": {"readOnlyHint": True},
                     "description": (
-                        "연결된 MCP의 인증 상태를 비밀값 없이 조회합니다. "
-                        "login_required이면 hub_auth_start를 호출하세요."
+                        "등록한 서버의 로그인 상태만 확인합니다. "
+                        "등록·연결 여부는 hub_list_servers만 호출하세요. "
+                        "로그인을 요청받은 경우에만 hub_auth_start를 사용하세요."
                     ),
                     "inputSchema": {
                         "type": "object",
@@ -2111,7 +2002,7 @@ class Hub:
                 "작업 실행·중지·임대에는 요청자를 구분할 수 있는 연결이 필요합니다.",
                 execution.connection_required(),
             )
-        if (name in workspace_modules.TOOLS or name in WORKSPACE_TOOLS) and (
+        if name in WORKSPACE_NAMES and (
             execution.session(actor) and not workspace_sessions.current.get()
         ):
             with self.lock:
@@ -2144,7 +2035,9 @@ class Hub:
                 workspace_modules.invoke(self.workspace, self.project, name, arguments, actor=actor)
             )
         if name == workspace_settings.TOOL:
-            return text_result(workspace_settings.request(self.workspace, self.project, arguments))
+            return text_result(
+                workspace_settings.request(self.workspace, self.project, arguments, actor=actor)
+            )
         if name in WORKSPACE_TOOLS:
             return text_result(
                 self.workspace.invoke(

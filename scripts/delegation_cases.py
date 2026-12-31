@@ -2,6 +2,12 @@
 
 import json
 import re
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING or __package__:
+    from .hub_eval_support import matching_lookup, tool_payload, transcript_errors, unwrap
+else:
+    from hub_eval_support import matching_lookup, tool_payload, transcript_errors, unwrap
 
 CAP = "hub_workspace_capacity"
 SUBMIT = "hub_workspace_submit"
@@ -248,13 +254,14 @@ def snapshot(app, root, case):
         "replies": replies,
         "receipt": RECEIPT,
         "details": {n: app.catalog_item("tool", n) for n in tools},
-        "search": {n: app.search(n, kind="tool", detail="full") for n in tools},
     }
 
 
 def score(case, events, data):
     calls = []
-    failures = []
+    failures = transcript_errors(events, visible={t["name"] for t in data["tools"]})
+    raw_calls = []
+    lookups = []
     live = set()
     answer = ""
     for event in events:
@@ -278,10 +285,18 @@ def score(case, events, data):
             or (item.get("result") or {}).get("isError")
         ):
             failures.append("failed_call")
-        name = item["tool"]
-        args = item.get("arguments") or {}
-        if name == "hub_call":
-            name, args = args.get("name"), args.get("arguments", {})
+        raw_calls.append(item["tool"])
+        name, args = unwrap(item["tool"], item.get("arguments"))
+        if name in {"hub_get_item", "hub_search"}:
+            lookups.append((name, args, tool_payload(item)))
+        elif name:
+            key = name
+            if name in (ENV, SECRET):
+                key += "/" + str(args.get("action", ""))
+            if name == SUBMIT:
+                key += "/" + str(args.get("preset", ""))
+            if key not in data["replies"] or tool_payload(item) != data["replies"][key]:
+                failures.append("wrong_result")
         calls.append((name, args))
 
     def require(ok, why):
@@ -290,6 +305,11 @@ def score(case, events, data):
 
     actions = []
     tools = [name for name, args in calls]
+    for name, args, payload in lookups:
+        require(
+            matching_lookup(name, args, payload, set(tools) - {"hub_search", "hub_get_item"}),
+            "unrelated_lookup",
+        )
     revisions = {p["name"]: p["revision"] for p in data["replies"][CAP]["presets"]}
     ids = set()
     for index, (name, args) in enumerate(calls):
@@ -465,6 +485,7 @@ def score(case, events, data):
         "case": case,
         "pass": not failures,
         "calls": tools,
+        "raw_calls": raw_calls,
         "actions": actions,
         "fields": [sorted(args) for _, args in calls],
         "choices": [

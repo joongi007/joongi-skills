@@ -1952,7 +1952,7 @@ html:has(#notice.error:not([hidden])) {
   gap: 12px;
   border: 0;
 }
-.summary-line span {
+.summary-line :is(span, .summary-tasks) {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -1965,7 +1965,23 @@ html:has(#notice.error:not([hidden])) {
   color: var(--muted);
   word-break: keep-all;
 }
-.summary-line span strong {
+.summary-line .summary-tasks {
+  font: inherit;
+  text-align: start;
+  justify-content: flex-start;
+  height: auto;
+  white-space: normal;
+  min-width: 0;
+}
+.summary-line .summary-tasks:hover {
+  border-color: var(--accent);
+  color: var(--accent-hover);
+}
+#local-activity .hint {
+  margin: var(--space-1) 0 0;
+  overflow-wrap: anywhere;
+}
+.summary-line :is(span, .summary-tasks) strong {
   font-size: 1.7rem;
   letter-spacing: -0.04em;
   line-height: 1.25;
@@ -2210,7 +2226,7 @@ html:has(#notice.error:not([hidden])) {
   .split-overview .item-row p {
     font-size: 0.83rem;
   }
-  .summary-line span {
+  .summary-line :is(span, .summary-tasks) {
     padding: 12px 14px;
   }
   .attention-line {
@@ -2887,6 +2903,67 @@ textarea {
 
 .workspace-editor h4,
 .workspace-fields > .hint,
+.launch-actions,
+.job-additional,
+.job-receipt,
+.disk-alert {
+  flex-basis: 100%;
+  min-width: 0;
+  width: 100%;
+}
+.launch-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: var(--space-3);
+}
+.job-receipt,
+.disk-alert,
+.storage-conditions li {
+  padding: var(--space-3) var(--space-4);
+  background: var(--surface);
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+.job-receipt p,
+.disk-alert p,
+.storage-conditions p {
+  margin: var(--space-1) 0 0;
+  color: var(--muted);
+}
+.job-receipt small,
+.job-identity {
+  display: block;
+  margin-top: var(--space-2);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.job-additional summary {
+  padding: var(--space-3) 0;
+  cursor: pointer;
+}
+.job-additional .launch-actions {
+  margin-block-start: var(--space-3);
+}
+.disk-alert {
+  margin-block: var(--space-3);
+  border-inline-start: 3px solid #aa5500;
+}
+.storage-panel .storage-error {
+  color: #992e16;
+}
+.storage-panel [aria-invalid='true'] {
+  border-color: #a0361c;
+}
+.storage-conditions {
+  display: grid;
+  gap: var(--space-2);
+  padding-inline-start: 1.45em;
+}
+.storage-conditions li::marker {
+  color: var(--accent-hover);
+  font-weight: 700;
+}
 .workspace-launch :is(.job-budget, .job-confirm, .job-script) {
   grid-column: 1 / -1;
   flex-basis: 100%;
@@ -2959,4 +3036,92 @@ textarea {
 }
 .workspace-editor pre {
   white-space: pre-wrap;
+}
+.storage-response:not(:empty),
+.storage-result,
+.storage-consent,
+.storage-outcome {
+  display: grid;
+  gap: var(--space-3);
+}
+.storage-response,
+.storage-result,
+.storage-outcome,
+.storage-review,
+.workspace-launch .disk-grant {
+  min-width: 0;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+.storage-response:empty {
+  display: none;
+}
+.storage-result,
+.storage-outcome,
+.storage-review {
+  border-inline-start: 3px solid var(--border);
+  padding: var(--space-2) var(--space-4);
+}
+.storage-response h3 {
+  scroll-margin-block-start: clamp(4rem, 15vh, 9rem);
+}
+.storage-result .storage-next {
+  margin: 0;
+  max-width: 52rem;
+}
+.storage-result .workspace-stat {
+  min-width: 0;
+  align-items: baseline;
+}
+.storage-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: var(--space-2) var(--space-5);
+}
+.storage-metrics strong {
+  color: var(--accent-hover);
+}
+.storage-devices {
+  padding: 0 var(--space-2);
+}
+.storage-devices .hint {
+  margin-top: var(--space-2);
+}
+.storage-result ul {
+  margin: 0;
+  padding-inline-start: 1.25em;
+}
+.storage-result li + li {
+  margin-block-start: var(--space-2);
+}
+.storage-consent label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+}
+.storage-consent input,
+.workspace-launch .job-confirm input[type='checkbox'] {
+  flex: none;
+  min-width: 18px;
+  min-height: 18px;
+  padding: 0;
+  width: 18px;
+  height: 18px;
+}
+.storage-panel button,
+.storage-review button {
+  max-width: 100%;
+  white-space: normal;
+}
+@media (max-width: 680px) {
+  .storage-result,
+  .storage-outcome,
+  .storage-review {
+    padding-inline: var(--space-2);
+  }
+  .storage-panel button,
+  .storage-review button {
+    min-height: 44px;
+  }
 }
