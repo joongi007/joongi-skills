@@ -596,6 +596,53 @@ class BoundWorkspace(unittest.TestCase):
             boot.assert_not_called()
             self.assertEqual(colima._binding(self.ws)[1]["state"], "stopped")
 
+    def test_restart_respects_recent_stop_and_never_recreates_a_profile(self):
+        vm = self._managed("stopped")
+        args = colima._start_args(vm)
+        self.assertEqual(args[:4], ["colima", "start", "--profile", vm["name"]])
+        self.assertEqual(
+            set(args[4:]), {"--save-config=false", "--ssh-config=false", "--activate=false"}
+        )
+        job = self.queue()
+        colima._save_state(self.ws, {"state": "stopped", "stopped_at": NOW - 2})
+        with (
+            patch.object(colima.time, "time", return_value=NOW),
+            patch.object(
+                colima.time, "sleep", side_effect=lambda _: self.ws.stop(self.project, job["id"])
+            ) as wait,
+            patch.object(probe, "identity", return_value=vm["paths"]),
+            patch.object(colima, "_running", return_value=False),
+            patch.object(colima, "_boot") as boot,
+        ):
+            colima.start(self.ws, expected=vm)
+            wait.assert_called_once_with(1)
+            boot.assert_not_called()
+
+    def test_restart_preserves_cause_and_keeps_the_request_queued(self):
+        vm = self._managed("stopped")
+        job = self.queue()
+        colima._save_state(self.ws, {"state": "stopped", "stopped_at": NOW + 5000})
+        with (
+            patch.object(colima.time, "time", return_value=NOW),
+            patch.object(colima.time, "sleep") as wait,
+            patch.object(probe, "identity", return_value=vm["paths"]),
+            patch.object(colima, "_running", return_value=False),
+            patch.object(
+                colima,
+                "_boot",
+                side_effect=colima.BootFailure(b"error starting vm: /private/name", 1),
+            ) as boot,
+        ):
+            policy = colima._binding(self.ws)[2]
+            self.assertEqual(colima.wake(self.ws, policy), "colima_boot_vm")
+            boot.assert_called_once()
+            wait.assert_not_called()
+        cause = colima._binding(self.ws)[1]
+        self.assertEqual(cause["reason"], "colima_boot_vm")
+        self.assertEqual(cause["markers"], ["vm_start"])
+        self.assertNotIn("/private/", json.dumps(cause))
+        self.assertEqual(self.status(job)["state"], "queued")
+
     def test_start_is_idempotent_and_interrupted_shutdown_recovers_the_live_boot(self):
         existing = self._managed("stopping")
         with (

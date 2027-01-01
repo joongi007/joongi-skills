@@ -155,6 +155,8 @@ def failure(exc):
         row["reason"] = exc.reason
     if getattr(exc, "markers", None):
         row["markers"] = exc.markers
+    if hasattr(exc, "vm_state"):
+        row["vm_state"] = exc.vm_state
     if stack:
         row["lines"] = [s.lineno for s in stack if s.filename.startswith(str(ROOT))][-6:]
     if isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)):
@@ -197,6 +199,13 @@ REASONS = (
     "colima_boot_engine",
     "colima_boot_timeout",
     "colima_boot_unknown",
+    "colima_identity_changed",
+    "colima_cluster_unavailable",
+    "colima_unavailable",
+    "colima_share_changed",
+    "colima_host_reserve",
+    "colima_busy",
+    "colima_capacity_unknown",
     "cleanup_budget",
     "ownership_unconfirmed",
 )
@@ -240,6 +249,8 @@ def safe_row(data):
         row["state"] = data["state"]
     if data.get("reason") in REASONS:
         row["reason"] = data["reason"]
+    if data.get("vm_state") in ("starting", "stopping", "stopped", "ready", "external"):
+        row["vm_state"] = data["vm_state"]
     if isinstance(data.get("markers"), list):
         from joongi_hub.workspace_colima import BOOT_MARKERS
 
@@ -389,6 +400,14 @@ def _run_case(name):
         )
     )
     return int(not result.wasSuccessful() or bool(result.skipped) or result.testsRun != 1)
+
+
+class LifecycleError(ValueError):
+    def __init__(self, state, job):
+        self.vm_state = state["state"]
+        self.reason = state.get("reason") or job.get("note")
+        self.markers = state.get("markers", [])
+        super().__init__("Unexpected lifecycle transition")
 
 
 class Sandbox:
@@ -656,12 +675,17 @@ class Sandbox:
             matches(vm, self.vm)
             status = self.workspace.status(project, job["id"])
             if status["finished"]:
-                matches((status["state"], status["cleanup"]), ("succeeded", "released"))
-                matches(state["state"], "stopped")
+                if (status["state"], status["cleanup"], state["state"]) != (
+                    "succeeded",
+                    "released",
+                    "stopped",
+                ):
+                    raise LifecycleError(state, status)
                 matches(started, True)
                 break
             # A stopped VM after a dispatch attempt indicates a failed wake. Do not retry boot.
-            matches(state["state"], "ready")
+            if state["state"] != "ready":
+                raise LifecycleError(state, status)
             if not started:
                 self.measure()
                 started = True

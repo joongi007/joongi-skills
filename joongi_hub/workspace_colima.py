@@ -204,6 +204,17 @@ def lock(workspace):
 
 
 def _start_args(vm):
+    if "paths" in vm:
+        # Resume the verified profile. Repeating creation flags can override saved VM settings.
+        return [
+            "colima",
+            "start",
+            "--profile",
+            vm["name"],
+            "--activate=false",
+            "--ssh-config=false",
+            "--save-config=false",
+        ]
     args = [
         "colima",
         "start",
@@ -227,8 +238,6 @@ def _start_args(vm):
     ]
     if sys.platform == "darwin":
         args.extend(["--vm-type", "vz"])
-    if "paths" in vm:
-        args.append("--save-config=false")
     if vm["kubernetes"]:
         args.extend(
             [
@@ -470,6 +479,12 @@ def start(workspace, *, expected=None):
         require(vm and vm["managed"], "기존 Colima VM은 소유자가 직접 시작하세요.")
         if expected is not None and state.get("state") not in ("starting", "stopping", "stopped"):
             return
+        # Match Colima's restart guard, but only for the remainder of a recent shutdown.
+        # The guard alone never establishes readiness or ownership.
+        if state.get("state") == "stopped" and "stopped_at" in state:
+            delay = state["stopped_at"] + 3 - time.time()
+            if 0 < delay <= 3:
+                time.sleep(delay)
         probe.check(probe.identity(vm) == vm["paths"])
         if _running(vm):
             facts, boot = probe.inspect(vm)
@@ -496,10 +511,17 @@ def start(workspace, *, expected=None):
             workspace.save(db, "colima_state", {"state": "starting"})
         try:
             _boot(vm, policy)
-        except probe.ERRORS:
-            _save_state(workspace, {"state": "stopped", "reason": "colima_unavailable"})
+        except probe.ERRORS as exc:
+            _save_state(
+                workspace,
+                {
+                    "state": "stopped",
+                    "reason": getattr(exc, "reason", "colima_unavailable"),
+                    "markers": getattr(exc, "markers", []),
+                },
+            )
             raise
-        facts, boot = probe.inspect(vm)
+        facts, boot = _initial_inspection(vm)
         probe.check(all(vm[k] == v for k, v in facts.items()))
         _verify_share(vm)
         _save_state(workspace, {"state": "ready", "boot": boot})
@@ -560,7 +582,7 @@ def stop(workspace, *, expected=None):
         except probe.ERRORS:
             _save_state(workspace, {**state, "state": "stopping", "reason": "colima_unavailable"})
             raise
-        _save_state(workspace, {"state": "stopped"})
+        _save_state(workspace, {"state": "stopped", "stopped_at": time.time()})
 
 
 def detach(workspace):

@@ -223,6 +223,19 @@ class Harness(unittest.TestCase):
                 self.command.assert_called_once()
                 self.command.reset_mock()
 
+    def test_unexpected_lifecycle_state_only_reports_stable_reasons(self):
+        exc = ci.LifecycleError(
+            {"state": "stopped", "markers": ["vm_start", PRIVATE], "reason": "colima_boot_vm"},
+            {"note": PRIVATE},
+        )
+        evidence = ci.safe_row(ci.failure(exc))
+        self.assertEqual(evidence["vm_state"], "stopped")
+        self.assertEqual(evidence["markers"], ["vm_start"])
+        self.assertEqual(evidence["reason"], "colima_boot_vm")
+        self.assertNotIn(PRIVATE, str(exc) + json.dumps(evidence))
+        unknown = ci.LifecycleError({"state": PRIVATE}, {"note": PRIVATE})
+        self.assertNotIn(PRIVATE, json.dumps(ci.safe_row(ci.failure(unknown))))
+
     def test_disposable_boot_probe_preserves_only_known_checkpoints(self):
         raw = f"guest_ready\n{PRIVATE}\ndocker_ready"
         with patch.object(colima_probe, "ssh", side_effect=[raw, OSError(PRIVATE)]):
