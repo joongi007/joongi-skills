@@ -138,6 +138,32 @@ print(json.dumps(result))
                 )
         self.assertEqual(self.secret.read_text(), "fake-private-value-never-real")
 
+    def test_only_a_timed_out_read_of_docker_limits_is_retried(self):
+        from joongi_hub.sandbox import require_docker_limits
+
+        valid = {
+            "MemoryLimit": True,
+            "PidsLimit": True,
+            "CpuCfsQuota": True,
+            "SecurityOptions": ["name=seccomp,profile=default"],
+        }
+        ready = subprocess.CompletedProcess([], 0, json.dumps(valid))
+        timeout = subprocess.TimeoutExpired(["docker", "info"], 8)
+        with patch("joongi_hub.sandbox.subprocess.run", side_effect=[timeout, ready]) as run:
+            require_docker_limits("/usr/bin/docker")
+            self.assertEqual(run.call_count, 2)
+            self.assertTrue(all(c.args[0][1] == "info" for c in run.call_args_list))
+        for responses in (
+            [timeout, timeout],
+            [subprocess.CompletedProcess([], 0, "null")],
+            [subprocess.CompletedProcess([], 0, json.dumps({**valid, "PidsLimit": False}))],
+            [subprocess.CompletedProcess([], 1, json.dumps(valid))],
+        ):
+            with patch("joongi_hub.sandbox.subprocess.run", side_effect=responses) as run:
+                with self.assertRaises(RpcError):
+                    require_docker_limits("/usr/bin/docker")
+                self.assertEqual(run.call_count, len(responses))
+
     def test_docker_without_resource_limits_or_seccomp_is_rejected(self):
         for info in (
             {"SecurityOptions": ["name=seccomp,profile=builtin"]},

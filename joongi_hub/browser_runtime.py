@@ -39,32 +39,13 @@ def validate_browser(settings):
 
 
 def engine_info():
-    from joongi_hub.sandbox import _helper_environment
+    from joongi_hub.sandbox import require_docker_limits
 
     engine = shutil.which("docker")
     if not engine or sys.platform != "linux":
         raise RpcError(-32046, "격리 브라우저에는 Linux/WSL과 Docker Engine이 필요합니다.")
-    try:
-        result = subprocess.run(
-            [engine, "info", "--format", "{{json .}}"],
-            env=_helper_environment(),
-            capture_output=True,
-            timeout=8,
-            check=True,
-        )
-        info = json.loads(result.stdout)
-        if not all(
-            info.get(key) is True for key in ("MemoryLimit", "PidsLimit", "CpuCfsQuota")
-        ) or not any(
-            value in {"name=seccomp,profile=builtin", "name=seccomp,profile=default"}
-            for value in info.get("SecurityOptions", [])
-        ):
-            raise ValueError
-        return engine
-    except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        raise RpcError(
-            -32046, "seccomp·메모리·PID·CPU 제한이 활성화된 Docker가 필요합니다."
-        ) from exc
+    require_docker_limits(engine)
+    return engine
 
 
 def prepare():

@@ -245,8 +245,49 @@ def _start_args(vm):
     return args
 
 
+# Match a fixed vocabulary only. Even stderr can contain private paths, URLs and tokens.
+BOOT_MARKERS = {
+    "vm_start": (b"error starting vm", b"creating and starting"),
+    "vm_booted": (b"ready. run", b"ready. you can now", b"instance is running"),
+    "guest_agent": (b"guest agent", b"guestagent"),
+    "cloud_init": (b"cloud-init", b"boot scripts", b"boot script"),
+    "host_agent": (b"hostagent", b"host agent"),
+    "mount": (b"mounting", b"mount failed", b"virtiofs", b"9p:"),
+    "transfer": (b"limactl copy", b"scp:", b"rsync:"),
+    "ssh": (b"ssh failed", b"ssh: ", b"ssh connection", b"ssh socket"),
+    "failed_download": (b"failed to download", b"error downloading", b"curl:", b"sha sum"),
+    "cache": (b"cache dir", b"missing file", b"no such file", b"not found"),
+    "disk": (b"no space left", b"disk image", b"runtime disk", b"insufficient disk"),
+    "socket": (b"already in use", b"cannot assign", b"socket path", b"path too long"),
+    "transport": (b"connection refused", b"connection reset", b"unreachable", b"no such host"),
+    "timeout": (b"timed out", b"timeout", b"deadline exceeded", b"not ready"),
+    "docker_setup": (b"provisioning docker", b"starting docker", b"docker daemon"),
+    "docker_context": (b"docker context", b"creating and configuring docker"),
+    "cluster_setup": (b"provisioning kubernetes", b"downloading and installing", b"k3s-install"),
+    "image_load": (b"loading oci images", b"docker load", b"airgap-images"),
+    "cluster_start": (b"starting kubernetes", b"k3s.service", b"cluster-info"),
+    "client_config": (b"kubeconfig", b"updating config", b"kubectl config"),
+    "exec": (b"executable file", b"exec format", b"command not found"),
+    "unsupported": (b"unsupported", b"not supported", b"invalid value"),
+}
+
+
+def boot_markers(tail):
+    lines = tail.lower()
+    return [k for k, words in BOOT_MARKERS.items() if any(w in lines for w in words)]
+
+
+class BootFailure(probe.Unavailable):
+    def __init__(self, tail, code):
+        super().__init__(boot_reason(tail))
+        self.markers = boot_markers(tail)
+        self.returncode = code
+
+
 def boot_reason(tail):
-    # Only these categories may be reported. CLI output can contain private paths or URLs.
+    # Colima announces "runtime: docker+k3s" before even trying to boot Lima.
+    lines = [line for line in tail.splitlines() if b"runtime: docker+k3s" not in line.lower()]
+    tail = b"\n".join([line for line in lines if b"level=fatal" in line] or lines[-4:])
     for reason, pattern in (
         ("arguments", rb"unknown (flag|command)|invalid (flag|argument)|not supported.*flag"),
         ("permission", rb"permission denied|operation not permitted|unauthorized"),
@@ -255,8 +296,12 @@ def boot_reason(tail):
             "download",
             rb"failed to download|checksum|timeout.*https|temporary failure|tls handshake",
         ),
+        ("vm", rb"error starting vm|creating and starting|limactl start"),
         ("cluster", rb"k3s|kubernetes|kubectl"),
-        ("engine", rb"docker daemon|container runtime|docker\.sock"),
+        (
+            "engine",
+            rb"docker daemon|container runtime|docker\.sock|(?:starting|provisioning) docker",
+        ),
     ):
         if re.search(pattern, tail, re.I):
             return "colima_boot_" + reason
@@ -278,16 +323,16 @@ def _boot(vm, policy):
                 cwd="/",
                 env=probe.environment(vm),
                 stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL,
-                stderr=diagnostics,
+                stdout=diagnostics,
+                stderr=subprocess.STDOUT,
                 timeout=480,
                 check=False,
             )
         except subprocess.TimeoutExpired:
             raise probe.Unavailable("colima_boot_timeout") from None
         if result.returncode:
-            diagnostics.seek(max(0, diagnostics.tell() - 8192))
-            raise probe.Unavailable(boot_reason(diagnostics.read(8192)))
+            diagnostics.seek(max(0, diagnostics.tell() - 32768))
+            raise BootFailure(diagnostics.read(32768), result.returncode)
 
 
 def create(workspace, share, *, kubernetes=False, cpus=2, memory=4, disk=30):

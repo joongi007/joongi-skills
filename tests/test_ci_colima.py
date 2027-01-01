@@ -223,6 +223,15 @@ class Harness(unittest.TestCase):
                 self.command.assert_called_once()
                 self.command.reset_mock()
 
+    def test_disposable_boot_probe_preserves_only_known_checkpoints(self):
+        raw = f"guest_ready\n{PRIVATE}\ndocker_ready"
+        with patch.object(colima_probe, "ssh", side_effect=[raw, OSError(PRIVATE)]):
+            self.assertEqual(ci.boot_progress({}), ["guest_ready", "docker_ready"])
+            self.assertEqual(ci.boot_progress({}), [])
+        self.assertEqual(
+            ci.safe_row({"progress": [PRIVATE, "api_ready"]}), {"progress": ["api_ready"]}
+        )
+
     def test_partial_boot_with_only_a_disk_still_uses_confirmed_ownership(self):
         self.simulate_vm(colima_probe.Unavailable("colima_boot_download"))
         self.command.side_effect = self.delete
@@ -456,6 +465,22 @@ class Harness(unittest.TestCase):
         for key in ("k3s", "mixed", "control", "remaining", "cleanup", "contexts"):
             self.assertEqual(self.log.data[key]["state"], "passed")
         box.cleanup.assert_called_once()
+
+    def test_boot_report_does_not_assign_vm_failures_to_the_announced_runtime(self):
+        tail = (
+            b"runtime: docker+k3s\ncloud-init\nlevel=fatal msg=error starting vm: "
+            + PRIVATE.encode()
+        )
+        exc = workspace_colima.BootFailure(tail, 23)
+        self.assertEqual(exc.reason, "colima_boot_vm")
+        exc.markers.extend([PRIVATE, "vm_start"])
+        data = ci.safe_row(ci.failure(exc))
+        self.assertEqual(data["markers"], ["vm_start", "cloud_init"])
+        self.assertEqual(data["exit"], 23)
+        self.assertNotIn(PRIVATE, str(exc) + json.dumps(data))
+        self.assertEqual(
+            workspace_colima.boot_reason(b"runtime: docker+k3s"), "colima_boot_unknown"
+        )
 
     def test_boot_failure_skips_dependents_and_allowlists_only_the_boot_reason(self):
         box = self.fake()

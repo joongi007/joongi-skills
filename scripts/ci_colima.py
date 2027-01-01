@@ -153,6 +153,8 @@ def failure(exc):
     row = {"exit": getattr(exc, "returncode", 1)}
     if getattr(exc, "reason", None) in REASONS:
         row["reason"] = exc.reason
+    if getattr(exc, "markers", None):
+        row["markers"] = exc.markers
     if stack:
         row["lines"] = [s.lineno for s in stack if s.filename.startswith(str(ROOT))][-6:]
     if isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)):
@@ -190,6 +192,7 @@ REASONS = (
     "colima_boot_virtualization",
     "colima_boot_download",
     "colima_boot_permission",
+    "colima_boot_vm",
     "colima_boot_cluster",
     "colima_boot_engine",
     "colima_boot_timeout",
@@ -197,6 +200,35 @@ REASONS = (
     "cleanup_budget",
     "ownership_unconfirmed",
 )
+
+
+# Fixed checks for a freshly created, disposable profile that failed before binding.
+BOOT_CHECKS = {
+    "guest_ready": "true",
+    "docker_ready": "docker info >/dev/null 2>&1",
+    "binary_copied": "test -e /tmp/k3s",
+    "binary_installed": "test -x /usr/local/bin/k3s",
+    "images_copied": (
+        "test -e /tmp/k3s-airgap-images-amd64.tar.gz || test -e /tmp/k3s-airgap-images-amd64.tar"
+    ),
+    "images_installed": "test -e /var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar",
+    "installer_ready": "test -x /usr/local/bin/k3s-install.sh",
+    "k3s_service": "test -f /etc/systemd/system/k3s.service",
+    "k3s_started": "systemctl is-active --quiet k3s",
+    "k3s_config": "test -e /etc/rancher/k3s/k3s.yaml",
+    "api_ready": "kubectl --request-timeout=3s get --raw=/readyz >/dev/null 2>&1",
+}
+
+
+def boot_progress(vm):
+    from joongi_hub import colima_probe
+
+    script = "\n".join(f"if {test}; then echo {marker}; fi" for marker, test in BOOT_CHECKS.items())
+    try:
+        values = colima_probe.ssh(vm, script).splitlines()
+    except colima_probe.ERRORS:
+        return []
+    return [key for key in BOOT_CHECKS if key in values]
 
 
 def safe_row(data):
@@ -208,6 +240,12 @@ def safe_row(data):
         row["state"] = data["state"]
     if data.get("reason") in REASONS:
         row["reason"] = data["reason"]
+    if isinstance(data.get("markers"), list):
+        from joongi_hub.workspace_colima import BOOT_MARKERS
+
+        row["markers"] = [marker for marker in BOOT_MARKERS if marker in data["markers"]]
+    if isinstance(data.get("progress"), list):
+        row["progress"] = [key for key in BOOT_CHECKS if key in data["progress"]]
     for key in COUNTS & data.keys():
         if type(data[key]) is int and 0 <= data[key] < 2**53:
             row[key] = data[key]
@@ -702,6 +740,8 @@ class Sandbox:
                 return refused
         targets = (instance, colima_probe.socket_path(vm), profile / "colima.yaml")
         outcome: dict[str, Any] = {}
+        if not self.vm and present(instance / "ha.pid"):
+            outcome["progress"] = boot_progress(vm)
         if any(present(p) for p in (*targets, disk)):
             try:
                 colima_probe.command(
@@ -723,7 +763,7 @@ class Sandbox:
             left += 1
         elif present(disks):
             left += sum(1 for _ in disks.iterdir())
-        if left or outcome:
+        if left or outcome.get("state"):
             return {**outcome, "state": "failed", "remaining": left}
 
         # Only this disposable runner owns these three directories. Check each root
