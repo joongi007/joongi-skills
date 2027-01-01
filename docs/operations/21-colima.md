@@ -25,7 +25,7 @@ command -v ssh lsof
 
 ### 처음이라면 전용 VM 만들기
 
-새 폴더 이름으로 아래 명령을 실행하세요. `create`는 VM을 만들고 부팅합니다. 처음에는 이미지 다운로드와 설치에 시간이 걸립니다. Mac에서 `--kubernetes`로 새 VM을 만들 때는 `colima start`가 끝날 때까지 최대 20분 기다립니다. Docker만 사용하거나 기존 전용 VM을 다시 시작할 때는 최대 8분입니다. 이후에 공유 폴더와 클러스터도 확인합니다. 시간이 초과되면 생성을 반복하지 말고 `joongi-hub workspace colima status`에서 `incomplete_setup`을 확인하세요.
+새 폴더 이름으로 아래 명령을 실행하세요. `create`는 VM을 만들고 부팅합니다. 처음에는 이미지 다운로드와 설치에 시간이 걸립니다. Mac에서 `--kubernetes`로 새 VM을 만들 때는 `colima start`가 끝날 때까지 최대 20분 기다립니다. Docker만 사용하거나 기존 전용 VM을 다시 시작할 때는 최대 8분입니다. 부팅 뒤에는 공유 폴더를 확인합니다. 새 k3s 클러스터에서는 [API 서버의 준비 상태](https://kubernetes.io/docs/reference/using-api/health-checks/)와 시스템 Pod의 소유 관계를 확인합니다. 아직 응답하지 않으면 Mac에서 최대 3분 동안 다시 조회합니다. 다른 네임스페이스의 Pod나 예상과 다른 소유자가 보이면 연결을 중단합니다. 시간이 초과되면 생성을 반복하지 말고 `joongi-hub workspace colima status`에서 `incomplete_setup`을 확인하세요.
 
 ```bash
 SHARE="$HOME/hub-projects"

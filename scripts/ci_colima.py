@@ -220,6 +220,29 @@ REASONS = (
 )
 
 
+# These are hints from failed assertions, never a substitute for the observed result.
+CASE_HINTS = (
+    *REASONS,
+    "colima_port_pending",
+    "cpu_millicores_budget",
+    "disk_measurement_pending",
+    "host_port_in_use",
+    "launch_failed",
+    "lease_expired_or_runtime_missing",
+    "network_probe_failed",
+    "node_unavailable",
+    "readiness_failed",
+    "runtime_unavailable",
+    "CalledProcessError",
+    "ConnectionRefusedError",
+    "FileNotFoundError",
+    "PermissionError",
+    "TimeoutError",
+    "TimeoutExpired",
+    "Timed out",
+)
+
+
 # Fixed checks for a freshly created, disposable profile that failed before binding.
 BOOT_CHECKS = {
     "guest_ready": "true",
@@ -342,6 +365,8 @@ def safe_row(data):
         from joongi_hub.workspace_colima import BOOT_MARKERS
 
         row["markers"] = [marker for marker in BOOT_MARKERS if marker in data["markers"]]
+    if isinstance(data.get("hints"), list):
+        row["hints"] = [key for key in CASE_HINTS if key in data["hints"]]
     if isinstance(data.get("driver"), list):
         row["driver"] = [key for key in DRIVER_ERRORS if key in data["driver"]]
     if isinstance(data.get("progress"), list):
@@ -475,13 +500,16 @@ def _run_case(name):
     result = unittest.TestResult()
     ColimaLive("test_" + name).run(result)
     lines: list[int] = []
+    hints: set[str] = set()
     for _, text in result.errors + result.failures:
+        hints.update(key for key in CASE_HINTS if key in text.splitlines()[-1])
         lines.extend(int(v) for v in re.findall(r'File "[^"]+\.py", line (\d+)', text)[-5:])
     print(
         "JH_CASE "
         + json.dumps(
             {
                 "lines": lines[:15],
+                "hints": sorted(hints),
                 "failures": len(result.failures),
                 "errors": len(result.errors),
                 "skipped": len(result.skipped),
@@ -689,7 +717,7 @@ class Sandbox:
         items = [s[8:] for s in done.stdout.splitlines() if s.startswith("JH_CASE ")]
         result = safe_row(json.loads(items[0])) if len(items) == 1 else {}
         keys = ("skipped", "errors", "failures")
-        fields = {key: result[key] for key in (*keys, "lines") if key in result}
+        fields = {key: result[key] for key in (*keys, "lines", "hints") if key in result}
         passed = done.returncode == 0 and all(fields.get(k) == 0 for k in keys)
         return {
             **fields,
@@ -939,7 +967,7 @@ class Sandbox:
 
 
 def sequence(log, box):
-    from joongi_hub.workspace_colima import boot_timeout
+    from joongi_hub.workspace_colima import boot_timeout, readiness_window
 
     # Include installation time. Leave six minutes for checkout overhead, the bounded
     # delete and publication. A killed runner cannot promise to run a finalizer.
@@ -954,7 +982,8 @@ def sequence(log, box):
         return log.stage(key, task)
 
     try:
-        if stage("boot", box.boot, boot_timeout(kubernetes=True, resume=False) + 90):
+        startup = boot_timeout(kubernetes=True, resume=False) + readiness_window() + 90
+        if stage("boot", box.boot, startup):
             stage("measurement", box.measure, 60)
             image = stage("image", box.image, 520)
             cluster = stage("cluster", box.cluster, 460)

@@ -557,7 +557,8 @@ class Harness(unittest.TestCase):
     def test_mac_cold_start_reserves_cleanup_and_reports_timeout_without_raw_logs(self):
         box = self.fake()
         # Enough for a normal start, too little for a new Mac k3s VM.
-        self.log.data["began"] = int(ci.time.time()) - 40 * 60
+        # The time left must cover both the image import and the API readiness window.
+        self.log.data["began"] = int(ci.time.time()) - 32 * 60
         with patch.object(ci.sys, "platform", "darwin"):
             self.assertEqual(ci.sequence(self.log, box), 1)
         box.boot.assert_not_called()
@@ -618,6 +619,7 @@ class Harness(unittest.TestCase):
             "skipped": 0,
             "failures": 0,
             "lines": [1, PRIVATE, False],
+            "hints": [PRIVATE, "colima_port_pending", "colima_port_pending"],
             "secret": PRIVATE,
         }
         ok = "JH_CASE " + json.dumps(record)
@@ -635,6 +637,7 @@ class Harness(unittest.TestCase):
         result = self.box.test("control")
         self.assertEqual(result["state"], "passed")
         self.assertEqual(result["lines"], [1])
+        self.assertEqual(result["hints"], ["colima_port_pending"])
         self.assertNotIn(PRIVATE, json.dumps(result))
 
     def test_saved_report_and_workflow_output_strip_untrusted_strings(self):

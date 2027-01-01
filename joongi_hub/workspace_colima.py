@@ -156,9 +156,13 @@ def _eligible(workspace, db):
     require(not policy.get("_colima"), "기존 연결을 먼저 해제하세요.")
 
 
+def readiness_window():
+    return 180 if sys.platform == "darwin" else 60
+
+
 def _initial_inspection(vm):
     # Colima can report cluster-info before the built-in Deployments have been applied.
-    until = time.monotonic() + 60
+    until = time.monotonic() + readiness_window()
     while True:
         try:
             return probe.inspect(vm)

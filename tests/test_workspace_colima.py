@@ -762,10 +762,54 @@ class BoundWorkspace(unittest.TestCase):
             patch.object(
                 probe, "inspect", side_effect=probe.Unavailable("colima_cluster_unavailable")
             ),
-            patch.object(colima.time, "monotonic", side_effect=[0, 61]),
+            patch.object(colima.time, "monotonic", side_effect=[0, colima.readiness_window() + 1]),
         ):
             with self.assertRaisesRegex(probe.Unavailable, "colima_cluster_unavailable"):
                 colima._initial_inspection(vm)
+
+    def test_first_owner_read_waits_for_readyz_and_both_controllers_without_reboot(self):
+        vm = {**self.vm, "managed": True}
+        del vm["engine"]
+        ready = (
+            f"Deployment kube-system coredns {BOOT}\n"
+            f"Deployment kube-system metrics-server {INSTANCE}"
+        )
+        failed = subprocess.CalledProcessError(1, ["colima", "ssh"])
+        timed_out = subprocess.TimeoutExpired(["colima", "ssh"], 25)
+        with (
+            patch.object(probe, "ssh", side_effect=[failed, timed_out, "", ready]) as ssh,
+            patch.object(probe, "inspect", side_effect=probe.system_pods),
+            patch.object(colima.time, "sleep") as delay,
+            patch.object(colima, "_boot") as boot,
+        ):
+            controllers, pods = colima._initial_inspection(vm)
+            self.assertEqual(controllers, {"coredns": BOOT, "metrics-server": INSTANCE})
+            self.assertFalse(pods)
+            self.assertEqual(delay.call_count, 3)
+            self.assertIn("get --raw=/readyz", ssh.call_args.args[1])
+            self.assertEqual(ssh.call_args.kwargs["timeout"], 25)
+            boot.assert_not_called()
+
+        with (
+            patch.object(probe, "ssh", side_effect=failed) as ssh,
+            self.assertRaises(subprocess.CalledProcessError),
+        ):
+            probe.system_pods({**vm, "engine": VM["engine"]})
+        self.assertNotIn("readyz", ssh.call_args.args[1])
+        for evidence, error in (
+            (subprocess.CalledProcessError(255, ["ssh"]), subprocess.CalledProcessError),
+            (ready + f"\nPod foreign demo {INSTANCE}", probe.Unavailable),
+            (ready + f"\nReplicaSet kube-system foreign {INSTANCE} {'d' * 36}", probe.Unavailable),
+        ):
+            with (
+                patch.object(probe, "ssh", side_effect=[evidence]) as fetch,
+                patch.object(probe, "inspect", side_effect=probe.system_pods),
+                patch.object(colima.time, "sleep") as delay,
+                self.assertRaises(error),
+            ):
+                colima._initial_inspection(vm)
+            delay.assert_not_called()
+            fetch.assert_called_once()
 
     def test_only_attested_system_controllers_allow_retirement(self):
         rs = "b" * 36

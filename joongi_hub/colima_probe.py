@@ -62,9 +62,20 @@ def command(vm, *args, timeout=10):
     return run(list(args), env=environment(vm), cwd="/", timeout=timeout, limit=32768)
 
 
-def ssh(vm, script, *args):
+def ssh(vm, script, *args, timeout=10):
     return command(
-        vm, "colima", "ssh", "--profile", vm["name"], "--", "sh", "-ec", script, "probe", *args
+        vm,
+        "colima",
+        "ssh",
+        "--profile",
+        vm["name"],
+        "--",
+        "sh",
+        "-ec",
+        script,
+        "probe",
+        *args,
+        timeout=timeout,
     )
 
 
@@ -256,6 +267,10 @@ def mode(vm):
     return "k3s" if vm["kubernetes"] else "compose"
 
 
+_READY = (
+    "k3s kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml --request-timeout=5s "
+    "get --raw=/readyz >/dev/null\n"
+)
 _OWNERS = r"""
 k3s kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml --request-timeout=5s \
   get deployments.apps,replicasets.apps,pods -A \
@@ -271,7 +286,15 @@ def system_pods(vm):
     controllers = {}
     replicas: dict[str, str] = {}
     pods: dict[str, str] = {}
-    for row in ssh(vm, _OWNERS).splitlines():
+    # A fresh API server can be active before it can serve discovery and owner reads.
+    initial = vm["managed"] and "engine" not in vm
+    try:
+        rows = ssh(vm, _READY + _OWNERS, timeout=25) if initial else ssh(vm, _OWNERS)
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as exc:
+        if not initial or (isinstance(exc, subprocess.CalledProcessError) and exc.returncode != 1):
+            raise
+        raise Unavailable("colima_cluster_unavailable") from None
+    for row in rows.splitlines():
         kind, namespace, name, uid, *owners = row.split()
         check(re.fullmatch("[0-9a-f-]{36}", uid), "colima_busy")
         if namespace != "kube-system":
