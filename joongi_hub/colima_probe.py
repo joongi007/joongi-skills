@@ -239,8 +239,8 @@ if [ "$2" = resources ]; then
   cpu() { awk 'NR==1 { print "cpu",$2+$3+$4+$5+$6+$7+$8+$9,$5; exit }' /proc/stat; }
   cpu
   getconf _NPROCESSORS_ONLN
-  sleep 0.2
-  shift 2
+  sleep "$3"
+  shift 3
   usage() {
     for id in "$@"; do
       cg=/sys/fs/cgroup/system.slice/docker-$id.scope
@@ -403,7 +403,9 @@ def sample(vm, devices, *, resources=False, bindings=None):
         )
         start = time.monotonic()
         before = _cpu() if resources else ()
-        data = ssh(vm, _SAMPLE, mode(vm), "resources" if resources else "disk", *ids)
+        # A 200 ms slice on VZ can land entirely within a k3s housekeeping burst.
+        interval = "1" if sys.platform == "darwin" and vm["kubernetes"] else "0.2"
+        data = ssh(vm, _SAMPLE, mode(vm), "resources" if resources else "disk", interval, *ids)
         values = _parse(data, vm, devices, bindings, resources)
         if resources:
             values["cpu_host_millicores"] = cpu_available(os.cpu_count() or 0, before, _cpu())

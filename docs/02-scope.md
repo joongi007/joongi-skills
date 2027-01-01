@@ -26,7 +26,7 @@
 
 로컬 실행 관리의 지원 환경은 Linux·WSL의 Docker Compose와 로컬 단일 노드 k3s다. macOS와 Windows에서도 작업 관리자 없이 저장 공간을 조회하고 필요한 용량을 추정할 수 있다. Windows에서 작업을 실행하려면 WSL의 Hub를 사용한다.
 
-[macOS의 Colima 실행](operations/21-colima.md)은 실험 단계다. 소유자가 연결한 VM 한 대에서만 작업을 실행한다. Intel과 Apple Silicon 각각에서 Compose와 k3s의 실행·복구·정리를 실기기로 검증한 조합만 지원 범위에 추가한다. 현재 네 조합 모두 미검증이다.
+[macOS의 Colima 실행](operations/21-colima.md)은 실험 단계다. 소유자가 연결한 VM 한 대에서만 작업을 실행한다. [GitHub 호스팅 macOS 26 Intel 러너](https://github.com/joongi007/joongi-skills/actions/runs/53144697611/job/164570112408)에서 Compose와 단일 노드 k3s의 실행·복구·정리를 확인했다. Apple Silicon의 두 실행 방식은 미검증이다.
 
 Hub 설치만으로 VM이나 클러스터가 생기지 않는다. Colima 전용 VM을 만들 때 선택한 k3s의 초기 권한과 정책은 관리자가 준비한다. 임의 Compose 파일 전체 실행, 다중 사용자·원격 노드의 자원 배정은 지원하지 않는다. 설치한 기능과 실행 허용 정책은 별도다.
 

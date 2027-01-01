@@ -661,6 +661,31 @@ def public(policy, state):
     return {"colima": result}
 
 
+def cpu_guidance(policy, capacity, requested):
+    """Describe the last valid reading. Reservations are already in available."""
+    if not capacity or capacity.get("error") or not capacity.get("available"):
+        return WAIT["colima_capacity_unknown"]
+    left = capacity["available"]["cpu_millicores"]
+    if left >= requested:
+        return "최근 측정에서 CPU 여유가 생겼습니다. 다시 제출하지 말고 배정을 기다리세요."
+    host = max(0, capacity["cpu_host_millicores"] - policy["cpu_reserve"])
+    guest = capacity["cpu_vm_millicores"]
+    if guest < requested and host < requested:
+        action = "호스트와 VM 양쪽의 CPU 여유가 부족합니다."
+    elif guest < requested:
+        action = "VM의 CPU 여유가 부족합니다. VM 내부 부하를 확인하세요."
+    elif host < requested:
+        action = "호스트의 CPU 여유가 부족합니다. 다른 앱의 부하를 확인하세요."
+    else:
+        action = "공용 CPU 한도와 이미 배정한 작업의 예약량을 확인하세요."
+    return (
+        f"{action} CPU 요청 {requested}m, 배정 가능 {left}m입니다. "
+        f"예약 차감 전 호스트 {capacity['cpu_host_millicores']}m"
+        f"(보호분 {policy['cpu_reserve']}m), VM {guest}m. "
+        "같은 작업을 다시 제출하지 마세요."
+    )
+
+
 def owner_status(workspace):
     if not workspace.path.exists():
         return {"connected": False}

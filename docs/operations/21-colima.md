@@ -1,6 +1,6 @@
 # macOS에서 Colima로 작업 실행하기
 
-**Mac에서 컨테이너 작업을 실행하는 기능은 실험 단계입니다.** Hub 작업 관리자가 Mac에서 실행 순서를 정하고 Colima의 Linux 가상 머신(VM)이 컨테이너를 실행합니다. Intel Mac과 Apple Silicon Mac 모두 실행부터 장애 복구와 정리까지 아직 확인하지 못했습니다. 먼저 중요 데이터와 키가 없는 새 프로젝트로 시험하세요.
+**Mac에서 컨테이너 작업을 실행하는 기능은 실험 단계입니다.** Hub 작업 관리자가 Mac에서 실행 순서를 정하고 Colima의 Linux 가상 머신(VM)이 컨테이너를 실행합니다. GitHub의 macOS 26 Intel 러너에서 Compose와 단일 노드 k3s로 작업을 실행하고 복구와 정리까지 확인했습니다. Apple Silicon에서는 아직 검증하지 못했습니다. 먼저 중요 데이터와 키가 없는 새 프로젝트로 시험하세요.
 
 저장 공간을 확인하거나 작업에 필요한 용량만 추정하려면 VM을 만들 필요가 없습니다. Colima를 연결하기 전에도 `joongi-hub workspace capacity --storage '{}'`로 [디스크 여유를 확인](18-local-workspaces.md#개인-pc에-남길-공간)할 수 있습니다.
 
@@ -34,6 +34,8 @@ mkdir -m 700 "$SHARE" &&
 ```
 
 k3s도 쓸 계획이면 **처음부터** `joongi-hub workspace colima create --share "$SHARE" --kubernetes`를 사용하세요. Compose와 k3s를 같은 VM에서 함께 쓸 수 있습니다. 기본값은 CPU 2개, 메모리 4 GiB, 디스크 30 GiB입니다. 필요하면 생성 시 `--cpus`, `--memory`, `--disk`로 조정하세요.
+
+[k3s 서버의 최소 사양](https://docs.k3s.io/installation/requirements)은 CPU 2개와 메모리 2 GB입니다. 여기에 작업에 필요한 자원까지 더해 VM 크기를 정하세요. CPU가 4개인 Mac에서 호스트에 여유가 있다면 `--cpus 3`으로 시험해 볼 수 있습니다. Mac 자체가 이미 바쁘다면 VM의 CPU를 늘려도 도움이 되지 않을 수 있습니다.
 
 Hub는 임의의 `jh-` 이름과 전용 홈을 만들고 [Docker·Kubernetes 기본 컨텍스트 전환](https://colima.run/docs/commands/)과 사용자 SSH 설정 갱신을 끕니다. 부팅 전에 Mac의 가용 메모리가 VM에 할당할 양과 보호 여유를 합한 값 이상인지 확인합니다. 디스크에는 보호 여유에 더해 2 GiB가 필요합니다. 기본 설정이라면 메모리 6 GiB와 디스크 12 GiB가 남아 있어야 합니다. 이 검사는 작업 실행에 필요한 공간까지 보장하지 않습니다.
 
@@ -143,7 +145,7 @@ Colima에서는 GPU 예약과 전용 빌더 캐시 정리를 지원하지 않습
 
 Compose와 k3s가 같은 예산을 씁니다. 아래 수치는 VM 크기와 별도로 적용합니다.
 
-- **CPU와 메모리**는 Mac과 VM에서 따로 측정합니다. CPU는 유휴 시간 비율을 밀리코어로 바꿉니다. Mac 메모리는 `vm_stat`의 free·inactive 페이지, VM은 `MemAvailable`을 MiB로 환산합니다. 공용 한도, Mac의 보호 여유를 뺀 가용량, VM의 가용량을 모두 만족해야 합니다.
+- **CPU와 메모리**는 Mac과 VM에서 따로 측정합니다. CPU는 유휴 시간 비율을 밀리코어로 바꿉니다. Mac에서 k3s를 연결한 경우 VM의 CPU를 두 번 읽는 사이에 1초를 둡니다. 짧은 부하가 측정값에 미치는 영향을 줄이기 위해서입니다. Docker만 연결한 경우에는 0.2초를 둡니다. Mac 메모리는 `vm_stat`의 free·inactive 페이지, VM은 `MemAvailable`을 MiB로 환산합니다. 공용 한도, Mac의 보호 여유를 뺀 가용량, VM의 가용량을 모두 만족해야 합니다.
 - **예약량**은 기존 작업에 우선 배정합니다. 자원 실측을 켰고 같은 실행에서 이미 사용 중인 메모리를 확인한 경우에만 VM에서 중복 차감을 줄입니다. 이 값으로 Mac의 여유나 공용 한도를 늘리지 않습니다.
 - **디스크**는 Mac의 Hub·VM 저장 위치와 VM 안의 루트·Docker·선택한 k3s 저장소를 확인합니다. 각 파일시스템에 보호 여유를 남겨야 합니다. 공간이 부족할 때 `colima_host`는 Mac, `colima_vm`은 VM에서 공간을 확보해야 한다는 뜻입니다. 가상 디스크 크기를 늘려도 Mac의 실제 빈 공간은 늘지 않습니다.
 - **측정 시작 시각**을 `sampled_at`에 유닉스 시간(초)으로 기록합니다. 측정값이 없거나 15초를 넘겼거나 같은 시각에 값이 다르면 새 작업을 시작하지 않습니다. 절전 복귀 뒤에는 최신 측정과 기존 작업 확인을 기다리세요.
@@ -153,6 +155,7 @@ Compose와 k3s가 같은 예산을 씁니다. 아래 수치는 VM 크기와 별�
 | 상태나 사유 | 조치 |
 |---|---|
 | `colima_not_configured`, `colima_share_changed` | 연결 여부와 VM의 실제 공유 목록을 확인하세요. 지정한 경로 하나만 같은 위치에 공유해야 합니다. |
+| `cpu_millicores_budget`, `colima_cpu_millicores_budget` | 웹의 대기 사유나 `hub_workspace_capacity`의 `active[].guidance`에서 요청량과 배정 가능한 양을 비교하세요. CPU 1개는 1,000m으로 표시합니다. VM 여유가 0m이면 VM 안의 부하부터 확인하세요. 호스트에서 앱을 종료하거나 보호 여유를 줄여도 VM 한도는 커지지 않습니다. |
 | `colima_host_reserve`, `colima_capacity_unknown` | Mac의 여유를 확보하거나 작업 관리자와 VM 연결을 복구하세요. 측정값이 갱신될 때까지 같은 작업 ID를 조회합니다. |
 | `colima_unavailable`, `colima_identity_changed` | 원래 프로필, 소켓과 공유 경로를 확인하세요. VM이 꺼졌다면 아래 절차로 같은 VM을 다시 켜세요. 새 VM에 기존 작업을 옮겨 실행하거나 정리하지 마세요. |
 | `colima_cluster_unavailable`, `kubeconfig_changed` | [클러스터 상태와 전용 계정 복구 절차](19-k3s.md#5-중단과-복구)를 확인합니다. |
@@ -182,10 +185,14 @@ Compose와 k3s가 같은 예산을 씁니다. 아래 수치는 VM 크기와 별�
 
 | 대상 | Compose | 단일 노드 k3s |
 |---|---|---|
-| Intel Mac | 실기기 미검증 | 실기기 미검증 |
+| [macOS 26 Intel 러너](https://github.com/joongi007/joongi-skills/actions/runs/53144697611/job/164570112408) | 통과 | 통과 |
 | Apple Silicon Mac | 실기기 미검증 | 실기기 미검증 |
 
-[단위 검사](../../tests/test_workspace_colima.py)는 가상 입력으로 자원 경계, 동시 요청, 취소와 재시작을 확인합니다. [통합 검사](../../.github/workflows/colima.yml)는 Ubuntu의 KVM과 Intel Mac 러너에서 각각 전용 VM을 사용하도록 구성했습니다. [실행 시나리오](../../tests/test_colima_live.py)에는 서로 다른 프로젝트의 포트와 데이터, k3s 권한·네트워크·할당량, 공용 예산, MCP와 웹의 승인·취소가 포함됩니다. 작업 중 연결 장애는 검사 코드에서 일시적으로 연결 확인을 실패시켜 재현합니다.
+Intel Mac에서는 GitHub의 4코어 러너에 VZ와 VirtioFS를 사용하는 3 vCPU·4 GiB VM을 만들어 검증했습니다. Colima 0.10.3, Lima 2.3.2, Docker CLI 29.10.2, Compose 5.8.1, kubectl 1.37.4와 k3s v1.37.4+k3s1을 사용했습니다. [Ubuntu KVM](https://github.com/joongi007/joongi-skills/actions/runs/53136135234/job/164543612787)에서도 같은 시나리오를 검증했습니다. 두 환경 모두 테스트 작업과 전용 VM 정리 후 잔여 자원이 0개였고 기본 Docker·Kubernetes·SSH 설정이 유지됐습니다.
+
+위 링크는 개발 중 각 환경에서 통과한 실행 기록입니다. 최종 검사 결과는 [PR 기록](https://github.com/joongi007/joongi-skills/pull/84/checks)에서 확인할 수 있습니다.
+
+[단위 검사](../../tests/test_workspace_colima.py)는 가상 입력으로 자원 경계, 동시 요청, 취소와 재시작을 확인합니다. [통합 검사](../../.github/workflows/colima.yml)는 Ubuntu의 KVM과 Intel Mac 러너에서 각각 전용 VM을 사용하도록 구성했습니다. [실행 시나리오](../../tests/test_colima_live.py)에는 서로 다른 프로젝트의 포트와 데이터, k3s 권한·네트워크·할당량, 공용 예산, MCP와 웹의 승인·취소가 포함됩니다. 작업 중에는 닫힌 로컬 소켓에 연결해 Docker 응답이 없는 상황을 재현합니다. 실행 중인 VM을 강제 종료하지 않습니다. 유휴 전용 VM은 실제로 중지하고 다음 작업이 들어오면 다시 켜는지 확인합니다.
 
 [통합 검사 스크립트](../../scripts/ci_colima.py)가 남긴 단계별 보고서에서 VM 부팅, 측정, 실행 방식별 결과, 재개, 기본 설정 보존과 정리를 따로 확인합니다. 러너 미배정, 가상화 불가, 선행 단계 실패로 건너뛴 검사는 미검증입니다. 러너를 강제 종료하면 정리나 진단 수집도 끝나지 않을 수 있습니다. 진단에는 단계와 수치, 오류 분류만 남기고 키·토큰·쿠키·개인 경로·기본 컨텍스트 이름·kubeconfig 원문은 공유하지 마세요.
 

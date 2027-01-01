@@ -11,10 +11,11 @@ import tempfile
 import threading
 import time
 import unittest
+from functools import partial
 from pathlib import Path
 from unittest.mock import patch
 
-from joongi_hub import colima_probe, compose_objects, kube_probe
+from joongi_hub import colima_probe, compose_objects, kube_probe, workspace
 from joongi_hub.errors import RpcError
 from joongi_hub.local_auth import local_token
 from joongi_hub.workspace import Workspace, entry, tick
@@ -69,6 +70,14 @@ def service(profile, *, backend=None, source=False, port="auto", data=False, cla
     }
 
 
+def measured(samples, *args, **kwargs):
+    """Observe real samples without an extra probe or a change to the admission input."""
+    sample = host_sample(*args, **kwargs)
+    if not sample.get("error"):
+        samples.append((sample.get("cpu_host_millicores"), sample.get("cpu_vm_millicores")))
+    return sample
+
+
 @unittest.skipUnless(
     os.getenv("GITHUB_ACTIONS") == "true"
     and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted"
@@ -76,6 +85,10 @@ def service(profile, *, backend=None, source=False, port="auto", data=False, cla
     "requires the disposable GitHub-hosted Colima profile",
 )
 class ColimaLive(test_workspace_live.DisposableWorkspace, test_hub.HttpHubFixture):
+    state_timeout = (
+        180 if sys.platform == "darwin" else test_workspace_live.DisposableWorkspace.state_timeout
+    )
+
     def setUp(self):
         from joongi_hub import workspace_colima
 
@@ -97,12 +110,17 @@ class ColimaLive(test_workspace_live.DisposableWorkspace, test_hub.HttpHubFixtur
         self.prepare_workspace(directory=self.share, private_directory=Path(private.name))
         workspace_colima.attach(self.ws, profile, self.share, kubernetes=True)
         self.ws.apply_policy(POLICY)
+        self.cpu_samples: list[tuple[int, int]] = []
+        self.rechecks: list[tuple[int, int]] = []
+        observe = patch.object(workspace, "host_sample", partial(measured, self.rechecks))
+        observe.start()
+        self.addCleanup(observe.stop)
         self.addCleanup(self.cleanup)
 
     def advance(self):
         with self.ws.db(write=False) as db:
             policy = self.ws.setting(db, "policy")
-        tick(self.ws, self.runtime, host_sample(self.ws.directory, policy))
+        tick(self.ws, self.runtime, measured(self.cpu_samples, self.ws.directory, policy))
 
     def cleanup(self):
         try:

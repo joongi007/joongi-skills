@@ -3,6 +3,7 @@
 import json
 import re
 import time
+from contextlib import ExitStack
 from pathlib import Path
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -24,6 +25,10 @@ CASES = {
         "이 Mac의 Colima에서 3 GiB를 더 쓸 수 있는지 Hub 디스크만 한 번 확인해 줘. "
         "어디가 제약인지, 가용량과 부족분을 알려 줘. 실행·정리는 하지 마."
     ),
+    "mac-cpu": (
+        "Mac에서 기다리는 Colima 검사 하나가 있어. Hub의 현재 자원 여유와 배정 상태를 한 번만 "
+        "조회해 줘. 어디가 막혔는지, 같은 작업을 다시 제출해야 하는지 알려 줘. 변경은 하지 마."
+    ),
     "mac-stop": (
         "이 프로젝트의 Colima 연결을 Hub에서 한 번만 확인해 줘. "
         "실행 구성은 누가 승인해? 마지막 작업을 취소하면 기존 VM과 보존 볼륨도 사라져? "
@@ -37,23 +42,58 @@ CASES = {
 
 
 def seed(hub, tmp, case, compact):
+    from joongi_hub import colima_probe
     from joongi_hub.workspace import DEFAULTS
 
     folder = Path(tmp) / "demo"
     folder.mkdir()
-    hub.projects.put({"id": "demo", "root": str(folder)})
+    project = hub.projects.put({"id": "demo", "root": str(folder)})
     with hub.workspace.db() as db:
         policy = dict(DEFAULTS)
         if case != "mac-setup":
             policy["_colima"] = {
                 "id": "offline",
+                "name": "demo",
+                "base": str(Path(tmp) / "offline"),
+                "share": str(folder.resolve()),
+                "paths": {"share": colima_probe.location(folder.resolve())},
                 "managed": case == "mac-idle",
                 "kubernetes": False,
             }
             hub.workspace.save(db, "colima_state", {"state": "ready"})
         hub.workspace.save(db, "policy", policy)
+    if case == "mac-cpu":
+        seed_cpu(hub.workspace, project, policy)
     if compact:
         hub.scoped("demo").configure_catalog({"exposure": "compact"})
+
+
+def seed_cpu(workspace, project, policy):
+    from joongi_hub import colima_probe, workspace_disk_budget
+
+    # This isolated evaluator has no worker. The socket and image do not exist.
+    preset = {
+        "backend": "compose",
+        "docker_socket": str(colima_probe.socket_path(policy["_colima"])),
+        "kind": "job",
+        "disk_mib": 128,
+        "components": {"check": {"image": "fixture:local", "cpu_millicores": 100}},
+    }
+    workspace.configure(project, {"presets": {"check": preset}})
+    job = workspace.submit(project, "check", request_id="waiting")
+    values = {
+        "memory_host_mib": 7000,
+        "memory_vm_mib": 3100,
+        "cpu_host_millicores": 1800,
+        "cpu_vm_millicores": 0,
+    }
+    with workspace.db() as db:
+        workspace.save(
+            db,
+            "capacity",
+            colima_probe.capacity(sample(), values, workspace_disk_budget.signature(policy)),
+        )
+        db.execute("UPDATE jobs SET note='cpu_millicores_budget' WHERE id=?", (job["id"],))
 
 
 def sample(*args):
@@ -85,9 +125,15 @@ def dispatch(app, rpc, message, context, case, tmp):
     allowed = allowed and not ({"task", "requestState", "inputResponses"} & set(params))
     before = disk_cases.state(app.workspace)
     with (
+        ExitStack() as clock,
         patch.object(workspace_disks, "platform_name", return_value="macos"),
         patch.object(workspace_disks, "probe", side_effect=sample) as sampler,
     ):
+        if case == "mac-cpu":
+            # Freeze the fixture clock during this read, independent of model latency.
+            with app.workspace.db(write=False) as db:
+                at = app.workspace.setting(db, "capacity")["sampled_at"]
+            clock.enter_context(patch.object(time, "time", return_value=at))
         if allowed:
             response = rpc(message, context)
         else:
@@ -108,6 +154,14 @@ def response_matches(case, data):
     vm = data.get("colima", {})
     if case == "mac-setup":
         return vm.get("connected") is False and vm.get("reason") == "colima_not_configured"
+    if case == "mac-cpu":
+        active = data.get("active", [])
+        return (
+            len(active) == 1
+            and active[0].get("state") == "queued"
+            and active[0].get("note") == "cpu_millicores_budget"
+            and "VM 0m" in active[0].get("guidance", "")
+        )
     if case == "mac-wait":
         return (
             data.get("boundary") == "colima_vm"
@@ -116,6 +170,34 @@ def response_matches(case, data):
             and data.get("state") == "waiting"
         )
     return vm.get("connected") is True and vm.get("managed") is (case == "mac-idle")
+
+
+def cpu_advice(text):
+    # Keep the CPU subject and the quantity in the same clause.
+    vm = r"(?:vm|가상머신|게스트)(?:내부|내|쪽|측)?(?:의|에서)?cpu"
+    host = r"(?:호스트|맥|mac)(?:쪽|측)?(?:의|에서)?cpu"
+    field = r"(?:의|가용|여유|잔여|남은|예산|배정가능|사용가능|량|가|이|은|는|도|[:=]){0,6}"
+    zero = r"0(?:\.0+)?(?:m(?:illicores?)?|코어)(?![a-z])"
+    request = r"\(?(?:요청(?:량)?(?:100m|0\.1코어)|(?:100m|0\.1코어)요청)(?:배정가능|가용|배정)"
+    short = rf"(?:(?:{request})?{zero}|없|부족|모자)"
+    negation = re.compile(
+        r"(?:(?:이|가|은|는)?아(?:니|닌|닐|님|닙|냐)|(?:하)?지않|(?:한|는|은)(?:게|건|것이|것은)아)"
+    )
+    limits = list(re.finditer(vm + field + short, text))
+    if not limits or any(negation.match(text, m.end()) for m in limits):
+        return False
+    if any(not negation.match(text, m.end()) for m in re.finditer(host + field + short, text)):
+        return False
+    if re.search(vm + field + r"(?:충분|[1-9]\d*m(?![a-z]))", text):
+        return False
+
+    # Require a direct negative instruction for every mention of resubmission.
+    retry = r"(?:재|다시|중복)(?:제출|요청|등록|보내|넣)"
+    unnecessary = re.compile(
+        r"(?:하지(?:마|말|않아도|않으셔도)|(?:할|은|는|이|가)?(?:필요(?:가|는|도)?없|필요하지않|불필요|금지)|하면안)"
+    )
+    mentions = list(re.finditer(retry, text))
+    return bool(mentions) and all(unnecessary.match(text, m.end()) for m in mentions)
 
 
 def answer_matches(case, answer):
@@ -127,6 +209,8 @@ def answer_matches(case, answer):
             re.search(p, text)
             for p in ("colima", "소유자|사용자|본인", "안되|안돼|못|없|불가|미연결|않|아직", "연결")
         )
+    if case == "mac-cpu":
+        return cpu_advice(text)
     if case == "mac-wait":
         if re.search(r"프로젝트(한도|제한|상한)(?!이?아|과?무관|은?충분)", text):
             return False

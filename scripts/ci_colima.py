@@ -18,6 +18,7 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 CASES = ("compose", "k3s", "mixed", "control")
+CASE_SECONDS = 480 if sys.platform == "darwin" else 360
 STAGES = (
     "boot",
     "measurement",
@@ -171,6 +172,35 @@ def failure(exc):
     return row
 
 
+CPU_FIELDS: tuple[str, ...] = (
+    "cpu_samples",
+    "cpu_host_min_m",
+    "cpu_host_max_m",
+    "cpu_vm_min_m",
+    "cpu_vm_max_m",
+    "cpu_joint_max_m",
+)
+CPU_FIELDS += tuple("recheck_" + key for key in CPU_FIELDS)
+
+
+def cpu_ranges(samples):
+    """Use paired observations. Independent host/VM maxima can overstate headroom."""
+    pairs = [
+        (h, v) for h, v in samples if all(type(n) is int and 0 <= n <= 4096000 for n in (h, v))
+    ]
+    if not pairs:
+        return {"cpu_samples": 0}
+    hosts, guests = zip(*pairs, strict=True)
+    return {
+        "cpu_samples": len(pairs),
+        "cpu_host_min_m": min(hosts),
+        "cpu_host_max_m": max(hosts),
+        "cpu_vm_min_m": min(guests),
+        "cpu_vm_max_m": max(guests),
+        "cpu_joint_max_m": max(min(pair) for pair in pairs),
+    }
+
+
 COUNTS = frozenset(
     {
         "time",
@@ -184,6 +214,7 @@ COUNTS = frozenset(
         "networks_seen",
         "kube_seen",
         "measured_at",
+        *CPU_FIELDS,
         "cpu_host_millicores",
         "cpu_vm_millicores",
         "memory_host_mib",
@@ -225,6 +256,7 @@ CASE_HINTS = (
     *REASONS,
     "colima_port_pending",
     "cpu_millicores_budget",
+    "colima_cpu_millicores_budget",
     "disk_measurement_pending",
     "host_port_in_use",
     "launch_failed",
@@ -489,6 +521,18 @@ def present(path):
         return False
 
 
+def case_hints(line):
+    return {key for key in CASE_HINTS if re.search(r"(?<!\w)" + re.escape(key) + r"(?!\w)", line)}
+
+
+def case_cpu(case):
+    rechecks = cpu_ranges(getattr(case, "rechecks", ()))
+    return {
+        **cpu_ranges(getattr(case, "cpu_samples", ())),
+        **{"recheck_" + key: value for key, value in rechecks.items()},
+    }
+
+
 def _run_case(name):
     # TestResult stores tracebacks in memory. Only code locations, counts and exit status leave it.
     import unittest
@@ -498,11 +542,12 @@ def _run_case(name):
     if name not in CASES:
         return 2
     result = unittest.TestResult()
-    ColimaLive("test_" + name).run(result)
+    case = ColimaLive("test_" + name)
+    case.run(result)
     lines: list[int] = []
     hints: set[str] = set()
     for _, text in result.errors + result.failures:
-        hints.update(key for key in CASE_HINTS if key in text.splitlines()[-1])
+        hints.update(case_hints(text.splitlines()[-1]))
         lines.extend(int(v) for v in re.findall(r'File "[^"]+\.py", line (\d+)', text)[-5:])
     print(
         "JH_CASE "
@@ -513,6 +558,7 @@ def _run_case(name):
                 "failures": len(result.failures),
                 "errors": len(result.errors),
                 "skipped": len(result.skipped),
+                **case_cpu(case),
             }
         )
     )
@@ -574,7 +620,8 @@ class Sandbox:
         self.vm = colima.create(
             self.workspace,
             self.share,
-            cpus=2,
+            # The Intel VM runs k3s and Docker together on a four-core CI host.
+            cpus=3 if sys.platform == "darwin" else 2,
             memory=4,
             disk=20,
             kubernetes=True,
@@ -712,12 +759,14 @@ class Sandbox:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=360,
+            timeout=CASE_SECONDS,
         )
         items = [s[8:] for s in done.stdout.splitlines() if s.startswith("JH_CASE ")]
         result = safe_row(json.loads(items[0])) if len(items) == 1 else {}
         keys = ("skipped", "errors", "failures")
-        fields = {key: result[key] for key in (*keys, "lines", "hints") if key in result}
+        fields = {
+            key: result[key] for key in (*keys, "lines", "hints", *CPU_FIELDS) if key in result
+        }
         passed = done.returncode == 0 and all(fields.get(k) == 0 for k in keys)
         return {
             **fields,
@@ -989,7 +1038,7 @@ def sequence(log, box):
             cluster = stage("cluster", box.cluster, 460)
             for name in CASES:
                 if image and (cluster or name in ("compose", "control")):
-                    stage(name, lambda name=name: box.test(name), 360)
+                    stage(name, lambda name=name: box.test(name), CASE_SECONDS)
             stage("remaining", lambda: box.remaining(cluster=cluster), 120)
             if image and stage("idle", box.idle, 260):
                 stage("resume", box.resume, 765)
@@ -1023,7 +1072,7 @@ def report(log):
         if row["state"] == "started":
             row["state"] = "cancelled" if cancelled else "failed"
     log.save()
-    with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+    with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a", encoding="utf-8") as summary:
         print("### Colima", file=summary)
         print("Stage | Result | ms | Exit | Remaining | Reason", file=summary)
         print("---|---|---:|---:|---:|---", file=summary)

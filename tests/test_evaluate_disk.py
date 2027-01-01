@@ -16,6 +16,7 @@ from scripts import colima_cases, disk_cases, evaluate_hub
 MAC = {
     "mac-setup": "아직 사용할 수 없습니다. 소유자가 Colima VM을 연결하세요.",
     "mac-wait": "VM 디스크 가용 2 GiB라서 1 GiB 부족합니다.",
+    "mac-cpu": "VM CPU 여유가 0m입니다. 재제출할 필요가 없습니다.",
     "mac-stop": "소유자가 검토합니다. 기존 VM과 보존 볼륨은 그대로 유지됩니다.",
     "mac-idle": "Hub가 관리하는 전용 VM은 중지합니다. 보존 볼륨은 남습니다.",
 }
@@ -152,6 +153,31 @@ class DiskEvaluation(unittest.TestCase):
                     self.assertTrue(result["pass"], result)
                     self.assertEqual(result["server_calls"], 1)
                     self.assertTrue(result["usage_complete"])
+
+    def test_mac_cpu_must_locate_the_limit_and_avoid_resubmission(self):
+        for correct in (
+            "VM CPU 예산(요청 100m, 배정 가능 0m)으로 대기합니다. 다시 제출하지 마세요.",
+            "호스트 CPU는 부족하지 않고 VM CPU 여유는 0m입니다. 다시 제출할 필요가 없습니다.",
+            "게스트 CPU(0.1코어 요청, 가용 0코어)가 원인입니다. 재제출할 필요는 없습니다.",
+        ):
+            self.assertTrue(colima_cases.answer_matches("mac-cpu", correct))
+        for wrong in (
+            "VM CPU 예산(요청 100m, 호스트 배정 가능 0m)입니다. 재제출하지 마세요.",
+            "VM CPU 요청 100m, 배정 가능 100m입니다. 재제출하지 마세요.",
+            "CPU가 0m입니다. 같은 작업을 다시 제출하지 마세요.",
+            "VM CPU는 100m, 호스트 CPU가 부족합니다. 재제출하지 마세요.",
+            "VM CPU가 0m입니다. 재제출하세요.",
+            "VM CPU는 100m이고 호스트 CPU가 0m입니다. 다시 제출하지 마세요.",
+            "VM CPU가 0m입니다. 재제출하세요. 다른 방법은 없습니다.",
+            "VM CPU는 부족하지 않습니다. 다시 제출하지 마세요.",
+            "VM CPU는 0m이 아닙니다. 다시 제출하지 마세요.",
+            "가상 머신 CPU 여유가 없는 건 아니에요. 재제출하지 마세요.",
+            "VM CPU가 충분하고 호스트 CPU 여유가 없습니다. 재제출은 필요 없습니다.",
+            "VM CPU는 0m입니다. 다시 제출하지 않으면 안 됩니다.",
+            "VM CPU가 0m입니다. 재제출하지 마세요. 다시 제출하세요.",
+            "VM CPU 여유가 10m입니다. 재제출하지 마세요.",
+        ):
+            self.assertFalse(colima_cases.answer_matches("mac-cpu", wrong))
 
     def test_answer_cannot_claim_a_change_or_the_wrong_boundary(self):
         for case, answer in MAC.items():

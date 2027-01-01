@@ -199,7 +199,7 @@ class Harness(unittest.TestCase):
             if item.exists():
                 item.rename(self.box.private / ("deleted-" + item.parent.name))
 
-    def test_both_platforms_use_two_cores_and_the_verified_private_profile(self):
+    def test_private_profile_sizes_match_the_disposable_runner(self):
         for system, platform in (("Linux", "linux"), ("macOS", "darwin")):
             with (
                 self.subTest(system=system),
@@ -210,7 +210,8 @@ class Harness(unittest.TestCase):
                 self.simulate_vm()
                 self.box.boot()
                 vm = self.box.vm
-                self.assertEqual((vm["cpus"], vm["memory"], vm["disk"]), (2, 4, 20))
+                self.assertEqual(vm["cpus"], 3 if system == "macOS" else 2)
+                self.assertEqual((vm["memory"], vm["disk"]), (4, 20))
                 self.assertTrue(vm["managed"] and vm["kubernetes"])
                 self.assertEqual(self.box.env["COLIMA_HOME"], vm["base"])
                 self.assertEqual(self.box.env["JOONGI_COLIMA_PROFILE"], vm["name"])
@@ -613,12 +614,51 @@ class Harness(unittest.TestCase):
         box.boot.assert_not_called()
         box.cleanup.assert_not_called()
 
+    def test_case_reports_use_simultaneous_host_and_guest_cpu_before_reservations(self):
+        self.assertEqual(ci.cpu_ranges([]), {"cpu_samples": 0})
+        sample = ci.cpu_ranges(
+            [(350, 42), (29, 338), (599, 190), (None, 51), (False, 30), (178, PRIVATE)]
+        )
+        self.assertEqual(
+            sample,
+            {
+                "cpu_samples": 3,
+                "cpu_host_min_m": 29,
+                "cpu_host_max_m": 599,
+                "cpu_vm_min_m": 42,
+                "cpu_vm_max_m": 338,
+                "cpu_joint_max_m": 190,
+            },
+        )
+        self.assertEqual(ci.safe_row(sample), sample)
+
+    def test_real_preflight_observer_preserves_the_result_and_distinguishes_cpu_waits(self):
+        case = test_colima_live.ColimaLive("test_compose")
+        case.cpu_samples, case.rechecks = [], []
+        ready = {"cpu_host_millicores": 3000, "cpu_vm_millicores": 500}
+        busy = {**ready, "cpu_vm_millicores": 0}
+        with patch.object(test_colima_live, "host_sample", side_effect=[ready, busy]) as real:
+            self.assertIs(test_colima_live.measured(case.cpu_samples, "fixture", {}), ready)
+            self.assertIs(
+                test_colima_live.measured(case.rechecks, "fixture", {}, memory_bindings={}), busy
+            )
+        self.assertEqual(real.call_count, 2)
+        real.assert_called_with("fixture", {}, memory_bindings={})
+        report = ci.safe_row(ci.case_cpu(case))
+        self.assertEqual(report["cpu_vm_min_m"], 500)
+        self.assertEqual(report["recheck_cpu_vm_min_m"], 0)
+        self.assertEqual(report["recheck_cpu_samples"], 1)
+        for name in ("cpu_millicores_budget", "colima_cpu_millicores_budget"):
+            self.assertEqual(ci.case_hints(f"Timed out: queued {name}"), {"Timed out", name})
+
     def test_case_does_not_trust_a_zero_exit_without_an_unambiguous_test_result(self):
         record = {
             "errors": 0,
             "skipped": 0,
             "failures": 0,
             "lines": [1, PRIVATE, False],
+            "cpu_samples": 3,
+            "cpu_host_min_m": PRIVATE,
             "hints": [PRIVATE, "colima_port_pending", "colima_port_pending"],
             "secret": PRIVATE,
         }
@@ -638,6 +678,8 @@ class Harness(unittest.TestCase):
         self.assertEqual(result["state"], "passed")
         self.assertEqual(result["lines"], [1])
         self.assertEqual(result["hints"], ["colima_port_pending"])
+        self.assertEqual(result["cpu_samples"], 3)
+        self.assertNotIn("cpu_host_min_m", result)
         self.assertNotIn(PRIVATE, json.dumps(result))
 
     def test_saved_report_and_workflow_output_strip_untrusted_strings(self):
@@ -660,7 +702,9 @@ class Harness(unittest.TestCase):
         data = json.loads(self.log.path.read_text())
         self.assertEqual(data["versions"], {r.name: r.version for r in RELEASES})
         self.assertEqual(data["boot"]["lines"], [77])
-        self.assertNotIn(PRIVATE, self.summary.read_text() + self.log.path.read_text())
+        self.assertNotIn(
+            PRIVATE, self.summary.read_text(encoding="utf-8") + self.log.path.read_text()
+        )
 
     def test_step_failures_and_installation_evidence_are_kept_separate(self):
         self.assertEqual(ci.sequence(self.log, self.fake()), 0)

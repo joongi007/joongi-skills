@@ -228,6 +228,10 @@ python3 scripts/evaluate_hub.py --compact --case setup-preview --case setup-regi
 
 [Colima의 Intel Mac 검사](https://github.com/abiosoft/colima/actions/runs/38473496670/job/115558293666)에서는 Docker와 k3s를 함께 시작하는 단계가 9분 53초 뒤 성공했습니다. Mac에서 k3s를 처음 설치할 때의 제한은 20분입니다. CI는 설치에 이미 쓴 시간과 정리 시간을 제외하고도 부팅과 초기 확인에 쓸 시간이 남았는지 검사합니다. 시간 초과 시에는 `markers`와 `progress`에 기록된 단계와 실제 종료 상태를 대조하세요.
 
+일회용 VM은 Ubuntu에서 2 vCPU, Intel Mac에서 3 vCPU를 사용합니다. 메모리 4 GiB와 가상 디스크 20 GiB는 두 환경에서 같습니다. 작업이 대기할 때 CPU뿐 아니라 [공용 한도와 예약량](../operations/21-colima.md#자원-확인-기준)도 확인하세요. Mac의 개별 시나리오는 최대 8분, Ubuntu는 6분으로 제한합니다. 전체 검사에는 60분을 배정하고 정리와 보고에 쓸 시간을 미리 남깁니다.
+
+시나리오를 진행하는 프로세스에서 `cpu_samples`는 작업을 배정할 때, `recheck_cpu_samples`는 실행 직전에 호스트와 VM의 CPU 여유를 함께 읽은 횟수입니다. 별도 프로세스로 시작한 작업 관리자의 측정값은 여기에 포함되지 않습니다. `cpu_host_min_m`·`cpu_host_max_m`, `cpu_vm_min_m`·`cpu_vm_max_m`의 단위는 밀리코어입니다. 두 곳의 최댓값을 서로 다른 시각에 관측했을 수 있습니다. 어느 한 시점에 두 곳 모두 얼마나 여유가 있었는지 보려면 매번 두 값 중 작은 값을 택한 뒤 그중 최댓값을 기록한 `cpu_joint_max_m`을 확인하세요. 이 수치는 보호 여유와 예약량을 빼기 전 값입니다. 실행 직전 값에는 `recheck_`가 붙습니다. 측정한 쌍이 없으면 횟수만 0으로 기록합니다.
+
 Ubuntu CI에서만 일회용 러너의 그룹에 `/dev/kvm` 읽기·쓰기를 허용합니다. [통합 검사 워크플로](../../.github/workflows/colima.yml)는 VM을 다시 켤 때 장치가 재생성돼도 권한이 유지되도록 `/run/udev/rules.d`에 임시 규칙을 둡니다. 사용자 PC에 이 규칙을 설치하지 않습니다.
 
 정리 결과에서는 `remaining`이 0인지 확인하세요. `containers_seen` 등은 확인하는 동안 관찰한 최대 개수입니다. [kubelet은 사용하지 않는 컨테이너를 1분 주기로 정리합니다](https://kubernetes.io/docs/concepts/architecture/garbage-collection/#container-image-garbage-collection). 테스트 네임스페이스에서 종료된 Pod 컨테이너만 남았으면 재확인 시간을 20초에서 85초로 늘립니다. 추가 삭제 명령은 보내지 않습니다. 끝까지 남은 자원이 있거나 정리 여부를 확인하지 못하면 실패입니다.

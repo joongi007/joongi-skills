@@ -24,6 +24,7 @@ from joongi_hub.service import Hub
 from joongi_hub.workspace import entry, tick
 from joongi_hub.workspace_runtime import Runtime
 from tests.fixtures.credential_store import test_store as fake_store
+from tests.fixtures.k3s import Cluster
 from tests.test_workspace import sample
 
 BACKEND = os.getenv("JOONGI_TEST_DISPOSABLE_BACKEND")
@@ -43,6 +44,9 @@ def command(conn, *values):
 
 class DisposableWorkspace(unittest.TestCase):
     """A fresh Hub, projects and credential store for each disposable runtime."""
+
+    cluster: Cluster
+    state_timeout = 100
 
     def prepare_workspace(self, *, directory=None, private_directory=None):
         tmp = tempfile.TemporaryDirectory(dir=directory)
@@ -84,7 +88,7 @@ class DisposableWorkspace(unittest.TestCase):
 
     def wait(self, job, wanted, project=None):
         project = project or self.svc
-        deadline = time.monotonic() + 100
+        deadline = time.monotonic() + self.state_timeout
         while time.monotonic() < deadline:
             self.advance()
             state = self.ws.status(project, job["id"])
@@ -122,8 +126,6 @@ class LiveWorkspace(DisposableWorkspace):
         self.ws.apply_policy({"infrastructure": True, "routing": True, "observability": True})
         self.backend: dict = {"backend": BACKEND}
         if BACKEND == "k3s":
-            from tests.fixtures.k3s import Cluster
-
             self.cluster = Cluster(self)
             self.addCleanup(self.cluster.close)
             self.backend = self.cluster.context("svc")
@@ -419,7 +421,7 @@ class LiveWorkspace(DisposableWorkspace):
                     cur.execute("INSERT INTO app.messages (payload) VALUES ('{}')")
                     cur.execute("SELECT set_config('test.tenant_id',%s,false)", (other,))
                     cur.execute("SELECT count(*) FROM app.messages")
-                    self.assertEqual(cur.fetchone()[0], 1)
+                    self.assertEqual(cur.fetchone(), (1,))
                     for query in (
                         "INSERT INTO app.messages (payload,tenant_id) VALUES ('{}',%s)",
                         "UPDATE app.messages SET tenant_id=%s",
@@ -431,9 +433,9 @@ class LiveWorkspace(DisposableWorkspace):
                 conn = pool.getconn()
                 with conn.cursor() as cur:
                     cur.execute("SELECT nullif(current_setting('test.tenant_id',true),'')")
-                    self.assertIsNone(cur.fetchone()[0])
+                    self.assertEqual(cur.fetchone(), (None,))
                     cur.execute("SELECT count(*) FROM app.messages WHERE tenant_id<>session_user")
-                    self.assertEqual(cur.fetchone()[0], 0)
+                    self.assertEqual(cur.fetchone(), (0,))
                 pool.putconn(conn)
             finally:
                 pool.closeall()

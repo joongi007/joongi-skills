@@ -104,6 +104,30 @@ class Measurements(unittest.TestCase):
             with self.assertRaises(probe.Unavailable):
                 probe.cpu_available(2, [200, 100], end)
 
+    def test_only_mac_k3s_spreads_cpu_samples_over_a_full_second(self):
+        for platform, k3s, interval in (
+            ("darwin", True, "1"),
+            ("darwin", False, "0.2"),
+            ("linux", True, "0.2"),
+            ("linux", False, "0.2"),
+        ):
+            vm = {**VM, "kubernetes": k3s, "base": "/b", "lima": "/l", "instance": "/i"}
+            with (
+                self.subTest(platform=platform, kubernetes=k3s),
+                patch.object(sys, "platform", platform),
+                patch.object(probe, "verify"),
+                patch.object(workspace_disks, "_local"),
+                patch.object(probe, "ssh", return_value="fixture") as ssh,
+                patch.object(probe, "_parse", return_value={"jobs": {}}),
+                patch.object(probe, "_cpu", side_effect=[(0, 0), (400, 80)]),
+                patch.object(probe, "host_memory", return_value=8000),
+            ):
+                result = probe.sample(vm, {}, resources=True, bindings={"job": (1, [CONTAINER])})
+                self.assertEqual(ssh.call_args.args[3:], ("resources", interval, CONTAINER))
+                self.assertEqual(result["cpu_host_millicores"], (os.cpu_count() or 0) * 200)
+                probe.sample(vm, {})
+                self.assertEqual(ssh.call_args.args[3], "disk")
+
     def test_guest_ram_disk_and_cgroup_are_bounded_and_do_not_mix_filesystems(self):
         payload = (
             f"{BOOT}\nroot 1111 4096 256 4096 300\ndocker 2222 4096 5000 9000 5100\n"
@@ -406,6 +430,47 @@ class BoundWorkspace(unittest.TestCase):
             self.queue()
         with patch.object(sys, "platform", "darwin"), self.assertRaises(RpcError):
             worker(self.ws, once=True)
+
+    def test_queue_explains_real_mac_cpu_shortage_without_borrowing_from_the_host(self):
+        job = self.queue()
+        with patch("time.time", return_value=job["created"] + 1) as clock:
+            for host, guest, hint in (
+                (4000, 0, "VM 내부 부하"),
+                (679, 1200, "호스트의 CPU 여유"),
+                (679, 0, "양쪽의 CPU 여유"),
+            ):
+                sample = snapshot(self.policy, cpus=guest)
+                sample.update(cpu_host_millicores=host, cpu_millicores=min(host, guest))
+                tick(self.ws, self.runtime, sample)
+                state = self.status(job)
+                self.assertEqual(state["note"], "cpu_millicores_budget")
+                self.assertIn(hint, state["guidance"])
+                self.assertIn("요청 100m", state["guidance"])
+                self.assertIn("다시 제출하지", state["guidance"])
+                self.assertNotIn(str(self.root), json.dumps(state))
+                self.assertFalse(self.runtime.started)
+                clock.return_value += 1
+            with self.ws.db() as db:
+                db.execute(
+                    "UPDATE jobs SET note='colima_cpu_millicores_budget' WHERE id=?", (job["id"],)
+                )
+            self.assertIn("양쪽의 CPU 여유", self.status(job)["guidance"])
+            clock.return_value += probe.MAX_AGE
+            self.assertNotIn("양쪽의 CPU 여유", self.status(job).get("guidance", ""))
+            tick(self.ws, self.runtime, snapshot(self.policy))
+            self.assertEqual(self.runtime.started, [job["id"]])
+
+    def test_cpu_guidance_distinguishes_policy_and_recovery(self):
+        cap: dict = {
+            "cpu_host_millicores": 3000,
+            "cpu_vm_millicores": 1900,
+            "available": {"cpu_millicores": 50},
+        }
+        self.assertIn("공용 CPU 한도", colima.cpu_guidance(self.policy, cap, 100))
+        cap["available"]["cpu_millicores"] = 100
+        self.assertIn("배정을 기다리세요", colima.cpu_guidance(self.policy, cap, 100))
+        cap["error"] = "worker_sample_stale"
+        self.assertNotIn("100m", colima.cpu_guidance(self.policy, cap, 100))
 
     def test_simultaneous_submissions_recovery_and_release(self):
         with ThreadPoolExecutor(max_workers=4) as pool:

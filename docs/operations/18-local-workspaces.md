@@ -3,7 +3,7 @@
 프로젝트에 등록한 개발 서비스와 일회성 테스트를 Hub의 같은 대기열에서 실행합니다.
 로컬 실행 관리를 설치하고 실행 구성을 등록한 뒤 사용할 수 있습니다. 작업 관리자 자동 시작은 기본적으로 꺼져 있습니다. Linux·WSL에서는 Docker Compose 또는 같은 컴퓨터에 준비한 단일 노드 k3s를 사용합니다.
 
-**macOS에서 실행하려면** 소유자가 먼저 [Colima VM을 연결](21-colima.md)해야 합니다. Intel과 Apple Silicon 모두 Compose·k3s 실행은 실기기 검증 전인 실험 단계입니다. 프로젝트는 지정한 공유 폴더 안에 두고, 이미지는 연결한 VM에 준비하세요. GPU 예약과 전용 빌더 캐시 정리는 사용할 수 없습니다. Colima의 Compose에서는 키 연결, 공유 DB 제공·접속과 제출 시 스크립트 전달도 지원하지 않습니다.
+**macOS에서 실행하려면** 소유자가 먼저 [Colima VM을 연결](21-colima.md)해야 합니다. [macOS 26 Intel 러너에서 검증한 실험 기능](21-colima.md#검증-범위)입니다. Apple Silicon에서는 아직 실행해 보지 못했습니다. 프로젝트는 지정한 공유 폴더 안에 두고, 이미지는 연결한 VM에 준비하세요. GPU 예약과 전용 빌더 캐시 정리는 사용할 수 없습니다. Colima의 Compose에서는 키 연결, 공유 DB 제공·접속과 제출 시 스크립트 전달도 지원하지 않습니다.
 
 작업 관리자를 시작하지 않고도 Linux·WSL·macOS·Windows에서 `hub_workspace_capacity`에 `{"storage":{}}`를 보내 디스크 여유를 조회할 수 있습니다. Windows에서 작업도 실행하려면 WSL의 Hub에 연결하세요. WSL 배포판과 Windows 호스트의 여유를 함께 확인하고 VHDX 한도를 적용하는 절차는 WSL에서만 동작합니다.
 Hub 웹을 켜 두지 않아도 됩니다.

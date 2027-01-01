@@ -36,11 +36,27 @@ async function colimaView(url, connected) {
         };
         work.capacity = {
           cpu_host_millicores: 3200,
-          cpu_vm_millicores: 1500,
+          cpu_vm_millicores: 0,
           memory_host_mib: 6144,
           memory_vm_mib: 2048,
-          available: { cpu_millicores: 1000, memory_mib: 1024, disk_mib: 3072 },
+          available: { cpu_millicores: 0, memory_mib: 1024, disk_mib: 3072 },
         };
+        work.active_counts = { queued: 1 };
+        work.jobs = [
+          {
+            id: 'mac-cpu',
+            created: Math.trunc(Date.now() / 1000),
+            name: 'check',
+            profile: 'web',
+            state: 'queued',
+            backend: 'compose',
+            kind: 'job',
+            note: 'cpu_millicores_budget',
+            allocation: { cpu_millicores: 100, memory_mib: 64, disk_mib: 128 },
+            guidance:
+              'VM의 CPU 여유가 부족합니다. VM 내부 부하를 확인하세요. CPU 요청 100m, 배정 가능 0m입니다. 예약 차감 전 호스트 3200m(보호분 1000m), VM 0m. 같은 작업을 다시 제출하지 마세요.',
+          },
+        ];
       } else {
         json.workspace_runs = {
           enabled: false,
@@ -57,8 +73,21 @@ async function colimaView(url, connected) {
     const live = tab.locator('#workspace-live');
     if (connected) {
       await live.getByText('Colima 전용 VM', { exact: true }).waitFor({ timeout: 6000 });
+      const count = live.getByRole('button', { name: '시작·대기 1개 · 대기 작업 보기' });
+      await count.waitFor({ timeout: 6000 });
+      assert.equal(await count.getAttribute('aria-controls'), 'run-mac-cpu');
+      assert.equal(await live.locator('#run-mac-cpu').count(), 1);
       const text = await live.innerText();
-      for (const n of ['6144', '2048', '1024', '보존 볼륨']) assert(text.includes(n), text);
+      for (const n of [
+        '6144',
+        '2048',
+        '1024',
+        '보존 볼륨',
+        'VM의 CPU 여유',
+        '배정 가능 0m',
+        '다시 제출하지',
+      ])
+        assert(text.includes(n), text);
     } else {
       await live.getByText('Colima 연결 방법', { exact: true }).click({ timeout: 6000 });
       assert((await live.innerText()).includes('workspace colima attach dev'));
@@ -76,6 +105,13 @@ async function colimaView(url, connected) {
             'colima-' + width + '-' + (connected ? 'ready' : 'setup') + '.png',
           ),
         });
+      if (connected && process.env.COLIMA_UI_AUDIT) {
+        const card = live.locator('#run-mac-cpu');
+        await card.screenshot({
+          path: join(process.env.COLIMA_UI_AUDIT, 'colima-' + width + '-waiting.png'),
+        });
+        await tab.evaluate(() => window.scrollTo(0, 0));
+      }
     }
     assert.deepEqual(errors, []);
   } finally {

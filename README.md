@@ -50,7 +50,7 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 
 **스킬만** 설치했다면 새 세션에서 스킬 이름을 지정하세요. Hub 연결은 필요 없습니다.
 
-**로컬 실행 관리**를 선택했다면 Linux·WSL에서 [프로젝트 등록과 첫 검사](docs/operations/20-workload-runs.md)부터 진행하세요. [macOS의 Colima 실행](docs/operations/21-colima.md)은 실험 단계입니다. Intel Mac과 Apple Silicon Mac 모두 Compose와 k3s의 실행·복구·정리를 아직 실기기에서 검증하지 않았습니다. 저장 공간 조회와 용량 추정에는 VM이 필요 없습니다.
+**로컬 실행 관리**를 선택했다면 Linux·WSL에서 [프로젝트 등록과 첫 검사](docs/operations/20-workload-runs.md)부터 진행하세요. [macOS의 Colima 실행](docs/operations/21-colima.md)은 실험 단계입니다. [macOS 26 Intel 러너](https://github.com/joongi007/joongi-skills/actions/runs/53144697611/job/164570112408)에서 Compose와 단일 노드 k3s의 실행·복구·정리를 확인했습니다. Apple Silicon은 아직 검증하지 못했습니다. 저장 공간 조회와 용량 추정에는 VM이 필요 없습니다.
 
 **MCP Hub**를 선택했다면 다음 순서로 확인하세요.
 

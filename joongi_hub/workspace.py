@@ -1406,6 +1406,15 @@ class Workspace:
             item["guidance"] = disk.WAIT[item["note"]]
         if item["note"] in workspace_colima.WAIT:
             item["guidance"] = workspace_colima.WAIT[item["note"]]
+        if (
+            row["state"] == "queued"
+            and item["note"] in ("cpu_millicores_budget", "colima_cpu_millicores_budget")
+            and policy.get("_colima")
+        ):
+            needs = item["schedule"].get("adaptive_allocation", item["allocation"])
+            item["guidance"] = workspace_colima.cpu_guidance(
+                policy, context.get("capacity"), needs["cpu_millicores"]
+            )
         if item["note"] in (
             "disk_limit_exceeded",
             "disk_quota_unverified",
