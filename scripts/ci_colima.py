@@ -174,6 +174,12 @@ COUNTS = frozenset(
         "ms",
         "remaining",
         "docker_remaining",
+        "containers_seen",
+        "kube_exited_seen",
+        "running_seen",
+        "volumes_seen",
+        "networks_seen",
+        "kube_seen",
         "measured_at",
         "cpu_host_millicores",
         "cpu_vm_millicores",
@@ -240,6 +246,79 @@ def boot_progress(vm):
     return [key for key in BOOT_CHECKS if key in values]
 
 
+# Host-agent logs include paths and command lines. Only fixed driver error codes can leave CI.
+DRIVER_ERRORS = {
+    "qemu": ("qemu[stderr]",),
+    "drive": ("-drive ", "invalid drive", "could not open", "failed to open"),
+    "locked": ("write lock", "failed to lock", "locked", "another process", "permission conflict"),
+    "backing": ("backing file", "backing image"),
+    "qcow": ("qcow",),
+    "runtime_disk": ("datadisk", "attach disk"),
+    "iso": ("cidata", "cdrom", "cd-rom"),
+    "firmware": ("firmware", "ovmf", "pflash"),
+    "image_format": ("image format", "format=", "raw format", "corrupt", "header"),
+    "readonly": ("read-only", "readonly"),
+    "absent": ("no such file", "not found", "does not exist", "missing"),
+    "permissions": ("permission denied", "operation not permitted", "access denied"),
+    "busy": ("busy", "resource temporarily unavailable", "already in use"),
+    "memory": ("allocate memory", "cannot allocate", "out of memory", "ram size"),
+    "space": ("no space left", "quota exceeded"),
+    "io": ("input/output error", "i/o error"),
+    "kvm": ("kvm", "accel"),
+    "kvm_open": ("could not access kvm", "failed to initialize kvm", "/dev/kvm"),
+    "kvm_run": ("kvm_run", "kvm run", "kvm: entry failed", "kvm internal error"),
+    "kvm_irq": ("irq", "msi route", "apic"),
+    "kvm_msr": ("msr", "kvm_set", "kvm_get"),
+    "kvm_cpu": ("vcpu", "cpuid", "cpu model"),
+    "kvm_ioctl": ("ioctl", "kvm_create", "kvm_enable"),
+    "kvm_unavailable": ("kvm acceleration not available",),
+    "protection": ("seccomp", "apparmor", "sandbox"),
+    "pidfile": ("pidfile", "pid file"),
+    "serial": ("serial", "chardev"),
+    "path": ("filesystem", "directory", "cannot access"),
+    "execution": ("failed to execute", "execve"),
+    "qmp": ("qmp", "monitor socket"),
+    "unresponsive": ("timed out", "timeout"),
+    "fatal_driver": ("exit status", "fatal error", "internal error"),
+    "port": ("port forwarding", "host forwarding", "hostfwd", "bind", "address already"),
+    "network": ("netdev", "network", "net backend", "mac address"),
+    "socket": ("socket", "broken pipe", "connection refused"),
+    "display": ("display", "gtk initialization"),
+    "share": ("fsdev", "virtfs", "virtio-9p", "virtiofs", "mount tag"),
+    "invalid": ("invalid", "parameter", "unrecognized", "not supported"),
+    "conflict": ("duplicate", "already exists", "conflict", "already defined"),
+    "signal": ("signal ", "terminated", "killed"),
+    "fatal": ("fatal", "abort", "panic:"),
+}
+
+
+def driver_errors(instance):
+    path = instance / "ha.stderr.log"
+    if not path.is_file() or path.is_symlink() or path.resolve() != path:
+        return []
+    try:
+        with path.open("rb") as log:
+            log.seek(max(0, os.fstat(log.fileno()).st_size - 131072))
+            lines = log.read(131072).decode("utf-8", "replace").splitlines()
+    except OSError:
+        return []
+    codes: set[str] = set()
+    for line in lines:
+        try:
+            event = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        message = str(event.get("msg", "")).lower()
+        if "qemu[stderr]" in message or event.get("level") in ("error", "fatal", "panic"):
+            message += " " + str(event.get("error", "")).lower()
+            codes.update(
+                k for k, words in DRIVER_ERRORS.items() if any(w in message for w in words)
+            )
+    return sorted(codes)
+
+
 def safe_row(data):
     """No free-form strings from an exception, subprocess, test case or stored report."""
     row: dict[str, Any] = {}
@@ -255,6 +334,8 @@ def safe_row(data):
         from joongi_hub.workspace_colima import BOOT_MARKERS
 
         row["markers"] = [marker for marker in BOOT_MARKERS if marker in data["markers"]]
+    if isinstance(data.get("driver"), list):
+        row["driver"] = [key for key in DRIVER_ERRORS if key in data["driver"]]
     if isinstance(data.get("progress"), list):
         row["progress"] = [key for key in BOOT_CHECKS if key in data["progress"]]
     for key in COUNTS & data.keys():
@@ -611,18 +692,53 @@ class Sandbox:
     def remaining(self, *, cluster=True):
         from tests.fixtures.k3s import CLUSTER_RESOURCES, FIXTURE
 
-        rows = self.docker("ps", "-aq", "--filter", "label=io.joongi.workspace")
-        networks = self.docker("network", "ls", "-q", "--filter", "label=io.joongi.workspace")
-        volumes = self.docker("volume", "ls", "-q", "--filter", "label=io.joongi.workspace")
-        count = sum(len(value.splitlines()) for value in (rows, networks, volumes))
-        if not cluster:
-            return {"docker_remaining": count, "state": "failed"}
-        # A PV, cluster role or admission rule can survive a namespace deletion.
-        result = self.cmd(
-            "kubectl", "get", ",".join(CLUSTER_RESOURCES.values()), "-l", FIXTURE, "-o", "name"
-        )
-        count += len(result.splitlines())
-        return {"remaining": count, "state": "failed" if count else "passed"}
+        # Deletion can still be propagating. Observe only. Never issue a second delete.
+        started = time.monotonic()
+        watch: dict[str, int] = {}
+        for attempt in range(1, 13):
+            selector = ("--filter", "label=io.joongi.workspace")
+            rows = self.docker(
+                "ps",
+                "-a",
+                *selector,
+                "--format",
+                '{{.State}}|{{.Label "io.kubernetes.pod.uid"}}|'
+                '{{.Label "io.kubernetes.pod.namespace"}}|{{.Label "com.docker.compose.project"}}',
+            ).splitlines()
+            counts = {
+                "containers_seen": len(rows),
+                "networks_seen": len(self.docker("network", "ls", "-q", *selector).splitlines()),
+                "volumes_seen": len(self.docker("volume", "ls", "-q", *selector).splitlines()),
+            }
+            if not cluster:
+                return {"docker_remaining": sum(counts.values()), "state": "failed"}
+            result = self.cmd(
+                "kubectl", "get", ",".join(CLUSTER_RESOURCES.values()), "-l", FIXTURE, "-o", "name"
+            )
+            counts["kube_seen"] = len(result.splitlines())
+            for key, value in counts.items():
+                watch[key] = max(watch.get(key, 0), value)
+            count = sum(counts.values())
+            # kubelet reaps unused containers once a minute. Only extend the observation
+            # window for stopped fixture Pods. Labels never authorize deletion or a pass.
+            exited = sum(
+                re.fullmatch(r"exited\|[a-f0-9-]{36}\|joongi-(?:one|two)-[a-f0-9]{16}\|", row)
+                is not None
+                for row in rows
+            )
+            watch["kube_exited_seen"] = max(watch.get("kube_exited_seen", 0), exited)
+            watch["running_seen"] = max(
+                watch.get("running_seen", 0), sum(row.startswith("running|") for row in rows)
+            )
+            left = started + (85 if count == exited else 20) - time.monotonic()
+            if not count or left <= 0 or attempt == 12:
+                return {
+                    **watch,
+                    "remaining": count,
+                    "attempts": attempt,
+                    "state": "failed" if count else "passed",
+                }
+            time.sleep(min(2 ** (attempt - 1), 12, left))
 
     def idle(self):
         from joongi_hub.profiles import Projects
@@ -764,6 +880,11 @@ class Sandbox:
                 return refused
         targets = (instance, colima_probe.socket_path(vm), profile / "colima.yaml")
         outcome: dict[str, Any] = {}
+        driver = driver_errors(instance)
+        if driver and sys.platform == "linux" and not os.access("/dev/kvm", os.R_OK | os.W_OK):
+            driver.append("kvm_unavailable")
+        if driver:
+            outcome["driver"] = driver
         if not self.vm and present(instance / "ha.pid"):
             outcome["progress"] = boot_progress(vm)
         if any(present(p) for p in (*targets, disk)):

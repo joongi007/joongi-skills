@@ -236,6 +236,23 @@ class Harness(unittest.TestCase):
         unknown = ci.LifecycleError({"state": PRIVATE}, {"note": PRIVATE})
         self.assertNotIn(PRIVATE, json.dumps(ci.safe_row(ci.failure(unknown))))
 
+    def test_driver_log_retains_only_categories_and_skips_command_lines(self):
+        log = self.root / "ha.stderr.log"
+        events = [
+            {"msg": "qCmd.Args: -drive private.datadisk,netdev=private " + PRIVATE},
+            {"msg": "qemu[stderr]: Failed to get write lock on " + PRIVATE},
+            {"msg": "qemu[stderr]: Could not access KVM kernel module: Permission denied"},
+            {"msg": PRIVATE, "level": "error", "error": "Cannot allocate memory"},
+        ]
+        log.write_text(PRIVATE + "\n" + "\n".join(json.dumps(row) for row in events))
+        self.assertEqual(
+            ci.driver_errors(self.root),
+            ["kvm", "kvm_open", "locked", "memory", "permissions", "qemu"],
+        )
+        self.assertEqual(ci.safe_row({"driver": [PRIVATE, "locked"]}), {"driver": ["locked"]})
+        log.unlink()
+        self.assertEqual(ci.driver_errors(self.root), [])
+
     def test_disposable_boot_probe_preserves_only_known_checkpoints(self):
         raw = f"guest_ready\n{PRIVATE}\ndocker_ready"
         with patch.object(colima_probe, "ssh", side_effect=[raw, OSError(PRIVATE)]):
@@ -461,13 +478,55 @@ class Harness(unittest.TestCase):
             patch.object(self.box, "docker", side_effect=["one\ntwo", "net", "vol", "", "", ""]),
             patch.object(self.box, "cmd", return_value="persistentvolume/vol-joongi-a") as kube,
         ):
-            self.assertEqual(self.box.remaining(), {"remaining": 5, "state": "failed"})
+            with patch.object(ci.time, "monotonic", side_effect=[0, 25]):
+                remaining = self.box.remaining()
+            self.assertEqual(remaining["remaining"], 5)
+            self.assertEqual(remaining["state"], "failed")
+            self.assertEqual(remaining["containers_seen"], 2)
+            self.assertEqual(remaining["kube_seen"], 1)
             self.assertEqual(
                 self.box.remaining(cluster=False), {"docker_remaining": 0, "state": "failed"}
             )
             kube.assert_called_once()
             self.assertIn("persistentvolumes", kube.call_args.args[2])
             self.assertIn("hub.joongi.io/ci-fixture", kube.call_args.args)
+
+    def test_finalizer_waits_for_released_resources_but_never_deletes_them(self):
+        with (
+            patch.object(self.box, "docker", return_value="") as docker,
+            patch.object(self.box, "cmd", side_effect=["pv/example", ""]) as kube,
+            patch.object(ci.time, "sleep") as pause,
+        ):
+            row = self.box.remaining()
+            self.assertEqual((row["state"], row["remaining"], row["attempts"]), ("passed", 0, 2))
+            self.assertEqual(row["kube_seen"], 1)
+            pause.assert_called_once_with(1)
+            self.assertTrue(
+                all(item.args[:2] == ("kubectl", "get") for item in kube.call_args_list)
+            )
+            self.assertTrue(all(item.args[1] in ("ls", "-a") for item in docker.call_args_list))
+
+    def test_only_exited_fixture_pods_receive_a_bounded_kubelet_gc_window(self):
+        labels = "|d854a70c-a857-4ddf-9275-cba6cb161cc2|joongi-two-0123456789abcdef|"
+        for evidence, when, expected in (
+            ("exited" + labels, 45, "passed"),
+            ("exited" + labels, 90, "failed"),
+            ("running" + labels, 21, "failed"),
+            ("exited" + labels + "jh-other", 21, "failed"),
+            ("exited|unknown||", 21, "failed"),
+        ):
+            with (
+                self.subTest(evidence=evidence, when=when),
+                patch.object(self.box, "docker", side_effect=[evidence, "", "", "", "", ""]),
+                patch.object(self.box, "cmd", return_value=""),
+                patch.object(ci.time, "monotonic", side_effect=[0, when, when + 1]),
+                patch.object(ci.time, "sleep"),
+            ):
+                row = self.box.remaining()
+                self.assertEqual(row["state"], expected)
+                self.assertEqual(row["remaining"], int(expected == "failed"))
+                self.assertEqual(row["running_seen"], int(evidence.startswith("running")))
+                self.assertNotIn("d854a70c", json.dumps(row))
 
     def test_independent_failures_still_collect_diagnostics_and_cleanup(self):
         box = self.fake()
