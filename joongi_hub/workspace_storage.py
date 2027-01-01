@@ -4,8 +4,14 @@ import json
 import time
 from typing import Any
 
+from joongi_hub import (
+    colima_probe,
+    workspace_colima,
+    workspace_disk_watch,
+    workspace_disks,
+    workspace_footprint,
+)
 from joongi_hub import workspace_disk_budget as disk
-from joongi_hub import workspace_disk_watch, workspace_disks, workspace_footprint
 from joongi_hub.profiles import Projects
 from joongi_hub.workspace import (
     DEFAULTS,
@@ -274,6 +280,9 @@ def measure(workspace, project, args):
             project_free = project_disk_available(
                 project["root"], active, totals, policy["disk_reserve"], measured=True
             )
+    except colima_probe.Unavailable as exc:
+        probe = None
+        issue = exc.reason
     except workspace_disks.WindowsCapacityError:
         probe = None
         issue = "windows_capacity_unknown"
@@ -324,6 +333,8 @@ def measure(workspace, project, args):
             )
     if issue:
         report["measurement_error"] = issue
+        if issue in workspace_colima.WAIT:
+            report["next"] = workspace_colima.WAIT[issue]
         if issue == "clock_skew":
             report["next"] += (
                 " 최근 기록보다 시스템 시각이 이릅니다. 시각이 맞으면 다시 측정하세요."
@@ -431,9 +442,15 @@ def brief_report(report):
         if name == "workspace_state" and not value["limit_mib"]:
             continue
         if name == "devices":
-            if "wsl" not in report:
+            if "wsl" not in report and not any("colima_host" in d["roles"] for d in value):
                 continue
             view["device_note"] = "devices.free_mib는 보호 여유와 예약량을 빼기 전의 값입니다."
+            if report.get("boundary") in ("colima_vm", "colima_host"):
+                place = "Colima VM" if report["boundary"] == "colima_vm" else "호스트"
+                view["device_note"] = (
+                    f"가장 빠듯한 곳은 {place} 디스크입니다. "
+                    f"보호 여유와 예약량을 빼면 {report['available_mib']} MiB를 쓸 수 있습니다."
+                )
         if name in ("resume_margin_mib", "quota_required") and not value:
             continue
         view[name] = value

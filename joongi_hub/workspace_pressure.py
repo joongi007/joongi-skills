@@ -45,13 +45,15 @@ def _reflected(sample, reservations, active):
         or len(active) != len(reservations)
     ):
         return 0
-    linux = sample.get("memory_linux_mib", sample["memory_mib"])
+    linux = sample.get("memory_vm_mib", sample.get("memory_linux_mib", sample["memory_mib"]))
     windows = sample.get("memory_windows_mib")
+    vm = "memory_vm_mib" in sample
     if (
         type(linux) is not int
         or linux != proof.get("linux_mib")
         or windows != proof.get("windows_mib")
-        or proof.get("scope") != ("wsl" if windows is not None else "linux")
+        or proof.get("scope") != ("colima" if vm else "wsl" if windows is not None else "linux")
+        or (vm and (not sample.get("_disks", {}).get("colima") or windows is not None))
         or ("memory_linux_mib" in sample) != (windows is not None)
         or (
             windows is not None
@@ -89,6 +91,28 @@ def headroom(policy, sample, reservations, key, active=()):
         return workspace_disk_budget.room(policy, sample, reserved)
     budget = policy[key] - reserved
     physical = available - policy[RESERVES[key]] - reserved
+    if policy.get("_colima"):
+        # Host reserves protect desktop apps. VM usage is independent of the host's free pages.
+        host, guest = (
+            ("memory_host_mib", "memory_vm_mib")
+            if key == "memory_mib"
+            else ("cpu_host_millicores", "cpu_vm_millicores")
+        )
+        if host not in sample or guest not in sample:
+            return None
+        reflected = (
+            _reflected(sample, reservations, active)
+            if key == "memory_mib" and policy.get("observability") and active
+            else 0
+        )
+        return max(
+            0,
+            min(
+                budget,
+                sample[host] - policy[RESERVES[key]] - reserved,
+                sample[guest] - reserved + reflected,
+            ),
+        )
     if key == "memory_mib" and policy.get("observability") and active:
         reflected = _reflected(sample, reservations, active)
         if reflected:

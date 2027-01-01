@@ -2,6 +2,11 @@ name: Publish installer and guide
 
 on:
   workflow_dispatch:
+    inputs:
+      verify_colima:
+        description: Verify a Colima release candidate on KVM and Intel Mac
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -14,10 +19,15 @@ concurrency:
 
 jobs:
   checks:
-    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_PAGES == 'true'
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/check.yml
+    with:
+      verify_colima: ${{ github.event_name == 'workflow_dispatch' && inputs.verify_colima }}
 
   release:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || vars.ENABLE_PAGES == 'true')
     needs: checks
     runs-on: ubuntu-latest
     permissions:
@@ -33,6 +43,10 @@ jobs:
           python-version: '3.14'
       - name: Build reviewed release without third-party build dependencies
         run: python -I scripts/build_release.py --out _release --base-url https://joongi007.github.io/joongi-skills
+      - name: Require the checked revision to still be main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
       - name: Attest reviewed release subjects
         id: attestation
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -99,6 +113,7 @@ jobs:
     needs: build
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
@@ -107,6 +122,10 @@ jobs:
     outputs:
       page_url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Reject superseded deployments
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
       - name: Deploy Pages
         id: deployment
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

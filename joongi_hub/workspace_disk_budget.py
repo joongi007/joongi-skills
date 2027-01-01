@@ -18,6 +18,12 @@ OPTIONS = {
 }
 MAX_AGE = 45
 RETRYABLE = {
+    "colima_capacity_unknown",
+    "colima_cpu_millicores_budget",
+    "colima_memory_mib_budget",
+    "colima_identity_changed",
+    "colima_unavailable",
+    "colima_cluster_unavailable",
     "disk_measurement_pending",
     "disk_pressure",
     "disk_mib_budget",
@@ -43,6 +49,8 @@ WAIT = {
 def signature(policy):
     keys = (*OPTIONS, "disk_mib", "disk_reserve", "storage_paths", "windows_drives")
     data = {k: policy.get(k, OPTIONS.get(k)) for k in keys}
+    if vm := policy.get("_colima"):
+        data["colima"] = vm["id"]
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
@@ -80,9 +88,18 @@ def fresh(probe):
 
 
 def limiting_device(probe, boundary):
+    if probe.get("colima") and boundary in {"colima_host", "colima_vm"}:
+        return min(
+            (d for d in probe["devices"] if _guest(d) == (boundary == "colima_vm")),
+            key=lambda d: d["free_mib"],
+        )
     if boundary in ("wsl_used", "wsl_vhd_length"):
         return next(d for d in probe["devices"] if "wsl_root" in d["roles"])
     return min(probe["devices"], key=lambda d: d["free_mib"])
+
+
+def _guest(device):
+    return any(role in {"colima_root", "colima_k3s", "colima_docker"} for role in device["roles"])
 
 
 def physical(policy, probe):
@@ -92,6 +109,27 @@ def physical(policy, probe):
     disks = probe["devices"]
     if any(type(d.get("free_mib")) is not int or d["free_mib"] < 0 for d in disks):
         return None, "disk_measurement_pending"
+    if vm := policy.get("_colima"):
+        required = {"hub", "colima_host", "colima_root", "colima_docker"}
+        if vm["kubernetes"]:
+            required.add("colima_k3s")
+        if (
+            probe.get("colima") != vm["id"]
+            or time.time() - probe["sampled_at"] > 15
+            or not required <= {role for d in disks for role in d["roles"]}
+            or not all(
+                "colima_host" not in d["roles"] and "hub" not in d["roles"]
+                for d in disks
+                if _guest(d)
+            )
+        ):
+            return None, "colima_capacity_unknown"
+        return min(
+            (d["free_mib"] - policy["disk_reserve"], "colima_vm" if _guest(d) else "colima_host")
+            for d in disks
+        )
+    if probe.get("colima"):
+        return None, "disk_location_changed"
     tightest = limiting_device(probe, "filesystem")
     boundary = (
         "windows" if set(tightest["roles"]).intersection({"windows", "wsl_host"}) else "filesystem"
@@ -117,6 +155,8 @@ def physical(policy, probe):
 def observation(policy, probe, remaining):
     # Only admission-equivalent results can share evidence. Do not persist device serials.
     value = [signature(policy), devices(probe), remaining]
+    if probe.get("colima"):
+        value.append(sorted([d["id"], d["free_mib"]] for d in probe["devices"]))
     return hashlib.sha256(json.dumps(value).encode()).hexdigest()
 
 
@@ -153,6 +193,9 @@ def refresh(db, policy, sample):
     remaining, reason = physical(policy, data)
     if remaining is None:
         return {**sample, "error": reason}
+    if data.get("colima") and data["sampled_at"] == workspace_queue.read(db, "pressure_checked_at"):
+        if not equivalent(db, policy, data):
+            return {**sample, "error": "disk_measurement_pending"}
     margin = policy.get("disk_resume_mib", 0)
     held = workspace_queue.read(db, "disk_pressure", False)
     if data["sampled_at"] > workspace_queue.read(db, "pressure_checked_at", -1):

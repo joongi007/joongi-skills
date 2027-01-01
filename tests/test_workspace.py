@@ -939,11 +939,14 @@ class WorkspaceTests(unittest.TestCase):
         config["policy"] = {"gpu_slots": 1}
         self.workspace.configure(self.a, config)
         job = self.workspace.submit(self.a, "test", "validate full render")
-        self.run_tick()
-        self.assertEqual(self.status(job)["note"], "gpu_capacity_unknown")
-        self.workspace.apply_policy({"gpu_slots": 1, "pause_new": True})
-        self.run_tick(gpu=0)
-        self.assertEqual(self.status(job)["note"], "paused_by_owner")
+        # Isolate admission policy from wall-clock adjustments during the sample.
+        with patch("time.time", return_value=job["created"] + 1) as clock:
+            self.run_tick()
+            self.assertEqual(self.status(job)["note"], "gpu_capacity_unknown")
+            self.workspace.apply_policy({"gpu_slots": 1, "pause_new": True})
+            clock.return_value += 1
+            self.run_tick(gpu=0)
+            self.assertEqual(self.status(job)["note"], "paused_by_owner")
         self.assertEqual(self.runtime.started, [])
 
     def test_external_fixed_port_conflict_is_actionable_and_releases_capacity(self):

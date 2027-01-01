@@ -11,11 +11,11 @@ GitHub Pages는 정적 안내 페이지, HTML 문서, 설치 스크립트, 소�
 
 1. 저장소를 GitHub에 올린다.
 2. Settings → Pages → Build and deployment에서 GitHub Actions를 선택한다.
-3. Actions에서 `Publish installer and guide` 워크플로를 수동 실행한다.
+3. Actions에서 `main`의 `Publish installer and guide` 워크플로를 수동 실행한다. Colima 출시 후보를 검증할 때만 `verify_colima`를 선택한다. [통합 검사](../operations/21-colima.md#검증-범위)를 통과하면 배포까지 이어진다.
 4. Actions가 표시하는 실제 Pages 주소에서 안내 페이지와 `install.sh`를 확인한다.
 
 이후 `main` push마다 배포하려면 Settings → Secrets and variables → Actions → Variables에
-`ENABLE_PAGES`를 `true`로 추가한다. 설정 전에는 자동 Pages 작업을 건너뛰고 일반 Check만 실행한다.
+`ENABLE_PAGES`를 `true`로 추가한다. 설정 전에도 Pages 워크플로가 공통 검사를 실행하고, 자동 서명과 배포는 건너뛴다.
 비공개 저장소는 계정의 Pages 사용 가능 여부도 확인한다.
 
 워크플로는 재사용하는 Check 워크플로의 비밀 값 검사·Python·Windows 설치·문서·SDK·브라우저·

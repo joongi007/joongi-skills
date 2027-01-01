@@ -94,6 +94,7 @@ def descriptor(project):
 def current(db, workspace, project):
     if not project:
         policy = workspace.setting(db, "policy", DEFAULTS)
+        policy.pop("_colima", None)
         return {"policy": {**DEFAULTS, "quick_slot": False, **policy}}
     rows = db.execute(
         "SELECT name, config FROM presets WHERE profile=? AND root=? ORDER BY name",
@@ -102,6 +103,7 @@ def current(db, workspace, project):
     presets = {}
     for row in rows:
         config = json.loads(row["config"])
+        config.pop("_colima_id", None)
         config.pop("kubeconfig_hash", None)
         config.pop("namespace_owner", None)
         config.pop("project_registration", None)
@@ -147,8 +149,9 @@ def state(workspace, db, project):
             checkouts[name] = worktrees.identity(root)
         except (OSError, ValueError, RuntimeError, RpcError):
             checkouts[name] = None
+    vm = workspace.setting(db, "policy", {}).get("_colima")
     revision = hashlib.sha256(
-        json.dumps([scope, config, identities, checkouts], sort_keys=True).encode()
+        json.dumps([scope, config, identities, checkouts, vm and vm["id"]], sort_keys=True).encode()
     ).hexdigest()
     proposal = workspace.setting(db, key)
     if proposal and proposal["scope"] != scope:
@@ -344,6 +347,7 @@ def request(workspace, project, args, *, actor=None):
                 if k not in {"storage_paths", "windows_drives", "maintenance"}
             },
             "capacity": status.get("capacity"),
+            **({"colima": status["colima"]} if "colima" in status else {}),
             "input_cleanup_pending": status.get("input_cleanup_pending", False),
             "presets": presets,
             **{k: status[k] for k in ("checkout_changed", "guidance") if k in status},

@@ -226,6 +226,39 @@ def _helper_environment():
     return {k: v for k, v in os.environ.items() if k.upper() in SAFE_ENV}
 
 
+def require_docker_limits(engine):
+    """Retry a stalled read once. An invalid response always blocks execution."""
+    for attempt in range(2):
+        try:
+            result = subprocess.run(
+                [engine, "info", "--format", "{{json .}}"],
+                capture_output=True,
+                timeout=8,
+                env=_helper_environment(),
+            )
+            info = json.loads(result.stdout) if result.returncode == 0 else {}
+            options = info.get("SecurityOptions") if isinstance(info, dict) else None
+            if (
+                not isinstance(options, list)
+                or not all(
+                    info.get(key) is True for key in ("MemoryLimit", "PidsLimit", "CpuCfsQuota")
+                )
+                or not any(
+                    option in ("name=seccomp,profile=builtin", "name=seccomp,profile=default")
+                    for option in options
+                )
+            ):
+                raise ValueError
+            return
+        except subprocess.TimeoutExpired as exc:
+            if attempt:
+                raise RpcError(-32046, "Docker 제한 설정을 제시간에 확인하지 못했습니다.") from exc
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            raise RpcError(
+                -32046, "seccomp·메모리·PID·CPU 제한이 활성화된 Docker Engine이 필요합니다."
+            ) from exc
+
+
 def status():
     native = False
     if sys.platform == "linux":
@@ -436,28 +469,7 @@ class Execution:
             raise RpcError(
                 -32046, "Docker 샌드박스를 사용할 수 없습니다. 일반 실행으로 우회하지 않습니다."
             )
-        try:
-            checked = subprocess.run(
-                [engine, "info", "--format", "{{json .}}"],
-                capture_output=True,
-                timeout=8,
-                env=_helper_environment(),
-            )
-            info = json.loads(checked.stdout) if checked.returncode == 0 else {}
-            options = info.get("SecurityOptions", [])
-            if not all(
-                info.get(key) is True for key in ("MemoryLimit", "PidsLimit", "CpuCfsQuota")
-            ):
-                raise ValueError
-            if not any(
-                option in {"name=seccomp,profile=builtin", "name=seccomp,profile=default"}
-                for option in options
-            ):
-                raise ValueError
-        except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
-            raise RpcError(
-                -32046, "seccomp·메모리·PID·CPU 제한이 활성화된 Docker Engine이 필요합니다."
-            ) from exc
+        require_docker_limits(engine)
         profile_source = Path(__file__).parent / "_vendor/docker_seccomp/default.json"
         profile_bytes = profile_source.read_bytes()
         if (
@@ -539,7 +551,7 @@ class Execution:
         if self.browser:
             self.browser.cleanup()
             self.browser = None
-        if self.container:
+        if self.container and self.engine:
             try:
                 subprocess.run(
                     [self.engine, "rm", "--force", self.container],

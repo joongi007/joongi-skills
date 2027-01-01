@@ -32,7 +32,8 @@ AI 에이전트용 스킬과 `joongi-hub` MCP 연결을 사용자 홈에 설치�
 | `--components 'hub,runtime'` | — | — | 예 | 예 |
 | `--components 'skills,hub,runtime'` 또는 `--with-hub` | 예 | 예 | 예 | 예 |
 
-- **스킬만** 쓰면 관리 명령 `joongi-skills`로 사본을 관리한다. MCP가 필요한 조합은 모두 같은 `joongi-hub`를 등록한다. 실행 전용도 MCP·CLI·웹을 제공한다. [첫 검사](../operations/20-workload-runs.md)에는 별도의 Linux·WSL 실행 환경이 필요하다.
+- **스킬만** 쓰면 관리 명령 `joongi-skills`로 사본을 관리한다. MCP가 필요한 조합은 모두 같은 `joongi-hub`를 등록한다. 실행 전용도 MCP·CLI·웹을 제공한다.
+- **로컬 실행 관리**는 [Linux·WSL의 첫 검사](../operations/20-workload-runs.md)에서 시작한다. [macOS의 Colima 실행](../operations/21-colima.md)은 실험 단계다. 설치기는 Colima를 설치하거나 기존 VM의 설정을 바꾸지 않는다.
 - `--components`와 `--hub-only`, `--runtime-only`는 기존 구성을 교체한다. 하나의 실행 파일을 공유하는 에이전트 전체가 영향을 받는다. `--dry-run`으로 제거 대상을 먼저 확인한다. 실행 관리를 빼려면 대기 중인 작업과 상시 서비스를 포함해 작업을 중지하고 회수를 마친다. 등록 정보와 인증정보, 보관 데이터는 남는다. 변경 후 실행 중인 HTTP 서버와 에이전트의 MCP 연결을 다시 연다.
 - `--skills-only`는 기존 Hub가 있으면 에이전트 사본만 다룬다. 관리 중인 MCP 등록까지 제거하려면 `--components skills`를 쓴다. 수정된 설정이나 사용자 파일은 그대로 두고 충돌을 확인한다.
 - `joongi-skills status`에서 `components`(활성 구성), `native_copies`(에이전트별 사본), `bundled_source`(Hub에 포함된 검색 원본)를 나눠 본다. 실제 검색 범위는 출처·카테고리·프로젝트 선택에 따라 달라진다. [검색 설정](../operations/14-catalog-preferences.md)을 확인한다.

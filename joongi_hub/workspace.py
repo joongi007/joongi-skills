@@ -20,13 +20,16 @@ from pathlib import Path
 from typing import NoReturn
 
 from joongi_hub import (
+    colima_probe,
     environment,
     execution,
+    kube_forward,
     kube_guard,
     kube_objects,
     kube_resources,
     workspace_access,
     workspace_claims,
+    workspace_colima,
     workspace_databases,
     workspace_disk_watch,
     workspace_disks,
@@ -873,6 +876,14 @@ class Workspace:
     def save(db, key, value):
         if key == "policy":
             previous_policy = Workspace.setting(db, "policy", DEFAULTS)
+            # Only the owner CLI can change the private VM binding, never a policy proposal.
+            if "_colima" not in value and "_colima" in previous_policy:
+                value = {**value, "_colima": previous_policy["_colima"]}
+            if value.get("_colima"):
+                if value.get("maintenance") or value.get("gpu_slots"):
+                    fail("Colima에서는 전용 빌더 정리와 GPU 예약을 지원하지 않습니다.")
+            elif "_colima" in value:
+                value = {k: v for k, v in value.items() if k != "_colima"}
             if value != previous_policy:
                 db.execute("DELETE FROM setting WHERE key='cache_auto'")
                 Workspace.save(db, "cache_generation", uuid.uuid4().hex)
@@ -919,7 +930,9 @@ class Workspace:
             for name, raw in presets.items()
         }
         _, registration = Projects(self.directory.parent).registration(project["id"])
-        for preset in configs.values():
+        vm = self.setting(db, "policy", {}).get("_colima")
+        for name, preset in configs.items():
+            workspace_colima.setup_preset(vm, preset, presets[name], project["root"])
             preset["project_registration"] = registration
             preset["checkout_id"] = worktrees.identity(project["root"])
             if preset["backend"] == "k3s":
@@ -1245,7 +1258,10 @@ class Workspace:
                     )
                     for name, unit in config["components"].items()
                     if "host_port" in unit
-                    and (unit["host_port"] != "auto" or name in config.get("_ports", {}))
+                    and (
+                        (unit["host_port"] != "auto" and not config.get("_colima_id"))
+                        or name in config.get("_ports", {})
+                    )
                 ]
                 if config["backend"] == "compose" or config.get("_ports")
                 else [
@@ -1388,6 +1404,17 @@ class Workspace:
             )
         if item["note"] in disk.WAIT:
             item["guidance"] = disk.WAIT[item["note"]]
+        if item["note"] in workspace_colima.WAIT:
+            item["guidance"] = workspace_colima.WAIT[item["note"]]
+        if (
+            row["state"] == "queued"
+            and item["note"] in ("cpu_millicores_budget", "colima_cpu_millicores_budget")
+            and policy.get("_colima")
+        ):
+            needs = item["schedule"].get("adaptive_allocation", item["allocation"])
+            item["guidance"] = workspace_colima.cpu_guidance(
+                policy, context.get("capacity"), needs["cpu_millicores"]
+            )
         if item["note"] in (
             "disk_limit_exceeded",
             "disk_quota_unverified",
@@ -1409,7 +1436,11 @@ class Workspace:
                 fail("이 범위에서 해당 실행 작업을 찾을 수 없습니다.")
             from joongi_hub.workspace_settings import scope_info
 
-            return {"enabled": False, **scope_info(self, project)}
+            return {
+                "enabled": False,
+                **scope_info(self, project),
+                **workspace_colima.public({}, {}),
+            }
         with self.db(write=False) as db:
             if identity is not None:
                 row = self.find(db, project, identity)
@@ -1436,6 +1467,13 @@ class Workspace:
                     for name, item in state.get("environments", {}).items()
                     if item["mode"] in ("compose", "k3s")
                 }
+            policy = self.setting(db, "policy", DEFAULTS)
+            binding = policy.get("_colima", {}).get("id")
+            outdated = {
+                (row["profile"], row["name"])
+                for row in presets
+                if json.loads(row["config"]).get("_colima_id") != binding
+            }
             choices = [
                 {
                     "name": row["name"],
@@ -1493,10 +1531,11 @@ class Workspace:
                     "keep_running": spec.get("keep_running", False),
                 }
                 for row in presets
+                if (row["profile"], row["name"]) not in outdated
                 for spec in [json.loads(row["config"])]
                 if not spec.get("checkout_id") or checkout_matches(spec, row["root"])
             ]
-            changed = bool(project and len(choices) < len(presets))
+            changed = bool(project and len(choices) + len(outdated) < len(presets))
             blocked = []
             if not self.with_hub:
                 blocked = [p["name"] for p in choices if p["credential_delivery"]]
@@ -1516,7 +1555,6 @@ class Workspace:
                     scope,
                 )
             )
-            policy = self.setting(db, "policy", DEFAULTS)
             context = schedule_context(
                 db, policy, predict=any(j["state"] == "queued" for j in jobs)
             )
@@ -1527,6 +1565,8 @@ class Workspace:
                     stats = workspace_queue.statistics(db, workspace_queue.past(db, project))
             return {
                 "enabled": bool(choices),
+                **workspace_colima.public(policy, self.setting(db, "colima_state", {})),
+                **({"colima_reconfigure": len(outdated)} if outdated else {}),
                 **({"queue_stats": stats} if stats else {}),
                 "cache_in_progress": bool(self.setting(db, "cache_in_progress")),
                 "input_cleanup_pending": self.setting(db, "input_cleanup_pending", False)
@@ -1560,7 +1600,7 @@ class Workspace:
                         **disk.OPTIONS,
                         **policy,
                     }.items()
-                    if key not in {"storage_paths", "windows_drives", "maintenance"}
+                    if key not in {"storage_paths", "windows_drives", "maintenance", "_colima"}
                 },
                 "capacity": sample,
                 "active_counts": counts,
@@ -1707,6 +1747,11 @@ class Workspace:
                 if limits or consumer or not environment.eligible(config):
                     fail("비밀 연결 구성과 실행 조건을 다시 확인하세요.")
                 config["_env_ref"] = ref
+            if not (consumer and consumer[1] == "release"):
+                vm = self.setting(db, "policy", {}).get("_colima")
+                if not vm and sys.platform == "darwin":
+                    fail(workspace_colima.WAIT["colima_not_configured"])
+                workspace_colima.validate_preset(vm, config, project["root"])
             if permit is not None and (not ref or not isinstance(permit, str) or len(permit) != 43):
                 fail("이 실행 구성에서 받은 승인 ID만 사용하세요.")
             proof = environment.digest(permit) if permit else None
@@ -1991,6 +2036,8 @@ class Workspace:
                 ),
             )
             row = self.find(db, project, identity)
+            if policy.get("_colima", {}).get("managed"):
+                self.save(db, "colima_used", policy["_colima"]["id"])
             if consumer:
                 result = self.update_lease(db, row, peer, action, new=True)
                 if issue := workspace_footprint.guard(self, policy, db=db):
@@ -2239,7 +2286,8 @@ def allowed(config, policy):
         u.get("host_port") == "auto" or "hostname" in u for u in config["components"].values()
     )
     return (
-        (not routing or policy.get("routing"))
+        config.get("_colima_id") == policy.get("_colima", {}).get("id")
+        and (not routing or policy.get("routing"))
         and (
             not (config.get("peers") or config.get("database_client"))
             or policy.get("infrastructure")
@@ -2407,6 +2455,12 @@ def schedule_context(db, policy, *, predict=True):
         return view
     now = time.time()
     capacity = {k: v for k, v in sample.items() if not k.startswith("_")}
+    if (
+        policy.get("_colima")
+        and not sample.get("error")
+        and not colima_probe.current(sample, policy["_colima"])
+    ):
+        capacity["error"] = "colima_capacity_unknown"
     if not 0 <= now - sample["sampled_at"] <= 45:
         capacity = {
             "sampled_at": sample["sampled_at"],
@@ -2436,8 +2490,9 @@ def schedule_context(db, policy, *, predict=True):
     totals = [resources(effective(json.loads(r["config"]))) for r in active]
     if "_disks" in sample:
         view["_disk_sample"] = sample
+        remaining, boundary = disk.physical(policy, sample["_disks"])
         if alert := workspace_disk_watch.warning(
-            *disk.physical(policy, sample["_disks"]), sum(t["disk_mib"] for t in totals)
+            remaining, boundary, sum(t["disk_mib"] for t in totals)
         ):
             capacity["disk_watch"] = alert
     if capacity.get("error"):
@@ -2667,6 +2722,12 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False, inspect_only=F
             )
             continue
         reason = "paused_by_owner" if policy["pause_new"] else sample.get("error")
+        if (
+            not reason
+            and policy.get("_colima")
+            and not colima_probe.current(sample, policy["_colima"])
+        ):
+            reason = "colima_capacity_unknown"
         if not reason and sweeping:
             reason = "cache_cleanup"
         if not reason and policy.get("pressure_guard"):
@@ -2817,6 +2878,12 @@ def candidate(db, policy, sample, projects, *, defer_fixed=False, inspect_only=F
         start = time.time()
         if not reason and not 0 <= start - sample["sampled_at"] <= 45:
             reason = "worker_sample_stale"
+        if (
+            not reason
+            and policy.get("_colima")
+            and not colima_probe.current(sample, policy["_colima"])
+        ):
+            reason = "colima_capacity_unknown"
         location = None
         if not reason and "_disks" in sample:
             try:
@@ -2951,6 +3018,16 @@ def reconcile(workspace, runtime, row):
     target = job["target"]
     try:
         config = json.loads(row["config"])
+        if config.get("_colima_id"):
+            with workspace.db(write=False) as db:
+                vm = workspace.setting(db, "policy", {}).get("_colima")
+            try:
+                colima_probe.check(vm and vm["id"] == config["_colima_id"])
+                colima_probe.verify(vm)
+            except colima_probe.ERRORS:
+                if config["backend"] == "k3s" and getattr(runtime, "forwards", None):
+                    kube_forward.stop(runtime, identity)
+                raise
         deadline = (
             job["started"] + config["seconds"]
             if not target and not config.get("keep_running") and job["started"] is not None
@@ -3081,10 +3158,13 @@ def reconcile(workspace, runtime, row):
                     current = "missing"
         if current == "running":
             if any(
-                u.get("host_port") == "auto" or (u.get("host_port") and config["backend"] == "k3s")
+                u.get("host_port") == "auto"
+                or (u.get("host_port") and (config["backend"] == "k3s" or config.get("_colima_id")))
                 for u in config["components"].values()
             ):
                 ports = runtime.ports(job)
+                if config.get("_colima_id") and config["backend"] == "compose":
+                    colima_probe.forwarded(vm, set(ports.values()))
                 if ports != config.get("_ports"):
                     config["_ports"] = ports
                     with workspace.db() as db:
@@ -3133,6 +3213,8 @@ def reconcile(workspace, runtime, row):
                 )
     except RUNTIME_ERRORS as exc:
         note = "cleanup_retry" if target else "runtime_unavailable"
+        if isinstance(exc, colima_probe.Unavailable) and not target:
+            note = exc.reason
         if isinstance(exc, KubeConfigChanged):
             note = "kubeconfig_changed"
         if isinstance(exc, kube_objects.UnconfirmedOwnership):
@@ -3174,7 +3256,18 @@ def prune_history(db):
 def admission_sample(workspace, db, sample, policy):
     """Publish the same sample used for admission, including a standalone reservation."""
     prior = workspace.setting(db, "capacity", {})
-    if sample["sampled_at"] < prior.get("sampled_at", 0) <= time.time():
+    if vm := policy.get("_colima"):
+        observed = prior.get("sampled_at", 0)
+        if sample.get("sampled_at", 0) < observed <= time.time():
+            # An older callback must never lower the last verified observation time.
+            return {**sample, "error": "colima_capacity_unknown"}
+        if not sample.get("error") and not colima_probe.current(sample, vm, prior):
+            sample = {
+                **sample,
+                "error": "colima_capacity_unknown",
+                "sampled_at": min(time.time(), sample.get("sampled_at", 0)),
+            }
+    elif sample["sampled_at"] < prior.get("sampled_at", 0) <= time.time():
         sample = prior
     if "_memory_usage" in sample and not policy.get("observability"):
         sample = sample.copy()
@@ -3290,6 +3383,8 @@ def reserve_launches(workspace, sample, projects, limit, *, defer_fixed=False):
     ready = []
     with workspace.db() as db:
         policy = workspace.setting(db, "policy", DEFAULTS)
+        if policy.get("_colima") and workspace_colima.blocked(workspace, db):
+            return []
         sample = admission_sample(workspace, db, sample, policy)
         for _ in range(limit):
             job = candidate(db, policy, sample, projects, defer_fixed=defer_fixed)
@@ -3316,15 +3411,24 @@ def preflight_disk(workspace, job):
         return
     with workspace.db(write=False) as db:
         current = workspace.setting(db, "policy", DEFAULTS)
+    verify_capacity = bool(current.get("_colima")) and not (
+        job.get("creation_started") or job.get("admitted")
+    )
     # Concurrent workers can finish probes out of order. Never retry a create command.
     for _ in range(3):
         try:
-            evidence = {"_disks": workspace_disks.probe(workspace.directory, current)}
+            if verify_capacity:
+                evidence = workspace_pressure.observe(workspace, current, host_sample)
+            else:
+                evidence = {"_disks": workspace_disks.probe(workspace.directory, current)}
             with workspace.db() as db:
                 if disk.signature(workspace.setting(db, "policy", DEFAULTS)) != disk.signature(
                     current
                 ):
                     issue = "disk_location_changed"
+                elif verify_capacity:
+                    evidence = admission_sample(workspace, db, evidence, current)
+                    issue = evidence.get("error")
                 # Coarse clocks can assign the same timestamp to conflicting probes.
                 elif disk.obsolete(db, evidence, include_ties=True):
                     if not disk.equivalent(db, current, evidence["_disks"]):
@@ -3345,6 +3449,25 @@ def preflight_disk(workspace, job):
     raise kube_resources.AdmissionError("disk_measurement_pending")
 
 
+def check_colima_reservation(workspace, db, policy, active, allocations, job):
+    latest = workspace.setting(db, "capacity", {})
+    kube_resources.require(
+        not workspace_colima.blocked(workspace, db)
+        and not latest.get("error")
+        and not (policy.get("pressure_guard") and latest.get("pressure_reason"))
+        and colima_probe.current(latest, policy["_colima"]),
+        "colima_capacity_unknown",
+    )
+    others = [r for r in active if r["id"] != job["id"]]
+    spent = [a for r, a in zip(active, allocations, strict=True) if r["id"] != job["id"]]
+    requested = resources(effective(job["preset"]))
+    for key in ("memory_mib", "cpu_millicores"):
+        room = headroom(policy, latest, spent, key, others)
+        kube_resources.require(
+            room is not None and room >= requested[key], "colima_" + key + "_budget"
+        )
+
+
 def before_create(workspace, job):
     """Revalidate after cluster admission and again after reading ephemeral inputs."""
     cfg = job["preset"]
@@ -3359,6 +3482,7 @@ def before_create(workspace, job):
     with preflight_disk(workspace, job) as (db, disk_evidence):
         record = workspace.find(db, project, job["id"])
         policy = workspace.setting(db, "policy", DEFAULTS)
+        workspace_colima.validate_preset(policy.get("_colima"), cfg, job["root"])
         grant = disk.granted_job(db, record, policy)
         present = db.execute(
             "SELECT config FROM presets WHERE profile=? AND root=? AND name=?",
@@ -3366,6 +3490,8 @@ def before_create(workspace, job):
         ).fetchone()
         active = disk.residents(db)
         allocations = [resources(effective(json.loads(r["config"]))) for r in active]
+        if policy.get("_colima") and not (job.get("creation_started") or job.get("admitted")):
+            check_colima_reservation(workspace, db, policy, active, allocations, job)
         kube_resources.require(grant is not False, "disk_approval_expired")
         reserved = sum(alloc["disk_mib"] for alloc in allocations)
         kube_resources.require(
@@ -3592,8 +3718,14 @@ def launch(workspace, runtime, work):
 
 
 def worker(workspace, once=False, idle_exit=False):
-    if not sys.platform.startswith("linux"):
-        fail("로컬 작업 관리자는 Linux 또는 WSL에서 실행하세요.")
+    if sys.platform == "darwin":
+        if not workspace.path.is_file():
+            fail(workspace_colima.WAIT["colima_not_configured"])
+        with workspace.db(write=False) as db:
+            if not workspace.setting(db, "policy", {}).get("_colima"):
+                fail(workspace_colima.WAIT["colima_not_configured"])
+    elif not sys.platform.startswith("linux"):
+        fail("Linux·WSL 또는 Colima를 연결한 macOS에서 작업 관리자를 실행하세요.")
     runtime = Runtime()
     with CredentialLock(workspace.directory / "worker.lock"):
         try:
@@ -3636,9 +3768,12 @@ def _dispatch(workspace, runtime, once, idle_exit, pause):
             )
             if not has_jobs:
                 prune_history(db)
-            if idle_exit and not has_jobs and not maintenance and not interrupted:
-                workspace.save(db, "worker_seen", 0)
-                return
+            retiring = idle_exit and not has_jobs and not maintenance and not interrupted
+            retire_vm = (
+                not has_jobs
+                and policy.get("_colima", {}).get("managed")
+                and workspace.setting(db, "colima_used") == policy["_colima"]["id"]
+            )
             if cached and (
                 disk.obsolete(db, cached)
                 or workspace_scheduling.released_since(
@@ -3646,12 +3781,27 @@ def _dispatch(workspace, runtime, once, idle_exit, pause):
                 )
             ):
                 cached = None
-            workspace.save(db, "worker_seen", 0 if once else time.time())
+            workspace.save(
+                db, "worker_seen", 0 if once or (retiring and not retire_vm) else time.time()
+            )
+        if retire_vm:
+            workspace_colima.release(workspace, policy)
+            cached = None
+            if retiring:
+                with workspace.db() as db:
+                    if db.execute("SELECT 1 FROM jobs WHERE finished IS NULL LIMIT 1").fetchone():
+                        continue
+                    workspace.save(db, "worker_seen", 0)
+        if retiring:
+            return
         if interrupted:
             retention.recover(workspace)
         if has_jobs or once:
             try:
-                if (
+                if has_jobs and (issue := workspace_colima.wake(workspace, policy)):
+                    sample = {"sampled_at": time.time(), "error": issue, "gpu": "unknown"}
+                    cached = None
+                elif (
                     cached
                     and policy == sampled_policy
                     and 0 <= time.time() - cached["sampled_at"] < 5
@@ -3670,6 +3820,8 @@ def _dispatch(workspace, runtime, once, idle_exit, pause):
                     "gpu": "unknown",
                 }
             follow_up = tick(workspace, runtime, sample)
+            if has_jobs:
+                workspace_colima.release(workspace, policy)
             if policy.get("observability"):
                 with workspace.db() as db:
                     if workspace.setting(db, "policy", {}).get("observability"):
@@ -3695,6 +3847,7 @@ def register(subparsers, state_dir):
     )
     parser.add_argument("--state-dir", type=Path, default=state_dir)
     operations = parser.add_subparsers(dest="operation", required=True)
+    workspace_colima.register(operations)
     register_project = operations.add_parser(
         "register", help="Register a new project or worktree without shared skills, servers or keys"
     )
@@ -3756,6 +3909,9 @@ def cli(args):
     try:
         if args.operation == "worker":
             worker(workspace, args.once, args.idle_exit)
+            return 0
+        if args.operation == "colima":
+            print(json.dumps(workspace_colima.cli(workspace, args), ensure_ascii=False))
             return 0
         if args.operation == "register":
             worktrees.ensure_scope({"root": str(args.root.expanduser().resolve())}, cwd=Path.cwd())

@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT))
 from joongi_hub import components, workspace_sessions  # noqa: E402
 from joongi_hub.__main__ import serve_stdio  # noqa: E402
 from joongi_hub.service import Hub  # noqa: E402
-from scripts import disk_cases  # noqa: E402
+from scripts import colima_cases, disk_cases  # noqa: E402
 
 DIRECT = {"hub_workspace_capacity", "hub_workspace_status", "hub_workspace_submit"}
 
@@ -73,6 +73,8 @@ def serve(tmp, mode, scenario=None):
             params = message.get("params") or {}
             method = message.get("method")
             if method == "tools/call":
+                if scenario in colima_cases.CASES:
+                    return colima_cases.dispatch(app, rpc, message, context, scenario, tmp)
                 if scenario in disk_cases.CASES:
                     return disk_cases.dispatch(app, rpc, message, context, scenario, tmp)
                 # Disk inspection is allowed only within the synthetic probe fixture.

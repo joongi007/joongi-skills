@@ -9,7 +9,7 @@
 |---|---|---|
 | 글쓰기·리뷰 지침을 에이전트에서 바로 쓰기 | `--skills-only` | 새 대화에서 `usual-korean`으로 문장을 다듬어 보세요. |
 | 내 지침과 외부 도구만 연결하기 | `--hub-only` | 기본 스킬과 등록된 외부 서버가 없습니다. 내장 도구로 스킬 폴더나 서버를 추가합니다. |
-| 여러 프로젝트의 테스트와 개발 서버 관리 | `--runtime-only` | Linux·WSL에 프로젝트를 등록하고 [작업을 하나 실행](docs/operations/20-workload-runs.md)합니다. |
+| 여러 프로젝트의 테스트와 개발 서버 관리 | `--runtime-only` | [Linux·WSL에서 첫 작업 실행](docs/operations/20-workload-runs.md) · [macOS에서 Colima 연결](docs/operations/21-colima.md) (실험 단계) |
 | 세 가지를 함께 쓰기 | 옵션 생략 | 기본 스킬 7개와 `joongi-hub` MCP 연결을 확인합니다. |
 
 둘만 골라도 됩니다. 예를 들어 `--components 'hub,runtime'`은 기본 스킬 없이 MCP와 실행 관리를 설치합니다. 기존 설치를 바꾸기 전에는 [변경되는 범위](docs/installation/00-index.md#설치-구성-선택)를 확인하세요. 옵션 없이 다시 설치하면 기존 선택을 유지합니다.
@@ -50,7 +50,7 @@ curl -fsSL 'https://joongi007.github.io/joongi-skills/install.sh' | bash -s -- i
 
 **스킬만** 설치했다면 새 세션에서 스킬 이름을 지정하세요. Hub 연결은 필요 없습니다.
 
-**로컬 실행 관리**를 선택했다면 [프로젝트 등록과 첫 검사](docs/operations/20-workload-runs.md)부터 진행하세요. 관리 화면과 CLI, 에이전트가 같은 작업 ID로 대기 이유와 결과를 확인합니다. DB와 API가 필요한 테스트는 한 작업으로 묶을 수 있습니다.
+**로컬 실행 관리**를 선택했다면 Linux·WSL에서 [프로젝트 등록과 첫 검사](docs/operations/20-workload-runs.md)부터 진행하세요. [macOS의 Colima 실행](docs/operations/21-colima.md)은 실험 단계입니다. [macOS 26 Intel 러너](https://github.com/joongi007/joongi-skills/actions/runs/53144697611/job/164570112408)에서 Compose와 단일 노드 k3s의 실행·복구·정리를 확인했습니다. Apple Silicon은 아직 검증하지 못했습니다. 저장 공간 조회와 용량 추정에는 VM이 필요 없습니다.
 
 **MCP Hub**를 선택했다면 다음 순서로 확인하세요.
 
@@ -68,7 +68,7 @@ Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설
 [프로젝트 등록과 첫 실행](site/docs/start.md#프로젝트를-한-번에-등록하고-실행하기)은 공용 연결에서 요청할 수 있습니다. 현재 폴더와 실행 명령, 환경변수에 연결할 키, 예상 비용을 한 화면에서 확인하고 승인하세요. 기존 `.env`와 에이전트 설정은 그대로 둡니다. 키를 보관하려면 [비밀 관리](site/docs/secrets.md)를 켜세요.
 
 자리를 비울 때는 [비밀 관리에서 실행 모드](site/docs/secrets.md#자리를-비울-때)를 확인하세요. 허용한 앱과 같은 조회만 정해진 범위에서 반복합니다. 호스트 프로그램은 실행마다 확인하고, 에이전트에 원문을 보낼 때는 매번 따로 승인합니다.
-[키 없는 검사와 개발 DB](site/docs/workspace.md)는 Docker Compose 또는 [준비한 로컬 k3s](docs/operations/19-k3s.md)에서 선택해 사용할 수 있습니다.
+Linux·WSL에서는 [키 없는 스크립트 검사와 개발 DB](site/docs/workspace.md)를 Docker Compose 또는 [준비한 로컬 k3s](docs/operations/19-k3s.md)에서 사용할 수 있습니다.
 
 다른 PC로 옮길 때는 [MCP 설정 옮기기](site/docs/mcp.md#mcp-설정-옮기기)에서 인증 비밀을 제외한 HTTPS 등록 정보를 내보낼 수 있습니다.
 
@@ -90,7 +90,7 @@ Notion 등의 서비스는 사용할 사람이 자신의 연결과 권한을 설
 더 필요한 작업은 해당 안내에서 선택하세요.
 
 - [개발 방식과 작업 재개](site/docs/skills.md#개발-방식과-작업-재개)에서 새 프로젝트를 시작하거나 이전 세션을 이어받는 방법을 확인하세요.
-- [실행 작업과 자원 관리](site/docs/workspace.md)에서 웹으로 개발 환경을 등록하거나 MCP 설정 제안을 검토하세요. Linux·WSL에서 여러 프로젝트가 CPU·메모리·디스크 예산을 공유합니다. [빌드가 계속 밀릴 때](site/docs/workspace.md#계속-대기-중이라면)는 대기 원인을 확인하고 오래 기다린 작업을 보호할 수 있습니다.
+- [실행 작업과 자원 관리](site/docs/workspace.md)에서 웹으로 개발 환경을 등록하거나 MCP 설정 제안을 검토하세요. 여러 프로젝트가 CPU·메모리·디스크 예산을 공유합니다. 관리 화면과 CLI, 에이전트에서 같은 작업 ID로 [대기 원인과 결과](site/docs/workspace.md#계속-대기-중이라면)를 확인할 수 있습니다.
 - [보안 검수](docs/operations/15-codex-security.md): 플레이북으로 Codex Security의 사용 절차를 안내합니다. 공식 CLI·로그인·서비스 권한은 별도입니다.
 - [브라우저 조작](docs/operations/16-browser-automation.md): 격리 Playwright를 선택 설치합니다. 기본 설치에는 브라우저 이미지나 MCP 등록을 포함하지 않습니다.
 

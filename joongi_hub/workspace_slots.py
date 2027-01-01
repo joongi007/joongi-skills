@@ -64,6 +64,10 @@ def within_limit(policy, rows, profile):
 
 
 def guidance(note, *, grouped=False):
+    if note.startswith("colima_"):
+        from joongi_hub.workspace_colima import WAIT
+
+        return WAIT.get(note, "Colima 연결을 확인하세요.")
     if note == "checkout_changed":
         return "프로젝트 폴더가 바뀌었습니다. 작업 경로와 실행 구성을 다시 확인하세요."
     if note == "pod_evicted":

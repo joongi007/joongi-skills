@@ -16,6 +16,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from joongi_hub import (
+    colima_probe,
     compose_objects,
     kube_forward,
     kube_guard,
@@ -46,12 +47,12 @@ def client_environment(kube):
     return result
 
 
-def run(args, payload=None, timeout=20, limit=256 * 1024):
+def run(args, payload=None, timeout=20, limit=256 * 1024, *, env=None, cwd=None):
     with tempfile.TemporaryFile(dir="/dev/shm" if Path("/dev/shm").is_dir() else None) as source:
         if payload is not None:
             source.write(json.dumps(payload).encode())
             source.seek(0)
-        environment = client_environment(args[0] == "kubectl")
+        environment = client_environment(args[0] == "kubectl") if env is None else env
         with (
             subprocess.Popen(
                 args,
@@ -59,6 +60,7 @@ def run(args, payload=None, timeout=20, limit=256 * 1024):
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,
                 env=environment,
+                cwd=cwd,
             ) as started,
             selectors.DefaultSelector() as waiting,
         ):
@@ -276,9 +278,14 @@ def cleanup_config(runtime, entry):
 def host_sample(directory, policy, *, memory_bindings=None):
     signature = workspace_disk_budget.signature(policy)
     try:
-        disks, windows = workspace_disks.sample(directory, policy, resources=True)
+        options = {"bindings": memory_bindings} if policy.get("_colima") else {}
+        disks, windows = workspace_disks.sample(directory, policy, resources=True, **options)
+    except colima_probe.Unavailable as exc:
+        return {"sampled_at": time.time(), "error": exc.reason, "gpu": "unknown"}
     except workspace_disks.WindowsCapacityError:
         return {"sampled_at": time.time(), "error": "windows_capacity_unknown", "gpu": "unknown"}
+    if policy.get("_colima"):
+        return colima_probe.capacity(disks, windows, signature)
     wsl = disks["platform"] == "wsl"
     extra: dict[str, Any] = {"_disks": disks, "_disk_policy": signature}
     gpu: str | int = "unknown"
@@ -862,7 +869,8 @@ class Runtime:
         ports = {}
         owned = None
         for name, unit in entry["preset"]["components"].items():
-            if unit.get("host_port") == "auto":
+            fixed = unit.get("host_port")
+            if fixed == "auto" or (entry["preset"].get("_colima_id") and fixed):
                 if owned is None:
                     owned = compose_objects.objects(self, entry)
                 match = re.fullmatch(
@@ -871,6 +879,8 @@ class Runtime:
                 )
                 if not match or not 1 <= int(match[1]) <= 65535:
                     raise ValueError("invalid port mapping")
+                if fixed != "auto" and int(match[1]) != fixed:
+                    raise ValueError("guest port changed")
                 ports[name] = int(match[1])
         return ports
 

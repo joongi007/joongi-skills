@@ -220,6 +220,22 @@ python3 scripts/evaluate_hub.py --compact --case setup-preview --case setup-regi
 
 입력에는 클라이언트의 지침과 여러 차례의 대화가 포함됩니다. 캐시 입력은 전체 입력의 일부입니다. 실행 전용의 총 입력은 가장 적었지만 캐시를 제외한 입력은 직접 연결보다 많았습니다. 요청 순서, 모델과 클라이언트 버전, 캐시 상태를 함께 확인하세요. 간소화 모드의 별도 10개 사례도 모두 통과했습니다. 이 결과는 실서비스 호출, 부하 처리나 모든 질문의 성공률을 보장하지 않습니다.
 
+### Colima의 검증 범위
+
+[macOS 실행과 검증 범위](../operations/21-colima.md#검증-범위)를 먼저 확인하세요. `python3 -B -m unittest tests.test_workspace_colima tests.test_ci_colima tests.test_ci_colima_install`은 VM을 띄우지 않는 로컬 검사입니다. [실제 VM 검사](../../tests/test_colima_live.py)는 일회용 GitHub 호스팅 러너에서만 실행하도록 제한합니다. 일반 단위 검사에서 건너뛴 항목을 통과로 세지 마세요.
+
+[도구 설치 코드](../../scripts/ci_colima_install.py)에서 가상화 사전 확인과 버전·무결성 검사를, [결과 수집 코드](../../scripts/ci_colima.py)에서 단계별 상태와 정리 결과를 확인하세요. 러너를 배정받지 못하면 해당 러너에서 보고서를 만들 수 없습니다. GitHub 배정 기록을 먼저 확인하고 실행이 시작된 뒤의 테스트 실패와 구분하세요.
+
+[Colima의 Intel Mac 검사](https://github.com/abiosoft/colima/actions/runs/38473496670/job/115558293666)에서는 Docker와 k3s를 함께 시작하는 단계가 9분 53초 뒤 성공했습니다. Mac에서 k3s를 처음 설치할 때의 제한은 20분입니다. CI는 설치에 이미 쓴 시간과 정리 시간을 제외하고도 부팅과 초기 확인에 쓸 시간이 남았는지 검사합니다. 시간 초과 시에는 `markers`와 `progress`에 기록된 단계와 실제 종료 상태를 대조하세요.
+
+일회용 VM은 Ubuntu에서 2 vCPU, Intel Mac에서 3 vCPU를 사용합니다. 메모리 4 GiB와 가상 디스크 20 GiB는 두 환경에서 같습니다. 작업이 대기할 때 CPU뿐 아니라 [공용 한도와 예약량](../operations/21-colima.md#자원-확인-기준)도 확인하세요. Mac의 개별 시나리오는 최대 8분, Ubuntu는 6분으로 제한합니다. 전체 검사에는 60분을 배정하고 정리와 보고에 쓸 시간을 미리 남깁니다.
+
+시나리오를 진행하는 프로세스에서 `cpu_samples`는 작업을 배정할 때, `recheck_cpu_samples`는 실행 직전에 호스트와 VM의 CPU 여유를 함께 읽은 횟수입니다. 별도 프로세스로 시작한 작업 관리자의 측정값은 여기에 포함되지 않습니다. `cpu_host_min_m`·`cpu_host_max_m`, `cpu_vm_min_m`·`cpu_vm_max_m`의 단위는 밀리코어입니다. 두 곳의 최댓값을 서로 다른 시각에 관측했을 수 있습니다. 어느 한 시점에 두 곳 모두 얼마나 여유가 있었는지 보려면 매번 두 값 중 작은 값을 택한 뒤 그중 최댓값을 기록한 `cpu_joint_max_m`을 확인하세요. 이 수치는 보호 여유와 예약량을 빼기 전 값입니다. 실행 직전 값에는 `recheck_`가 붙습니다. 측정한 쌍이 없으면 횟수만 0으로 기록합니다.
+
+Ubuntu CI에서만 일회용 러너의 그룹에 `/dev/kvm` 읽기·쓰기를 허용합니다. [통합 검사 워크플로](../../.github/workflows/colima.yml)는 VM을 다시 켤 때 장치가 재생성돼도 권한이 유지되도록 `/run/udev/rules.d`에 임시 규칙을 둡니다. 사용자 PC에 이 규칙을 설치하지 않습니다.
+
+정리 결과에서는 `remaining`이 0인지 확인하세요. `containers_seen` 등은 확인하는 동안 관찰한 최대 개수입니다. [kubelet은 사용하지 않는 컨테이너를 1분 주기로 정리합니다](https://kubernetes.io/docs/concepts/architecture/garbage-collection/#container-image-garbage-collection). 테스트 네임스페이스에서 종료된 Pod 컨테이너만 남았으면 재확인 시간을 20초에서 85초로 늘립니다. 추가 삭제 명령은 보내지 않습니다. 끝까지 남은 자원이 있거나 정리 여부를 확인하지 못하면 실패입니다.
+
 ### 여러 프로젝트의 실행과 정리
 
 [실행 예제](../operations/20-workload-runs.md)의 DB, API, 검사 컨테이너를 [실제 런타임 테스트](../../tests/fixtures/workloads.py)에서 실행합니다. CI의 `workspaces (compose)`와 `workspaces (k3s)`는 각각 별도의 Linux 실행기를 사용합니다. CPU 전용이며 k3s는 단일 노드입니다. 컨테이너, HTTP 요청, 실행 결과와 정리는 실제로 확인합니다. 호스트 여유량은 같은 조건으로 비교하기 위해 고정 입력을 사용하며, 동시 실행 한도는 2개, 메모리 예산은 768MiB입니다.
