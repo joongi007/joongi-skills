@@ -182,6 +182,20 @@
         "--windows-python"
       ],
       "workspace": ["--help", "--state-dir"],
+      "workspace colima": ["--help"],
+      "workspace colima create": [
+        "--cpus",
+        "--disk",
+        "--help",
+        "--kubernetes",
+        "--memory",
+        "--share"
+      ],
+      "workspace colima attach": ["--help", "--kubernetes", "--share"],
+      "workspace colima status": ["--help"],
+      "workspace colima start": ["--help"],
+      "workspace colima stop": ["--help"],
+      "workspace colima detach": ["--help"],
       "workspace preview": ["--help"],
       "workspace claim": ["--help", "--release-uid", "--revision"],
       "workspace register": ["--help"],
@@ -354,12 +368,20 @@
         "tests.test_workload_steps.WorkloadTests.test_compose_and_k3s_compete_in_same_queue",
         "tests.test_workload_steps.WorkloadTests.test_recovery_preserves_failure_cause",
         "tests.test_workspace_live.LiveWorkspace.test_two_worktrees_same_port_separate_storage_and_worker_restart",
-        "tests.test_workspace_live.LiveWorkspace.test_concurrent_worktrees_and_three_step_jobs"
+        "tests.test_workspace_live.LiveWorkspace.test_concurrent_worktrees_and_three_step_jobs",
+        "tests.test_workspace_colima.Measurements.test_disk_boundary_one_mib_and_ten_million_row_scenario",
+        "tests.test_workspace_colima.BoundWorkspace.test_settings_bind_the_socket_and_redact_owner_paths",
+        "tests.test_workspace_colima.BoundWorkspace.test_simultaneous_submissions_recovery_and_release",
+        "tests.test_colima_live.ColimaLive.test_compose",
+        "tests.test_colima_live.ColimaLive.test_k3s",
+        "tests.test_colima_live.ColimaLive.test_mixed",
+        "tests.test_colima_live.ColimaLive.test_control"
       ],
       "documents": [
         "docs/operations/18-local-workspaces.md",
         "docs/operations/19-k3s.md",
         "docs/operations/20-workload-runs.md",
+        "docs/operations/21-colima.md",
         "docs/development/02-quality.md"
       ]
     },

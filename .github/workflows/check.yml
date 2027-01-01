@@ -2,9 +2,11 @@ name: Check
 
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_call:
+    inputs:
+      verify_colima:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -43,6 +45,8 @@ jobs:
 
   publication:
     runs-on: ubuntu-latest
+    outputs:
+      colima: ${{ steps.scope.outputs.colima }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -50,6 +54,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.14'
+      - name: Select runtime integration tests
+        if: github.event_name == 'pull_request'
+        id: scope
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python -B scripts/ci_colima.py scope >> "$GITHUB_OUTPUT"
       - name: Install verified secret scanner
         shell: bash
         run: |
@@ -133,6 +144,25 @@ jobs:
       - name: Isolated single-node k3s
         if: matrix.backend == 'k3s'
         run: bash scripts/ci_k3s.sh
+
+  colima-linux:
+    needs: [quality, publication]
+    if: needs.publication.outputs.colima == 'true' || inputs.verify_colima
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/colima.yml
+    with:
+      mac: false
+
+  colima-intel:
+    needs: [colima-linux, workspaces, test]
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/colima.yml
+    with:
+      mac: true
 
   isolated-browser:
     runs-on: ubuntu-latest

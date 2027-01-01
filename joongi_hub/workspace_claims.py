@@ -41,6 +41,7 @@ def available(workspace, db, project):
 
 @contextmanager
 def reserve(workspace, project, revision, target, proposal_id):
+    from joongi_hub import workspace_colima
     from joongi_hub.workspace_settings import scope_info, state
 
     validate(project, target)
@@ -69,6 +70,10 @@ def reserve(workspace, project, revision, target, proposal_id):
             or unit.get("pvc_policy") != "retain"
         ):
             raise RpcError(-32602, "이 프로젝트에서 만든 retain PVC만 해제할 수 있습니다.")
+        vm = workspace.setting(db, "policy", {}).get("_colima")
+        workspace_colima.validate_preset(vm, cfg, project["root"])
+        if vm and workspace_colima.blocked(workspace, db):
+            raise RpcError(-32602, "Colima VM을 먼저 시작하세요.")
         for item in db.execute(
             "SELECT config FROM jobs WHERE profile=? AND root=? AND finished IS NULL", scope
         ):
@@ -80,6 +85,8 @@ def reserve(workspace, project, revision, target, proposal_id):
         until = time.time() + 180
         workspace.save(db, lock(project), until)
     try:
+        if vm:
+            workspace_colima.probe.verify(vm)
         yield (
             {
                 "preset": cfg,
@@ -159,6 +166,13 @@ def review(workspace, project, revision, target, proposal_id=None, uid=None):
                     )
                 ):
                     raise ValueError
+            if job["preset"].get("_colima_id"):
+                from joongi_hub import workspace_colima
+
+                with workspace.db(write=False) as db:
+                    vm = workspace.setting(db, "policy", {}).get("_colima")
+                workspace_colima.validate_preset(vm, job["preset"], job["root"])
+                workspace_colima.probe.verify(vm)
             kube_volumes.remove(runtime, job, unit, uid)
             if proposal_id:
                 with workspace.db() as db:

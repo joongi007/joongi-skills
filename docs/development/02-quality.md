@@ -220,6 +220,12 @@ python3 scripts/evaluate_hub.py --compact --case setup-preview --case setup-regi
 
 입력에는 클라이언트의 지침과 여러 차례의 대화가 포함됩니다. 캐시 입력은 전체 입력의 일부입니다. 실행 전용의 총 입력은 가장 적었지만 캐시를 제외한 입력은 직접 연결보다 많았습니다. 요청 순서, 모델과 클라이언트 버전, 캐시 상태를 함께 확인하세요. 간소화 모드의 별도 10개 사례도 모두 통과했습니다. 이 결과는 실서비스 호출, 부하 처리나 모든 질문의 성공률을 보장하지 않습니다.
 
+### Colima의 검증 범위
+
+[macOS 실행과 검증 범위](../operations/21-colima.md#검증-범위)를 먼저 확인하세요. `python3 -B -m unittest tests.test_workspace_colima tests.test_ci_colima tests.test_ci_colima_install`은 VM을 띄우지 않는 로컬 검사입니다. [실제 VM 검사](../../tests/test_colima_live.py)는 일회용 GitHub 호스팅 러너에서만 실행하도록 제한합니다. 일반 단위 검사에서 건너뛴 항목을 통과로 세지 마세요.
+
+[도구 설치 코드](../../scripts/ci_colima_install.py)에서 가상화 사전 확인과 버전·무결성 검사를, [결과 수집 코드](../../scripts/ci_colima.py)에서 단계별 상태와 정리 결과를 확인하세요. 러너를 배정받지 못하면 해당 러너에서 보고서를 만들 수 없습니다. GitHub 배정 기록을 먼저 확인하고 실행이 시작된 뒤의 테스트 실패와 구분하세요.
+
 ### 여러 프로젝트의 실행과 정리
 
 [실행 예제](../operations/20-workload-runs.md)의 DB, API, 검사 컨테이너를 [실제 런타임 테스트](../../tests/fixtures/workloads.py)에서 실행합니다. CI의 `workspaces (compose)`와 `workspaces (k3s)`는 각각 별도의 Linux 실행기를 사용합니다. CPU 전용이며 k3s는 단일 노드입니다. 컨테이너, HTTP 요청, 실행 결과와 정리는 실제로 확인합니다. 호스트 여유량은 같은 조건으로 비교하기 위해 고정 입력을 사용하며, 동시 실행 한도는 2개, 메모리 예산은 768MiB입니다.

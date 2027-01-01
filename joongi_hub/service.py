@@ -132,7 +132,8 @@ RUNTIME_RUN = (
 HUB_ROUTE = "Guides: hub_search → hub_read_skill. MCP registration: hub_list_servers."
 RUNTIME_ROUTE = (
     "디스크·DB 적재 예측은 hub_workspace_capacity(storage) 필수. "
-    "Job ID: hub_workspace_status. JVM/ports/run: hub_workspace_capacity({})."
+    "Job ID: hub_workspace_status. JVM/ports/run/VM·Colima 관리·종료 정책 "
+    "→ hub_workspace_capacity({}) 직접 1회."
 )
 DISK_ROUTE = (
     '디스크 조회에 작업명이 있으면 추정량을 무시하고 {"storage":{"preset":"작업명"}}만. '

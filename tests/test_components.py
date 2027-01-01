@@ -1240,6 +1240,59 @@ class SelectionTests(unittest.TestCase):
                 self.assertEqual(main(["update", "--home", str(home), "--source", str(source)]), 0)
             self.assertIn("new", (home / ".agents/skills/api/SKILL.md").read_text())
 
+    def test_runtime_update_and_removal_leave_vm_and_binding_with_owner(self):
+        from joongi_hub.workspace import DEFAULTS, Workspace
+
+        self.manage("install", "--runtime-only")
+        workspace = Workspace(self.state)
+        profiles = [self.home / ".colima/default", self.home / ".jh-12345678/.colima/jh-12345678"]
+        snapshots = {}
+        for path in profiles:
+            path.mkdir(parents=True)
+            for name in ("colima.yaml", "disk-marker"):
+                file = path / name
+                snapshots[file] = name.encode("ascii")
+                file.write_bytes(snapshots[file])
+        vm = {
+            "id": "owner-local",
+            "name": "jh-12345678",
+            "base": str(profiles[1].parent),
+            "home": str(profiles[1].parent.parent),
+            "share": str(self.home / "example"),
+            "instance": str(profiles[1].parent / "_lima/colima-jh-12345678"),
+            "managed": True,
+            "kubernetes": False,
+        }
+        with workspace.db() as db:
+            workspace.save(db, "policy", {**DEFAULTS, "_colima": vm})
+            workspace.save(db, "colima_state", {"state": "stopped"})
+        for action in ("update", "uninstall"):
+            self.manage(action)
+            if action == "update":
+                launcher = self.manager().runtime / "scripts/hub_launcher.py"
+                report = subprocess.check_output(
+                    [
+                        sys.executable,
+                        "-I",
+                        "-B",
+                        str(launcher),
+                        "workspace",
+                        "--state-dir",
+                        str(self.state),
+                        "colima",
+                        "status",
+                    ],
+                    encoding="utf-8",
+                    timeout=20,
+                )
+                self.assertEqual(json.loads(report)["profile"], vm["name"])
+            for path, content in snapshots.items():
+                self.assertEqual(path.read_bytes(), content)
+            with workspace.db(write=False) as db:
+                self.assertEqual(workspace.setting(db, "policy")["_colima"], vm)
+                self.assertEqual(workspace.setting(db, "colima_state"), {"state": "stopped"})
+            self.assertEqual(self.owner.read_text(), "retained")
+
     def test_custom_state_managed_registration_also_protects_active_runs(self):
         from joongi_hub.workspace import Workspace
 

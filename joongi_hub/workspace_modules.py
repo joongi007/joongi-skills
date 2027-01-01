@@ -53,7 +53,7 @@ def catalog(workspace, project, *, with_hub=True):
         "디스크·WSL·적재 예측은 storage 안에 한 종류만. 고정 한도는 대기로 해결 불가. "
         '등록명 {"preset":"NAME"} / 추가량 {"requested_mib":512} / '
         '정리 후보 {"cleanup":true,"goal_mib":1024}. 셋 모두 scenario 생략. '
-        "{}: CPU·메모리·포트·공유 DB·모니터링. Container totals, no JVM heap. "
+        "{}: CPU·메모리·포트·공유 DB·모니터링·Mac VM 연결·종료·보존. No JVM heap. "
         + (
             "실행은 {}의 revision으로 hub_workspace_submit. "
             "Approved app ID: hub_environment status first. "
@@ -64,7 +64,7 @@ def catalog(workspace, project, *, with_hub=True):
         (
             "공용 자원 상한 모니터링 모듈 활성화 PostgreSQL Valkey Redis port "
             "포트 자동 배정 포트 관리 자원 관리 메모리 사용량 세션 자동 회수 실측 공유 DB "
-            "routing monitoring metrics disk storage cleanup 디스크 용량 WSL 정리"
+            "routing monitoring metrics disk storage cleanup 디스크 WSL 정리 Mac macOS Colima VM"
         ),
         True,
         {"storage": workspace_storage.SCHEMA},
@@ -288,4 +288,7 @@ def invoke(workspace, project, name, args, *, actor=None, panel=False):
         status["activation"] = (
             "Delegated modules may use hub_module_propose. Other changes require review."
         )
+    if (vm := status.get("colima")) and not vm["connected"]:
+        status.pop("next_tool", None)
+        status["next_step"] = vm["guidance"]
     return status

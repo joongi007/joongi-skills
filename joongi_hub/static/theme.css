@@ -2180,6 +2180,28 @@ html:has(#notice.error:not([hidden])) {
   line-height: 1.6;
   margin: 0;
 }
+.workspace-launch:empty {
+  display: none;
+}
+.runtime-guidance {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.runtime-guests {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 24px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.runtime-guidance code {
+  white-space: pre-wrap;
+}
+.runtime-guidance details p {
+  margin-block-start: 8px;
+}
 #workspace-live .resource-overview {
   margin: 0;
 }

@@ -55,6 +55,14 @@ window.createProjectViews = ({
   const diskLabels = {
     hub: 'Hub',
     storage: '추가 저장소',
+    colima_host: 'Colima 호스트',
+    colima_vm: 'Colima VM',
+    colima_root: 'VM 루트',
+    colima_docker: 'VM Docker',
+    colima_k3s: 'VM k3s',
+    colima_identity_changed: 'Colima 연결 변경',
+    colima_unavailable: 'Colima 연결 확인 필요',
+    colima_capacity_unknown: '호스트와 VM 측정 대기',
     wsl_root: 'WSL 게스트',
     wsl_host: 'Windows 호스트',
     windows: 'Windows 드라이브',
@@ -396,9 +404,96 @@ window.createProjectViews = ({
 
   const pendingStops = new Set();
 
+  function colimaSummary(work) {
+    const vm = work?.colima;
+    if (!vm && !work?.colima_reconfigure) return null;
+    const line = (...parts) => el('p', { class: 'job-wait-summary' }, ...parts);
+    if (vm && !vm.connected) {
+      return el(
+        'div',
+        { class: 'runtime-guidance' },
+        line(el('strong', {}, 'Mac에서 작업 실행하기'), ' · Colima 연결 필요'),
+        line(
+          '지금은 디스크 여유를 조회할 수 있습니다. 작업을 실행하려면 소유자가 Mac 터미널에서 실행 환경을 한 번 연결하세요.',
+        ),
+        el(
+          'details',
+          { class: 'task-details', 'data-live-control': 'colima-setup' },
+          el('summary', {}, 'Colima 연결 방법'),
+          line(
+            '공유할 프로젝트 폴더로 이동한 뒤 아래 명령 중 하나를 사용하세요. 홈 폴더 전체나 인증 파일이 있는 폴더는 공유하지 마세요.',
+          ),
+          line('이 폴더만 공유한 기존 VM 사용 · 예시 이름 dev'),
+          line(el('code', {}, 'joongi-hub workspace colima attach dev --share "$PWD"')),
+          line('Hub 전용 VM 만들기'),
+          line(el('code', {}, 'joongi-hub workspace colima create --share "$PWD"')),
+          line(
+            'k3s를 함께 쓰려면 --kubernetes를 추가하고 전용 계정을 준비하세요. 연결 후 프로젝트의 실행 구성을 저장하세요.',
+          ),
+        ),
+      );
+    }
+    const state = {
+      ready: '연결 등록됨',
+      starting: '시작 중',
+      stopping: '중지 중',
+      stopped: '중지됨',
+      external: '외부에서 시작됨',
+    };
+    const cap = work.capacity;
+    const measured = (scope) =>
+      jobResources({
+        cpu_millicores: cap['cpu_' + scope + '_millicores'],
+        memory_mib: cap['memory_' + scope + '_mib'],
+      });
+    return el(
+      'div',
+      { class: 'runtime-guidance' },
+      vm
+        ? line(
+            el('strong', {}, vm.managed ? 'Colima 전용 VM' : '기존 Colima VM'),
+            ' · ',
+            vm.kubernetes ? 'Compose · k3s' : 'Compose',
+            ' · ',
+            state[vm.state] || '상태 확인 필요',
+          )
+        : null,
+      vm
+        ? line(
+            vm.guidance ||
+              (vm.state === 'external'
+                ? '외부에서 시작한 VM은 자동으로 중지하지 않습니다.'
+                : vm.state === 'stopped'
+                  ? '다음 작업이 대기하면 Hub가 전용 VM을 다시 시작합니다.'
+                  : vm.lifecycle),
+          )
+        : null,
+      work.colima_reconfigure
+        ? line(
+            '연결이 바뀐 실행 구성 ' +
+              work.colima_reconfigure +
+              '개는 사용할 수 없습니다. 소유자가 대상과 경로를 확인하고 다시 저장하세요.',
+          )
+        : null,
+      vm &&
+        cap &&
+        !cap.error &&
+        Number.isFinite(cap.memory_host_mib) &&
+        Number.isFinite(cap.memory_vm_mib)
+        ? el(
+            'div',
+            { class: 'runtime-guests' },
+            el('span', {}, '예약 차감 전 여유'),
+            el('span', {}, '호스트 ', measured('host')),
+            el('span', {}, 'VM ', measured('vm')),
+          )
+        : null,
+    );
+  }
   function workspaceLive(work) {
     const scope = getProfile();
-    if (!work?.policy) return [];
+    const colima = colimaSummary(work);
+    if (!work?.policy || work.colima?.connected === false) return colima ? [colima] : [];
     const statuses = {
       queued: '대기 중',
       starting: '준비 중',
@@ -439,6 +534,15 @@ window.createProjectViews = ({
       swap_pressure: '스왑 사용량이 빠르게 변해 새 작업 실행을 보류했습니다.',
       io_pressure: '디스크 부하가 높아 새 작업 실행을 보류했습니다.',
       paused_by_owner: '사용자가 새 작업 실행을 일시 중지했습니다.',
+      colima_unavailable: 'Colima와 Docker 연결을 확인하세요. 다시 제출할 필요는 없습니다.',
+      colima_cluster_unavailable: 'Colima의 k3s 연결과 전용 계정을 확인하세요.',
+      colima_share_changed: '프로젝트 폴더 하나만 공유한 VM을 연결하세요.',
+      colima_identity_changed: 'VM이나 공유 폴더가 바뀌었습니다. 기존 연결을 확인하세요.',
+      colima_capacity_unknown: '호스트와 VM에서 새로 측정한 값이 모두 필요합니다.',
+      colima_memory_mib_budget: '호스트 또는 VM의 메모리 여유를 기다리고 있습니다.',
+      colima_cpu_millicores_budget: '호스트 또는 VM의 CPU 여유를 기다리고 있습니다.',
+      colima_port_pending: '포트 전달을 확인 중입니다. 호스트 포트 충돌과 lsof 설치를 확인하세요.',
+      colima_host_reserve: '전용 VM을 시작하려면 호스트 메모리와 디스크 여유가 필요합니다.',
       windows_capacity_unknown: 'Windows 드라이브 또는 호스트 상태를 확인할 수 없습니다.',
       concurrency_limit: '동시 실행 한도에 도달했습니다.',
       host_port_in_use:
@@ -748,6 +852,7 @@ window.createProjectViews = ({
     pause.dataset.liveControl = work.policy.pause_new ? 'resume' : 'pause';
     return [
       summary,
+      colima,
       work.capacity?.disk_watch
         ? el(
             'div',
@@ -2924,7 +3029,9 @@ window.createProjectViews = ({
     const props = {
       class: 'workspace-launch',
       'data-presets': JSON.stringify(names),
+      'data-colima': String(work.colima?.connected),
     };
+    if (work.colima?.connected === false) return el('div', props);
     if (!names.length)
       return el(
         'div',
@@ -3353,7 +3460,7 @@ window.createProjectViews = ({
       'section',
       { class: 'section workspace-panel' },
       el('h2', { class: 'sr-only' }, '로컬 개발 환경과 작업'),
-      scope !== 'global' && !work.policy?.auto_worker
+      scope !== 'global' && !work.policy?.auto_worker && work.colima?.connected !== false
         ? el(
             'p',
             { class: 'hint' },

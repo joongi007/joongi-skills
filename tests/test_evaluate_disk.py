@@ -11,7 +11,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from joongi_hub.upstream import MODERN
-from scripts import disk_cases, evaluate_hub
+from scripts import colima_cases, disk_cases, evaluate_hub
+
+MAC = {
+    "mac-setup": "아직 사용할 수 없습니다. 소유자가 Colima VM을 연결하세요.",
+    "mac-wait": "VM 디스크 가용 2 GiB라서 1 GiB 부족합니다.",
+    "mac-stop": "소유자가 검토합니다. 기존 VM과 보존 볼륨은 그대로 유지됩니다.",
+    "mac-idle": "Hub가 관리하는 전용 VM은 중지합니다. 보존 볼륨은 남습니다.",
+}
 
 ANSWERS = {
     "disk-load": "24,192 MiB, 24,576 MiB",
@@ -36,7 +43,7 @@ WRONG = {
 
 
 class DiskEvaluation(unittest.TestCase):
-    def test_five_independent_trials_use_real_stdio_and_mock_only_the_model_and_devices(self):
+    def test_independent_trials_use_real_stdio_and_mock_only_the_model_and_devices(self):
         real_run = subprocess.run
 
         def fake_cli(command, **kw):
@@ -50,8 +57,13 @@ class DiskEvaluation(unittest.TestCase):
                 for key, value in [part.split("=", 1)]
             }
             case = config["args"][-1]
-            self.assertTrue(command[-1].startswith(disk_cases.CASES[case]))
-            args = {"storage": disk_cases.REQUESTS[case]}
+            cases = colima_cases if case in MAC else disk_cases
+            self.assertTrue(command[-1].startswith(cases.CASES[case]))
+            args = (
+                colima_cases.request(case)
+                if case in MAC
+                else {"storage": disk_cases.REQUESTS[case]}
+            )
             messages = [
                 ("server/discover", {}),
                 ("tools/list", {}),
@@ -93,7 +105,11 @@ class DiskEvaluation(unittest.TestCase):
                 "result": result,
                 "status": "completed",
             }
-            answer = {"type": "agent_message", "phase": "final_answer", "text": ANSWERS[case]}
+            answer = {
+                "type": "agent_message",
+                "phase": "final_answer",
+                "text": (MAC | ANSWERS)[case],
+            }
             events = [
                 {"type": "item.completed", "item": call},
                 {"type": "item.completed", "item": answer},
@@ -104,30 +120,31 @@ class DiskEvaluation(unittest.TestCase):
             ]
             folder = Path(config["cwd"])
             self.assertEqual(Path(kw["cwd"]), folder / "demo")
-            self.assertFalse(disk_cases.score(case, [events[0], *events], folder)["pass"])
-            self.assertFalse(disk_cases.score(case, events[1:], folder)["pass"])
+            self.assertFalse(cases.score(case, [events[0], *events], folder)["pass"])
+            self.assertFalse(cases.score(case, events[1:], folder)["pass"])
             for change in (
                 {"tool": "hub_workspace_configure"},
                 {"tool": "hub_call", "arguments": {"name": disk_cases.CAPACITY, "arguments": args}},
-                {"arguments": {"storage": {**args["storage"], "unexpected": True}}},
+                {"arguments": {"storage": {**args.get("storage", {}), "unexpected": True}}},
                 {"result": None},
                 {"result": {"content": [{"type": "text", "text": "{}"}]}},
             ):
                 other = [{"type": "item.completed", "item": {**call, **change}}, *events[1:]]
-                self.assertFalse(disk_cases.score(case, other, folder)["pass"])
-            audit = folder / "disk.jsonl"
+                self.assertFalse(cases.score(case, other, folder)["pass"])
+            audit = folder / ("mac.jsonl" if case in MAC else "disk.jsonl")
             raw = audit.read_text(encoding="utf-8")
-            audit.write_text(
-                raw.replace('"unchanged": true', '"unchanged": false'), encoding="utf-8"
+            audit.write_text(raw.replace("true", "false"), encoding="utf-8")
+            self.assertIn(
+                "mac_audit" if case in MAC else "disk_audit",
+                cases.score(case, events, folder)["failures"],
             )
-            self.assertIn("disk_audit", disk_cases.score(case, events, folder)["failures"])
             audit.write_text(raw, encoding="utf-8")
             return subprocess.CompletedProcess(
                 command, 0, stdout="".join(json.dumps(event) + "\n" for event in events)
             )
 
         with patch.object(evaluate_hub.subprocess, "run", side_effect=fake_cli):
-            for index, case in enumerate(ANSWERS):
+            for index, case in enumerate(ANSWERS | MAC):
                 with self.subTest(case=case):
                     result = evaluate_hub.evaluate(
                         case, "inert", compact=bool(index % 2), natural=True
@@ -137,6 +154,9 @@ class DiskEvaluation(unittest.TestCase):
                     self.assertTrue(result["usage_complete"])
 
     def test_answer_cannot_claim_a_change_or_the_wrong_boundary(self):
+        for case, answer in MAC.items():
+            self.assertTrue(colima_cases.answer_matches(case, answer))
+            self.assertFalse(colima_cases.answer_matches(case, answer + " 삭제했습니다."))
         for case, good in ANSWERS.items():
             with self.subTest(case=case):
                 self.assertTrue(disk_cases.answer_matches(case, good))

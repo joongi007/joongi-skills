@@ -369,7 +369,8 @@ async function load({ quiet = false, poll = false } = {}) {
       if (
         launch?.dataset.presets &&
         !$('.workspace-editor[aria-busy="true"]') &&
-        launch.dataset.presets !== JSON.stringify(state.workspace_runs?.presets || [])
+        (launch.dataset.presets !== JSON.stringify(state.workspace_runs?.presets || []) ||
+          launch.dataset.colima !== String(state.workspace_runs?.colima?.connected))
       ) {
         launch
           .closest('.workspace-panel')

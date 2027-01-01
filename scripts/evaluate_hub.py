@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING or __package__:
-    from . import delegation_cases, disk_cases
+    from . import colima_cases, delegation_cases, disk_cases
     from .hub_eval_support import (
         attach_server,
         codex_args,
@@ -25,6 +25,7 @@ if TYPE_CHECKING or __package__:
         usage_complete,
     )
 else:
+    import colima_cases
     import delegation_cases
     import disk_cases
     from hub_eval_support import (
@@ -802,6 +803,8 @@ def seed_catalog(tmp, case=None, compact=False, *, comparison=False):
     skills = Path(tmp) / "empty" if case in SCHEDULING_CASES else ROOT / "skills"
     hub = Hub(skills, Path(tmp) / "state")
     try:
+        if case in colima_cases.CASES:
+            return colima_cases.seed(hub, tmp, case, compact)
         if case in disk_cases.CASES:
             return disk_cases.seed(hub, tmp, case, compact)
         target = hub
@@ -1176,9 +1179,14 @@ def evaluate(
     delegated = delegation_trial(case, delegation=delegation)
     scheduling = case in SCHEDULING_CASES
     disk = case in disk_cases.CASES
+    mac = case in colima_cases.CASES
     with tempfile.TemporaryDirectory() as tmp:
         fixture = (
-            bool(local_mode) or case in {"reserve", "endpoints", "suite"} or scheduling or disk
+            bool(local_mode)
+            or case in {"reserve", "endpoints", "suite"}
+            or scheduling
+            or disk
+            or mac
         )
         if not delegated and (case in GUIDES or fixture or (compact and case not in ROUTING_CASES)):
             seed = seed_catalog(tmp, case, compact, comparison=bool(local_mode))
@@ -1192,7 +1200,7 @@ def evaluate(
         ]
         if scheduling:
             fixture_args.append("queue-cancel" if case in CANCELLATIONS else case)
-        elif disk:
+        elif disk or mac:
             fixture_args.append(case)
         elif not fixture:
             fixture_args.append("catalog")
@@ -1233,6 +1241,8 @@ def evaluate(
         prompt = (
             SCHEDULING_CASES[case].format(**seed)
             if scheduling
+            else colima_cases.CASES[case]
+            if mac
             else disk_cases.CASES[case]
             if disk
             else (delegation_cases.CASES if delegated else CASES)[case][0]
@@ -1257,7 +1267,7 @@ def evaluate(
         run = subprocess.run(
             args,
             stdin=subprocess.DEVNULL,
-            cwd=Path(tmp) / "demo" if local_mode or scheduling or disk else tmp,
+            cwd=Path(tmp) / "demo" if local_mode or scheduling or disk or mac else tmp,
             capture_output=True,
             encoding="utf-8",
             timeout=220,
@@ -1268,6 +1278,8 @@ def evaluate(
             result = schedule_score(case, events, seed, Path(tmp), compact=compact)
         elif delegated:
             result = delegation_cases.score(case, events, snapshot)
+        elif mac:
+            result = colima_cases.score(case, events, tmp)
         elif disk:
             result = disk_cases.score(case, events, tmp)
         else:
@@ -1305,7 +1317,13 @@ def main():
     parser.add_argument(
         "--case",
         action="append",
-        choices={**CASES, **delegation_cases.CASES, **SCHEDULING_CASES, **disk_cases.CASES},
+        choices={
+            **CASES,
+            **delegation_cases.CASES,
+            **SCHEDULING_CASES,
+            **disk_cases.CASES,
+            **colima_cases.CASES,
+        },
     )
     parser.add_argument(
         "--scheduling", action="store_true", help="Only the offline queue and limit scenarios"
@@ -1318,6 +1336,7 @@ def main():
         action="store_true",
         help="Only disk previews with synthetic storage, no host probing or changes",
     )
+    parser.add_argument("--colima", action="store_true", help="Only read-only simulated Mac trials")
     parser.add_argument("--compact", action="store_true")
     parser.add_argument(
         "--natural",
@@ -1333,6 +1352,18 @@ def main():
     args = parser.parse_args()
     failed = False
     cases = args.case or (delegation_cases.CASES if args.delegation else CASES)
+    if args.colima:
+        cases = args.case or colima_cases.CASES
+        if (
+            args.disk
+            or args.scheduling
+            or args.delegation
+            or args.compare_local
+            or not set(cases) <= set(colima_cases.CASES)
+        ):
+            parser.error("--colima accepts only the Mac cases")
+    elif set(cases).intersection(colima_cases.CASES):
+        parser.error("Use --colima for Mac cases")
     if args.disk:
         cases = args.case or disk_cases.CASES
         if (

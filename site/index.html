@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="에이전트에 스킬을 설치하고 여러 도구를 MCP로 연결하세요. Linux·WSL에서는 프로젝트별로 서버와 테스트에 쓸 자원을 나눠 관리할 수 있습니다."
+      content="에이전트에 스킬을 설치하고 여러 도구를 MCP로 연결하세요. 프로젝트별로 개발 서버와 테스트에 쓸 자원을 나눠 관리할 수 있습니다."
     />
     <title>Joongi Hub · 에이전트용 스킬, MCP 연결, 로컬 실행 관리</title>
     <link rel="icon" href="data:," />
@@ -109,7 +109,7 @@
               <button id="next-step" type="button" class="button" hidden
                 ><span>다음 단계</span> <span aria-hidden="true">→</span></button
               >
-              <a href="docs/workspace.html">Linux·WSL 준비 방법</a>
+              <a href="docs/workspace.html">실행 환경 준비 방법</a>
               <button class="pick" type="button" data-pick="runtime"
                 >실행 관리만 설치 <span aria-hidden="true">↓</span></button
               >
@@ -202,7 +202,7 @@
             </div>
             <p id="component-info" aria-live="polite"></p>
             <p id="runtime-prerequisites" hidden
-              >컨테이너 실행에는 Linux·WSL과 Docker Compose 또는 k3s가 필요합니다.</p
+              >Linux·WSL에서는 Compose나 k3s를 준비하세요. Mac은 Colima로 시험할 수 있습니다.</p
             >
             <p id="component-warning" hidden
               >재설치하면 같은 Hub를 쓰는 에이전트의 기존 구성을 선택한 구성으로 교체합니다.
@@ -427,8 +427,9 @@ try {
           <div>
             <h3>실행 중인 작업과 대기 이유</h3>
             <p
-              >Linux·WSL에서 Docker Compose나 단일 노드 k3s를 준비하고 프로젝트와 실행 구성을
-              등록하세요. 설치만으로 컨테이너가 시작되지는 않습니다.</p
+              >Linux·WSL에서 Docker Compose나 단일 노드 k3s를 준비하세요. Mac에서는
+              <a href="docs/workspace.html#section-mac에서-colima로-시험하기">Colima 연결</a>을
+              시험할 수 있습니다. 컨테이너는 실행 구성을 등록하고 작업을 요청하면 시작됩니다.</p
             >
             <p
               >테스트가 대기 중이면 ‘실행 작업’에서 필요한 자원과 지금 쓸 수 있는 양을 비교하세요.

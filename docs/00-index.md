@@ -14,6 +14,7 @@
 ## 이미 설치했나요?
 
 - **설치를 관리하려면** [업데이트·제거](installation/00-index.md)를 확인하세요. 최초 스크립트도 실행 전에 검증하려면 [보안 설치](installation/04-verified-install.md)를 선택합니다.
+- **테스트와 개발 서버를 관리하려면** [Linux·WSL에서 첫 작업 실행](operations/20-workload-runs.md) 또는 [macOS에서 Colima 연결](operations/21-colima.md) 절차를 따르세요. macOS 실행은 실험 단계입니다.
 - **도구를 사용하려면** [검색 → 상세 → 호출](operations/08-catalog-search.md)을 따라가세요. [로그인과 호출 승인](operations/05-auth-project-skills.md)은 서로 다른 단계입니다.
 - **내 환경에 맞추려면** [관리 화면·연결 방식](operations/06-connection-modes.md), [회사·개인 출처와 검색 설정](operations/14-catalog-preferences.md)을 확인하세요.
 - **연결이 안 된다면** [증상별 확인](operations/00-index.md#장애-확인)부터 보세요. 목록이 달라졌다면 [저장 위치 확인과 복구](operations/07-state-consistency.md)가 도움이 됩니다.

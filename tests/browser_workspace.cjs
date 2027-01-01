@@ -17,6 +17,72 @@ const child = spawn(
 );
 let browser;
 
+async function colimaView(url, connected) {
+  const tab = await browser.newPage({ viewport: { width: 1680, height: 1050 } });
+  const errors = [];
+  tab.on('pageerror', (error) => errors.push(error.message));
+  try {
+    await tab.route('**/api/v1/state', async (route) => {
+      const response = await route.fetch();
+      const json = await response.json();
+      const work = json.workspace_runs;
+      if (connected) {
+        work.colima = {
+          connected: true,
+          managed: true,
+          kubernetes: true,
+          state: 'ready',
+          lifecycle: '마지막 작업 정리 후 Hub가 켠 전용 VM만 중지합니다. 보존 볼륨은 남습니다.',
+        };
+        work.capacity = {
+          cpu_host_millicores: 3200,
+          cpu_vm_millicores: 1500,
+          memory_host_mib: 6144,
+          memory_vm_mib: 2048,
+          available: { cpu_millicores: 1000, memory_mib: 1024, disk_mib: 3072 },
+        };
+      } else {
+        json.workspace_runs = {
+          enabled: false,
+          colima: { connected: false, state: 'not_configured' },
+        };
+      }
+      await route.fulfill({ response, json });
+    });
+    await tab.goto(url);
+    await tab.locator('#page[data-profile=global]').waitFor();
+    await tab.getByLabel('작업 범위').selectOption('web');
+    await tab.locator('#page[data-profile=web]').waitFor();
+    await tab.getByRole('button', { name: '실행 작업', exact: true }).click();
+    const live = tab.locator('#workspace-live');
+    if (connected) {
+      await live.getByText('Colima 전용 VM', { exact: true }).waitFor({ timeout: 6000 });
+      const text = await live.innerText();
+      for (const n of ['6144', '2048', '1024', '보존 볼륨']) assert(text.includes(n), text);
+    } else {
+      await live.getByText('Colima 연결 방법', { exact: true }).click({ timeout: 6000 });
+      assert((await live.innerText()).includes('workspace colima attach dev'));
+      assert.equal(await tab.locator('.workspace-launch button').count(), 0);
+      assert.equal(await tab.locator('.workspace-launch').isVisible(), false);
+    }
+    for (const width of [1680, 390]) {
+      await tab.setViewportSize({ width, height: 980 });
+      assert(await tab.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+      assert(await live.evaluate((e) => e.scrollWidth <= e.clientWidth + 1));
+      if (process.env.COLIMA_UI_AUDIT)
+        await tab.screenshot({
+          path: join(
+            process.env.COLIMA_UI_AUDIT,
+            'colima-' + width + '-' + (connected ? 'ready' : 'setup') + '.png',
+          ),
+        });
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    await tab.close();
+  }
+}
+
 async function main() {
   const fixture = await new Promise((accept, reject) => {
     const timer = setTimeout(() => reject(Error('Workspace fixture startup timeout')), 15000);
@@ -413,6 +479,9 @@ async function main() {
   );
   assert.equal(await edited.getByLabel('MISSING', { exact: true }).inputValue(), bindings.MISSING);
   assert.equal(await edited.getByLabel('ADDED', { exact: true }).inputValue(), 'skip');
+  await colimaView(fixture.ui_url, false);
+  await colimaView(fixture.ui_url, true);
+  await page.bringToFront();
   await page.getByRole('button', { name: '실행 작업', exact: true }).click();
   const settings = page.getByText('설정과 제안', { exact: true });
   await settings.click();

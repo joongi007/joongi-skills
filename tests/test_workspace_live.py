@@ -41,14 +41,16 @@ def command(conn, *values):
     return conn.recv(4096).split(b"\r\n")[0]
 
 
-@unittest.skipUnless(BACKEND in ("compose", "k3s"), "requires an isolated local runtime")
-class LiveWorkspace(unittest.TestCase):
-    def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+class DisposableWorkspace(unittest.TestCase):
+    """A fresh Hub, projects and credential store for each disposable runtime."""
+
+    def prepare_workspace(self, *, directory=None, private_directory=None):
+        tmp = tempfile.TemporaryDirectory(dir=directory)
         self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name)
+        self.root = Path(tmp.name).resolve()
+        self.private = private_directory or self.root
         self.hub = Hub(
-            self.root / "skills", self.root / "state", credential_store_factory=fake_store
+            self.private / "skills", self.private / "state", credential_store_factory=fake_store
         )
         self.addCleanup(self.hub.close)
         replace = patch.object(workspace_databases, "CredentialStore", fake_store)
@@ -60,19 +62,13 @@ class LiveWorkspace(unittest.TestCase):
         for key in ("svc", "one", "two"):
             root = self.root / key
             root.mkdir()
-            subprocess.run(["git", "init", "-q", str(root)], check=True)
+            subprocess.run(["git", "init", "-q", str(root)], check=True, capture_output=True)
             (root / ".gitignore").write_text("/.local/\n")
             self.projects[key] = self.hub.projects.put({"id": key, "root": str(root)})
         self.svc = self.projects["svc"]
-        self.ws.apply_policy({"infrastructure": True, "routing": True, "observability": True})
-        self.backend: dict = {"backend": BACKEND}
-        if BACKEND == "k3s":
-            from tests.fixtures.k3s import Cluster
 
-            self.cluster = Cluster(self)
-            self.addCleanup(self.cluster.close)
-            self.backend = self.cluster.context("svc")
-        self.addCleanup(self.cleanup)
+    def advance(self):
+        tick(self.ws, self.runtime, sample())
 
     def cleanup(self):
         with self.ws.db() as db:
@@ -90,7 +86,7 @@ class LiveWorkspace(unittest.TestCase):
         project = project or self.svc
         deadline = time.monotonic() + 100
         while time.monotonic() < deadline:
-            tick(self.ws, self.runtime, sample())
+            self.advance()
             state = self.ws.status(project, job["id"])
             if (
                 BACKEND == "k3s"
@@ -117,6 +113,21 @@ class LiveWorkspace(unittest.TestCase):
                 return state
             time.sleep(0.4)
         self.fail("Timed out: " + state["state"] + " " + state["note"])
+
+
+@unittest.skipUnless(BACKEND in ("compose", "k3s"), "requires an isolated local runtime")
+class LiveWorkspace(DisposableWorkspace):
+    def setUp(self):
+        self.prepare_workspace()
+        self.ws.apply_policy({"infrastructure": True, "routing": True, "observability": True})
+        self.backend: dict = {"backend": BACKEND}
+        if BACKEND == "k3s":
+            from tests.fixtures.k3s import Cluster
+
+            self.cluster = Cluster(self)
+            self.addCleanup(self.cluster.close)
+            self.backend = self.cluster.context("svc")
+        self.addCleanup(self.cleanup)
 
     def internal(self, job):
         with self.ws.db(write=False) as db:

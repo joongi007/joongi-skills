@@ -1,0 +1,66 @@
+name: Colima integration
+
+on:
+  workflow_call:
+    inputs:
+      mac:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  vm:
+    runs-on: ${{ inputs.mac && 'macos-26-intel' || 'ubuntu-24.04' }}
+    # The harness stops starting work before this limit to leave time for teardown.
+    # Abrupt loss or force-cancellation of the entire runner can still interrupt it.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Record runner allocation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -B scripts/ci_colima.py begin
+      - name: Check nested virtualization before installing tools
+        id: virtualization
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux && -c /dev/kvm ]]; then
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          fi
+          python -B scripts/ci_colima_install.py --prefix "$RUNNER_TEMP/joongi-tools" --preflight
+      - name: Install host virtualization dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get -o Acquire::Retries=2 install --no-install-recommends -y qemu-system-x86 qemu-utils ovmf lsof
+      - name: Install verified clients
+        id: clients
+        run: |
+          command -v lsof >/dev/null
+          python -B scripts/ci_colima_install.py --prefix "$RUNNER_TEMP/joongi-tools"
+          echo "$RUNNER_TEMP/joongi-tools/bin" >> "$GITHUB_PATH"
+      - name: One private VM for Compose, k3s and recovery
+        run: python -B scripts/ci_colima.py run
+      - name: Check teardown and publish safe results
+        if: always()
+        env:
+          JOONGI_VIRTUALIZATION: ${{ steps.virtualization.outcome }}
+          JOONGI_CLIENTS: ${{ steps.clients.outcome }}
+          JOONGI_JOB_STATUS: ${{ job.status }}
+        run: python -B scripts/ci_colima.py report
+      - name: Keep only the allowlisted diagnostic record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: colima-${{ runner.os }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/joongi-colima-report.json
+          if-no-files-found: error
+          retention-days: 7

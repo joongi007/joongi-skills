@@ -1,21 +1,27 @@
 """Best-effort, payload-free wakeups. The database remains the source of truth."""
 
 import os
+import re
 import secrets
 import socket
 import sys
 import time
 from contextlib import contextmanager, suppress
+from pathlib import Path
 
 from joongi_hub import workspace_queue
 
 
 def address(token):
+    if sys.platform == "darwin":
+        return f"/tmp/jh-{os.getuid()}-{token}/wake"
     return f"\x00joongi-workspace-{os.getuid()}-{token}"
 
 
 def notify(token):
-    if not token or not sys.platform.startswith("linux"):
+    if not isinstance(token, str) or not re.fullmatch("[0-9a-f]{32}", token):
+        return
+    if sys.platform != "darwin" and not sys.platform.startswith("linux"):
         return
     with suppress(OSError), socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sender:
         sender.setblocking(False)
@@ -24,7 +30,7 @@ def notify(token):
 
 @contextmanager
 def listener(workspace, once):
-    if once or not sys.platform.startswith("linux"):
+    if once or (sys.platform != "darwin" and not sys.platform.startswith("linux")):
         yield time.sleep
         return
     token = secrets.token_hex(16)
@@ -34,9 +40,17 @@ def listener(workspace, once):
         yield time.sleep
         return
     with sock:
+        folder = None
         try:
+            if sys.platform == "darwin":
+                path = Path(address(token))
+                path.parent.mkdir(mode=0o700)
+                folder = path.parent
             sock.bind(address(token))
         except OSError:
+            if folder:
+                with suppress(OSError):
+                    folder.rmdir()
             yield time.sleep
             return
         # A Linux abstract address leaves no socket after a crash.
@@ -45,6 +59,10 @@ def listener(workspace, once):
         try:
             yield lambda timeout: wait(sock, timeout)
         finally:
+            if folder:
+                with suppress(OSError):
+                    (folder / "wake").unlink()
+                    folder.rmdir()
             with workspace.db() as db:
                 db.execute("DELETE FROM setting WHERE key='worker_wake'")
 

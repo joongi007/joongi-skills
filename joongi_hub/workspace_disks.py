@@ -171,7 +171,7 @@ def _windows(devices, drives, resources):
     return vhd_mib, metrics
 
 
-def sample(directory, policy, *, resources=False):
+def sample(directory, policy, *, resources=False, bindings=None):
     """Return a private disk snapshot and optional co-sampled Windows CPU and memory."""
     started = time.time()
     platform = platform_name()
@@ -181,7 +181,15 @@ def sample(directory, policy, *, resources=False):
         _local(devices, Path(path), "storage")
     metrics = {}
     vhd_mib = None
-    if platform == "windows":
+    binding = {}
+    if vm := policy.get("_colima"):
+        from joongi_hub import colima_probe
+
+        if platform not in {"macos", "linux"}:
+            raise colima_probe.Unavailable()
+        metrics = colima_probe.sample(vm, devices, resources=resources, bindings=bindings)
+        binding = {"colima": vm["id"]}
+    elif platform == "windows":
         for drive in sorted(set(policy["windows_drives"])):
             _local(devices, Path(drive + "\\"), "windows")
     elif platform == "wsl":
@@ -191,6 +199,7 @@ def sample(directory, policy, *, resources=False):
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
             raise WindowsCapacityError("Windows 저장 공간을 확인할 수 없습니다.") from None
     return {
+        **binding,
         "sampled_at": started,
         "platform": platform,
         "devices": list(devices.values()),
