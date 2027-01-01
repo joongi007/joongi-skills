@@ -159,7 +159,10 @@ def failure(exc):
         row["vm_state"] = exc.vm_state
     if stack:
         row["lines"] = [s.lineno for s in stack if s.filename.startswith(str(ROOT))][-6:]
-    if isinstance(exc, (subprocess.TimeoutExpired, TimeoutError)):
+    if (
+        isinstance(exc, (subprocess.TimeoutExpired, TimeoutError))
+        or row.get("reason") == "colima_boot_timeout"
+    ):
         row["timeout"] = True
     if isinstance(exc, subprocess.CalledProcessError) and isinstance(exc.cmd, list) and exc.cmd:
         for name in ("colima", "docker", "kubectl", "git"):
@@ -220,13 +223,18 @@ REASONS = (
 # Fixed checks for a freshly created, disposable profile that failed before binding.
 BOOT_CHECKS = {
     "guest_ready": "true",
-    "docker_ready": "docker info >/dev/null 2>&1",
+    "docker_ready": "timeout 2 docker info >/dev/null 2>&1",
     "binary_copied": "test -e /tmp/k3s",
     "binary_installed": "test -x /usr/local/bin/k3s",
     "images_copied": (
         "test -e /tmp/k3s-airgap-images-amd64.tar.gz || test -e /tmp/k3s-airgap-images-amd64.tar"
     ),
     "images_installed": "test -e /var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar",
+    "image_loading": (
+        r"pgrep -f '^([^ ]*/)?docker load -i /tmp/k3s-airgap-images-amd64\.tar$' >/dev/null 2>&1"
+    ),
+    "images_present": "timeout 2 docker image ls -q 2>/dev/null | grep -q .",
+    "installer_copied": "test -e /tmp/k3s-install.sh",
     "installer_ready": "test -x /usr/local/bin/k3s-install.sh",
     "k3s_service": "test -f /etc/systemd/system/k3s.service",
     "k3s_started": "systemctl is-active --quiet k3s",
@@ -931,6 +939,8 @@ class Sandbox:
 
 
 def sequence(log, box):
+    from joongi_hub.workspace_colima import boot_timeout
+
     # Include installation time. Leave six minutes for checkout overhead, the bounded
     # delete and publication. A killed runner cannot promise to run a finalizer.
     now = time.time()
@@ -944,7 +954,7 @@ def sequence(log, box):
         return log.stage(key, task)
 
     try:
-        if stage("boot", box.boot, 540):
+        if stage("boot", box.boot, boot_timeout(kubernetes=True, resume=False) + 90):
             stage("measurement", box.measure, 60)
             image = stage("image", box.image, 520)
             cluster = stage("cluster", box.cluster, 460)

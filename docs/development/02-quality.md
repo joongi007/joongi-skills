@@ -226,6 +226,8 @@ python3 scripts/evaluate_hub.py --compact --case setup-preview --case setup-regi
 
 [도구 설치 코드](../../scripts/ci_colima_install.py)에서 가상화 사전 확인과 버전·무결성 검사를, [결과 수집 코드](../../scripts/ci_colima.py)에서 단계별 상태와 정리 결과를 확인하세요. 러너를 배정받지 못하면 해당 러너에서 보고서를 만들 수 없습니다. GitHub 배정 기록을 먼저 확인하고 실행이 시작된 뒤의 테스트 실패와 구분하세요.
 
+[Colima의 Intel Mac 검사](https://github.com/abiosoft/colima/actions/runs/38473496670/job/115558293666)에서는 Docker와 k3s를 함께 시작하는 단계가 9분 53초 뒤 성공했습니다. Mac에서 k3s를 처음 설치할 때의 제한은 20분입니다. CI는 설치에 이미 쓴 시간과 정리 시간을 제외하고도 부팅과 초기 확인에 쓸 시간이 남았는지 검사합니다. 시간 초과 시에는 `markers`와 `progress`에 기록된 단계와 실제 종료 상태를 대조하세요.
+
 Ubuntu CI에서만 일회용 러너의 그룹에 `/dev/kvm` 읽기·쓰기를 허용합니다. [통합 검사 워크플로](../../.github/workflows/colima.yml)는 VM을 다시 켤 때 장치가 재생성돼도 권한이 유지되도록 `/run/udev/rules.d`에 임시 규칙을 둡니다. 사용자 PC에 이 규칙을 설치하지 않습니다.
 
 정리 결과에서는 `remaining`이 0인지 확인하세요. `containers_seen` 등은 확인하는 동안 관찰한 최대 개수입니다. [kubelet은 사용하지 않는 컨테이너를 1분 주기로 정리합니다](https://kubernetes.io/docs/concepts/architecture/garbage-collection/#container-image-garbage-collection). 테스트 네임스페이스에서 종료된 Pod 컨테이너만 남았으면 재확인 시간을 20초에서 85초로 늘립니다. 추가 삭제 명령은 보내지 않습니다. 끝까지 남은 자원이 있거나 정리 여부를 확인하지 못하면 실패입니다.

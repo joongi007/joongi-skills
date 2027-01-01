@@ -31,6 +31,7 @@ WAIT = {
     "colima_host_reserve": "VM 시작에 필요한 호스트 메모리와 디스크 여유를 확보하세요.",
     "colima_share_changed": "프로젝트 폴더 하나만 같은 경로에 공유한 VM을 사용하세요.",
     "colima_port_pending": "Colima 포트 전달을 확인 중입니다. 충돌과 lsof를 확인하세요.",
+    "colima_boot_timeout": "Colima 시작 시간이 초과됐습니다. 새 프로필을 만들지 마세요.",
     "colima_busy": "다른 작업이 있거나 VM을 외부에서 시작해 자동으로 중지하지 않았습니다.",
 }
 
@@ -288,9 +289,10 @@ def boot_markers(tail):
 
 class BootFailure(probe.Unavailable):
     def __init__(self, tail, code):
-        super().__init__(boot_reason(tail))
+        super().__init__("colima_boot_timeout" if code is None else boot_reason(tail))
         self.markers = boot_markers(tail)
-        self.returncode = code
+        if code is not None:
+            self.returncode = code
 
 
 def boot_reason(tail):
@@ -317,6 +319,11 @@ def boot_reason(tail):
     return "colima_boot_unknown"
 
 
+def boot_timeout(*, kubernetes, resume):
+    # A cold Docker + k3s boot on Intel Macs can exceed eight minutes loading OCI images.
+    return 1200 if sys.platform == "darwin" and kubernetes and not resume else 480
+
+
 def _boot(vm, policy):
     override = Path(vm["lima"]) / "_config" / "override.yaml"
     probe.check(override.resolve(strict=True) == override and override.read_bytes() == LOOPBACK)
@@ -327,21 +334,21 @@ def _boot(vm, policy):
         raise probe.Unavailable("colima_host_reserve")
     with tempfile.TemporaryFile() as diagnostics:
         try:
-            result = subprocess.run(
+            code = subprocess.run(
                 _start_args(vm),
                 cwd="/",
                 env=probe.environment(vm),
                 stdin=subprocess.DEVNULL,
                 stdout=diagnostics,
                 stderr=subprocess.STDOUT,
-                timeout=480,
+                timeout=boot_timeout(kubernetes=vm["kubernetes"], resume="paths" in vm),
                 check=False,
-            )
+            ).returncode
         except subprocess.TimeoutExpired:
-            raise probe.Unavailable("colima_boot_timeout") from None
-        if result.returncode:
+            code = None
+        if code != 0:
             diagnostics.seek(max(0, diagnostics.tell() - 32768))
-            raise BootFailure(diagnostics.read(32768), result.returncode)
+            raise BootFailure(diagnostics.read(32768), code)
 
 
 def create(workspace, share, *, kubernetes=False, cpus=2, memory=4, disk=30):

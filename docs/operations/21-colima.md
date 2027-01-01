@@ -25,7 +25,7 @@ command -v ssh lsof
 
 ### 처음이라면 전용 VM 만들기
 
-새 폴더 이름으로 아래 명령을 실행하세요. `create`는 VM을 만들고 부팅합니다. 첫 시작에는 이미지 다운로드와 디스크 사용이 발생할 수 있습니다.
+새 폴더 이름으로 아래 명령을 실행하세요. `create`는 VM을 만들고 부팅합니다. 처음에는 이미지 다운로드와 설치에 시간이 걸립니다. Mac에서 `--kubernetes`로 새 VM을 만들 때는 `colima start`가 끝날 때까지 최대 20분 기다립니다. Docker만 사용하거나 기존 전용 VM을 다시 시작할 때는 최대 8분입니다. 이후에 공유 폴더와 클러스터도 확인합니다. 시간이 초과되면 생성을 반복하지 말고 `joongi-hub workspace colima status`에서 `incomplete_setup`을 확인하세요.
 
 ```bash
 SHARE="$HOME/hub-projects"

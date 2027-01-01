@@ -269,6 +269,47 @@ class Measurements(unittest.TestCase):
                     with self.assertRaisesRegex(probe.Unavailable, "colima_port_pending"):
                         probe.forwarded(vm, {3456})
 
+    def test_only_mac_initial_k3s_boot_has_the_extended_deadline(self):
+        for platform, kube, resume, seconds in (
+            ("darwin", True, False, 1200),
+            ("darwin", True, True, 480),
+            ("darwin", False, False, 480),
+            ("linux", True, False, 480),
+        ):
+            with (
+                self.subTest(platform=platform, kube=kube, resume=resume),
+                patch.object(colima.sys, "platform", platform),
+            ):
+                self.assertEqual(colima.boot_timeout(kubernetes=kube, resume=resume), seconds)
+
+    def test_timeout_records_stage_without_output_or_automatic_retry(self):
+        def limited(*args, **kwargs):
+            self.assertEqual(kwargs["timeout"], 1200)
+            kwargs["stdout"].write(b"loading oci images /tmp/private-key-file")
+            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory).resolve()
+            (home / "_config").mkdir()
+            (home / "_config/override.yaml").write_bytes(colima.LOOPBACK)
+            vm = {"home": str(home), "lima": str(home), "memory": 4, "kubernetes": True}
+            with (
+                patch.object(colima, "_start_args", return_value=["colima", "start"]),
+                patch.object(probe, "host_memory", return_value=8192),
+                patch.object(probe, "environment", return_value={}),
+                patch.object(colima.shutil, "disk_usage") as usage,
+                patch.object(colima.sys, "platform", "darwin"),
+                patch.object(subprocess, "run", side_effect=limited) as launch,
+                self.assertRaises(colima.BootFailure) as result,
+            ):
+                usage.return_value.free = 8192 * MIB
+                colima._boot(vm, {"memory_reserve": 100, "disk_reserve": 1024})
+            launch.assert_called_once()
+            self.assertEqual(result.exception.reason, "colima_boot_timeout")
+            self.assertEqual(result.exception.markers, ["image_load"])
+            self.assertNotIn("private-key-file", str(result.exception))
+            self.assertIsNone(result.exception.__context__)
+
     def test_boot_errors_contain_neither_user_input_nor_raw_log_text(self):
         for text, category in (
             (b"unknown flag: --vm-type", "arguments"),

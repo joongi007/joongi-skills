@@ -554,6 +554,21 @@ class Harness(unittest.TestCase):
             workspace_colima.boot_reason(b"runtime: docker+k3s"), "colima_boot_unknown"
         )
 
+    def test_mac_cold_start_reserves_cleanup_and_reports_timeout_without_raw_logs(self):
+        box = self.fake()
+        # Enough for a normal start, too little for a new Mac k3s VM.
+        self.log.data["began"] = int(ci.time.time()) - 40 * 60
+        with patch.object(ci.sys, "platform", "darwin"):
+            self.assertEqual(ci.sequence(self.log, box), 1)
+        box.boot.assert_not_called()
+        self.assertEqual(self.log.data["boot"]["reason"], "cleanup_budget")
+        exc = workspace_colima.BootFailure(b"loading oci images " + PRIVATE.encode(), None)
+        row = ci.safe_row(ci.failure(exc))
+        self.assertEqual(row["reason"], "colima_boot_timeout")
+        self.assertTrue(row["timeout"])
+        self.assertEqual(row["markers"], ["image_load"])
+        self.assertNotIn(PRIVATE, json.dumps(row))
+
     def test_boot_failure_skips_dependents_and_allowlists_only_the_boot_reason(self):
         box = self.fake()
         box.boot.side_effect = colima_probe.Unavailable("colima_boot_virtualization")
